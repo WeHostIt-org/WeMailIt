@@ -35,11 +35,12 @@ use super::extract::{
 };
 use super::two_step::PendingSignInResponse;
 use crate::crypto::{ct_eq, hash_token, Keyring, Token};
+use crate::oidc::CheckProblem;
 use crate::password::{check_policy, Lane};
 use crate::settings::{
-    normalize_email, parse_host, text, validate_mail_server, validate_sign_in, Errors,
-    GeneralSettings, MailServer, MailServerInput, SecretChange, SecretString, SignInConfig,
-    SignInMethodsInput, SsoProviderType, GOOGLE_ISSUER,
+    normalize_email, parse_host, provider_issuer, text, validate_mail_server, validate_sign_in,
+    Errors, GeneralSettings, MailServer, MailServerInput, SecretChange, SecretString, SignInConfig,
+    SignInMethodsInput, SsoProviderType,
 };
 use crate::setup_code;
 use crate::store::{self, NewAudit, NewUser, Role, SessionKind};
@@ -521,14 +522,6 @@ pub struct DetectMailServerResponse {
     pub dav: DetectedService,
 }
 
-fn not_available(what: &str) -> AppError {
-    AppError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        ErrorCode::NotAvailableYet,
-        format!("{what} is not available yet in this version of WeMailIt. Your settings can still be saved."),
-    )
-}
-
 fn invalid_detect_host() -> AppError {
     let mut e = Errors::default();
     e.add(
@@ -587,10 +580,11 @@ fn hit_detection_limits(state: &AppState, session: &str, ip: std::net::IpAddr) -
     Ok(())
 }
 
-/// Writes the audit row of one detection.
-async fn record_detection(
+/// Writes the audit row of one detection or provider test.
+async fn record_setup_check(
     state: &AppState,
     ip: std::net::IpAddr,
+    action: &'static str,
     details: serde_json::Value,
 ) -> ApiResult<()> {
     let ip_text = ip.to_string();
@@ -604,7 +598,7 @@ async fn record_detection(
                 &NewAudit {
                     actor_user_id: None,
                     actor: "setup",
-                    action: "setup.mail_server_detected",
+                    action,
                     client_ip: Some(&ip_text),
                     details,
                 },
@@ -618,11 +612,19 @@ async fn record_detection(
 }
 
 fn detection_busy() -> AppError {
+    busy("A detection is already running. Wait for it to finish.")
+}
+
+fn check_busy() -> AppError {
+    busy("A check is already running. Wait for it to finish.")
+}
+
+fn busy(message: &str) -> AppError {
     AppError::Api {
         status: StatusCode::TOO_MANY_REQUESTS,
         body: ApiError {
             code: ErrorCode::RateLimited,
-            message: "A detection is already running. Wait for it to finish.".to_owned(),
+            message: message.to_owned(),
             fields: None,
             retry_after_seconds: Some(5),
         },
@@ -719,7 +721,9 @@ pub async fn detect_mail_server(
             })),
         };
         let recorded = match details {
-            Some(details) => record_detection(&task_state, ip, details).await,
+            Some(details) => {
+                record_setup_check(&task_state, ip, "setup.mail_server_detected", details).await
+            }
             None => Ok(()),
         };
         let _ = answer.send((result, recorded));
@@ -1214,11 +1218,77 @@ pub struct TestSsoRequest {
     /// Issuer or discovery URL (https). Omit for Google.
     #[serde(default)]
     pub issuer: Option<String>,
+    /// The issuer's host may resolve to private addresses (the provider setting
+    /// of the same name). Default `false`.
+    #[serde(default)]
+    pub private_network: bool,
 }
 
-/// Test an identity provider (discovery and signing keys). **Not available yet**:
-/// validates the input, then answers `501 not_available_yet`. Makes no network
-/// connection.
+/// What Test Connection found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TestSsoOutcome {
+    /// The discovery document and signing keys can be used for signing in. The
+    /// client id and secret were not checked.
+    Connected,
+    /// The server does not connect to the issuer's address (private without
+    /// `privateNetwork`, or never allowed). Nothing was sent.
+    AddressNotAllowed,
+    /// No such name, no connection, or no valid certificate.
+    Unreachable,
+    /// No answer in time.
+    TimedOut,
+    /// No discovery document at that address.
+    NotFound,
+    /// The answer is not a usable discovery document.
+    NotAProvider,
+    /// The provider names another issuer. Often only the last `/` differs.
+    IssuerDiffers,
+    /// No authorization code flow, `S256` PKCE or client secret sign-in.
+    NotSupported,
+    /// The signing keys could not be fetched.
+    KeysUnavailable,
+    /// The provider publishes no signing key the server can use.
+    NoSigningKeys,
+}
+
+impl From<Result<(), CheckProblem>> for TestSsoOutcome {
+    fn from(r: Result<(), CheckProblem>) -> Self {
+        match r {
+            Ok(()) => Self::Connected,
+            Err(CheckProblem::AddressNotAllowed) => Self::AddressNotAllowed,
+            Err(CheckProblem::Unreachable) => Self::Unreachable,
+            Err(CheckProblem::TimedOut) => Self::TimedOut,
+            Err(CheckProblem::NotFound) => Self::NotFound,
+            Err(CheckProblem::NotAProvider) => Self::NotAProvider,
+            Err(CheckProblem::IssuerDiffers) => Self::IssuerDiffers,
+            Err(CheckProblem::NotSupported) => Self::NotSupported,
+            Err(CheckProblem::KeysUnavailable) => Self::KeysUnavailable,
+            Err(CheckProblem::NoSigningKeys) => Self::NoSigningKeys,
+        }
+    }
+}
+
+/// The answer of Test Connection: a fixed outcome, nothing the provider said.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSsoResponse {
+    /// What was found.
+    pub outcome: TestSsoOutcome,
+    /// Whether `WEMAILIT_PUBLIC_URL` is set. Without it nobody can sign in through
+    /// a provider, whatever the outcome.
+    pub public_url_set: bool,
+}
+
+/// Test an identity provider: discovery document and signing keys.
+///
+/// Fetches both with the same rules as a sign-in (public addresses only unless
+/// `privateNetwork`, verified certificates, no redirects). The client id and
+/// secret are not sent. Shares the limits of Detect Settings: one check at a
+/// time per setup session, two server-wide; ten per setup session, ten per
+/// client address and a hundred server-wide per 15 minutes. Each test is
+/// recorded in the audit log (`setup.sso_tested`), also when the client goes
+/// away before the answer.
 #[utoipa::path(
     post,
     path = "/setup/sso/test",
@@ -1226,42 +1296,55 @@ pub struct TestSsoRequest {
     security(("setupSession" = [], "csrf" = [])),
     request_body = TestSsoRequest,
     responses(
+        (status = 200, description = "What was found (also when the provider cannot be used)", body = TestSsoResponse),
+        (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`setup_session_required`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_completed`", body = ApiError),
         (status = 422, description = "`validation_failed` (field `issuer`)", body = ApiError),
-        (status = 501, description = "`not_available_yet`", body = ApiError),
+        (status = 429, description = "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn test_sso(
-    _setup: SetupSession,
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    setup: SetupSession,
     ApiJson(body): ApiJson<TestSsoRequest>,
-) -> ApiResult<Response> {
+) -> ApiResult<Json<TestSsoResponse>> {
     let mut e = Errors::default();
-    if body.provider_type == SsoProviderType::Google {
-        let issuer = body.issuer.as_deref().map_or("", str::trim);
-        if !issuer.is_empty() && issuer.trim_end_matches('/') != GOOGLE_ISSUER {
-            e.add(
-                "issuer",
-                "fixed",
-                "Google uses a fixed issuer; leave this empty.",
-            );
-        }
-    } else {
-        let issuer = body.issuer.as_deref().unwrap_or("").trim();
-        match url::Url::parse(issuer) {
-            Ok(u) if u.scheme() == "https" && u.host_str().is_some() => {}
-            _ => e.add(
-                "issuer",
-                "invalid",
-                "Enter the issuer's full https:// address.",
-            ),
-        }
-    }
+    let issuer = provider_issuer(&mut e, "issuer", body.provider_type, body.issuer.as_deref());
     if !e.is_empty() {
         return Err(AppError::validation(e.into_vec()));
     }
-    Err(not_available("Testing the identity provider connection"))
+    let Some(claim) = state.claim_setup_detection(setup.token_hash) else {
+        return Err(check_busy());
+    };
+    hit_detection_limits(&state, &session_key(&setup.token_hash), ip)?;
+
+    // In a task of its own (at most about 30 seconds), so the audit row is
+    // written and the claim held to the end even when the client goes away.
+    let private_network = body.private_network;
+    let public_url_set = state.public_origin().is_some();
+    let outcome = tokio::spawn(async move {
+        let _claim = claim;
+        let outcome = TestSsoOutcome::from(state.oidc().check(&issuer, private_network).await);
+        let host = url::Url::parse(&issuer)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let details = serde_json::json!({
+            "host": host,
+            "privateNetwork": private_network,
+            "outcome": outcome,
+        });
+        record_setup_check(&state, ip, "setup.sso_tested", details).await?;
+        Ok::<_, AppError>(outcome)
+    })
+    .await
+    .map_err(|_| AppError::Internal(anyhow::anyhow!("the test ended without an answer")))??;
+    Ok(Json(TestSsoResponse {
+        outcome,
+        public_url_set,
+    }))
 }
 
 // ---------------------------------------------------------------------------

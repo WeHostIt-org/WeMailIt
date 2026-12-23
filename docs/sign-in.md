@@ -470,6 +470,11 @@ otherwise every mail route answers `403`.
   provider. Changing the issuer, client id, email claim or who gets in cancels the
   provider's added people who have not signed in yet.
 
+**The button is greyed out?** The server has no `WEMAILIT_PUBLIC_URL`, or no client
+secret is stored for the provider. The [Single Sign-On page](#the-single-sign-on-page)
+says which. With an `https://` address `WEMAILIT_TRUSTED_PROXIES` must be set too, or
+the server does not start; see [Behind a Reverse Proxy](#behind-a-reverse-proxy).
+
 ### The Single Sign-On Page
 
 Administrators open it from the account menu: **Administration**, then **Single
@@ -1642,7 +1647,8 @@ read-only.
   People, Devices, Two-Step Verification, Single Sign-On and Mailcow; Settings has
   Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
-  through the administrator settings API), **Test Connection** for a provider, and the
+  through the administrator settings API), **Test Connection** for a provider (it works
+  in First Time Setup, see [Test Connection](first-time-setup.md#test-connection)), and the
   **Administrators Group** setting. None of them is shown yet.
 - Mail for people signed in with Single Sign-On who have not linked a mailbox (their
   sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
@@ -1659,10 +1665,6 @@ read-only.
   without two-step verification cannot confirm yet.
 - Adding mail accounts yourself other than your own mailbox at the Mail Server (see
   [Linking Your Own Mailbox](#linking-your-own-mailbox)).
-- Testing an SSO provider during setup (the server answers `501 not_available_yet`). A
-  provider is first contacted when someone presses its button. Detecting the Mail
-  Server's settings works (see
-  [First Time Setup: Detect Settings](first-time-setup.md#detect-settings)).
 - Passkeys and security keys in the desktop app. They work in the web client (see
   [Passkeys And Security Keys](#passkeys-and-security-keys)); the desktop app links and
   signs in again through the server's page in the browser, where a passkey works.

@@ -1048,14 +1048,19 @@ fn validate_providers(
 
 /// The issuer URL: fixed for Google, otherwise an `https` URL without a query and
 /// without the discovery-document suffix.
-fn provider_issuer(errors: &mut Errors, pf: &str, p: &SsoProviderInput) -> String {
-    if p.provider_type == SsoProviderType::Google {
-        match p.issuer.as_deref().map(str::trim) {
+pub(crate) fn provider_issuer(
+    errors: &mut Errors,
+    field: &str,
+    provider_type: SsoProviderType,
+    issuer: Option<&str>,
+) -> String {
+    if provider_type == SsoProviderType::Google {
+        match issuer.map(str::trim) {
             None | Some("") => GOOGLE_ISSUER.to_owned(),
             Some(s) if s.trim_end_matches('/') == GOOGLE_ISSUER => GOOGLE_ISSUER.to_owned(),
             Some(_) => {
                 errors.add(
-                    format!("{pf}.issuer"),
+                    field,
                     "fixed",
                     "Google uses a fixed issuer; leave this empty.",
                 );
@@ -1063,11 +1068,10 @@ fn provider_issuer(errors: &mut Errors, pf: &str, p: &SsoProviderInput) -> Strin
             }
         }
     } else {
-        let raw = p.issuer.as_deref().unwrap_or("");
-        match https_url(errors, &format!("{pf}.issuer"), raw) {
+        match https_url(errors, field, issuer.unwrap_or("")) {
             Some(u) if u.query().is_some() => {
                 errors.add(
-                    format!("{pf}.issuer"),
+                    field,
                     "invalid",
                     "The issuer address must not contain a ? query.",
                 );
@@ -1136,7 +1140,12 @@ fn validate_provider(
         );
     }
 
-    let issuer = provider_issuer(errors, pf, p);
+    let issuer = provider_issuer(
+        errors,
+        &format!("{pf}.issuer"),
+        p.provider_type,
+        p.issuer.as_deref(),
+    );
 
     let client_id = p.client_id.trim().to_owned();
     if client_id.is_empty() {

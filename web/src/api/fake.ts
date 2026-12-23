@@ -55,6 +55,7 @@ import type {
   SetupCompleteRequest,
   SignsInWith,
   SsoProviderType,
+  SsoTestOutcome,
   SsoTestRequest,
   SyncChoice,
   SyncProblemWire,
@@ -419,6 +420,8 @@ export interface FakeOptions {
   expireSetupSession?: boolean;
   /** Answer Detect Settings as if another detection were still running (429). */
   detectBusy?: boolean;
+  /** What Test Connection finds. Defaults to "connected". */
+  ssoTest?: SsoTestOutcome;
   /**
    * false: Mailbox Login is on but this server cannot do it (no IMAP server is set), so it
    * reports `available: false`. Defaults to true.
@@ -2309,7 +2312,7 @@ export class FakeServer implements ApiClients {
       case "POST /setup/mail-server/look-up":
         return this.withSetup(csrf, true, (token) => this.lookUp(token, body));
       case "POST /setup/sso/test":
-        return this.withSetup(csrf, true, () => this.testSso(body));
+        return this.withSetup(csrf, true, (token) => this.testSso(token, body));
       case "POST /setup/complete":
         if (this.options.expireSetupSession) this.setupSessions.clear();
         return this.withSetup(csrf, true, () => this.complete(body));
@@ -2540,6 +2543,11 @@ export class FakeServer implements ApiClients {
       return err(429, "rate_limited", "A detection is already running. Wait for it to finish.", {
         retryAfterSeconds: 5,
       });
+    return this.countDetection(token) ?? ok(fakeDetection(host, body.privateNetwork === true));
+  }
+
+  /** The limits Detect Settings and Test Connection share: a refusal, or null and counted. */
+  private countDetection(token: string): Answer | null {
     // All three limits are checked before any is counted, like `hit_detection_limits`.
     const session = this.detectionsBySession.get(token) ?? 0;
     if (
@@ -2553,7 +2561,7 @@ export class FakeServer implements ApiClients {
     this.detectionsBySession.set(token, session + 1);
     this.detectionsFromAddress += 1;
     this.detectionsOnServer += 1;
-    return ok(fakeDetection(host, body.privateNetwork === true));
+    return null;
   }
 
   /** Like `look_up_mail_settings`: no `privateNetwork`, 10 per setup session. */
@@ -2596,7 +2604,7 @@ export class FakeServer implements ApiClients {
     return ok(answer);
   }
 
-  private testSso(body: unknown): Answer {
+  private testSso(token: string, body: unknown): Answer {
     const request = body as Partial<SsoTestRequest>;
     if (request.type !== "google" && !isHttps(request.issuer ?? ""))
       return err(422, "validation_failed", "Some values need attention.", {
@@ -2604,14 +2612,16 @@ export class FakeServer implements ApiClients {
           {
             field: "issuer",
             code: "invalid",
-            message: "Enter the issuer's full https:// address.",
+            message: "The address must start with https://.",
           },
         ],
       });
-    return err(
-      501,
-      "not_available_yet",
-      "Testing the identity provider connection is not available yet in this version of WeMailIt. Your settings can still be saved.",
+    return (
+      this.countDetection(token) ??
+      ok({
+        outcome: this.options.ssoTest ?? ("connected" as const),
+        publicUrlSet: this.options.ssoAvailable !== false,
+      })
     );
   }
 
@@ -4556,7 +4566,10 @@ export class FakeServer implements ApiClients {
         issuer: settings.issuer,
         clientId: settings.clientId,
         clientSecretSet: true,
-        redirectUri: `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
+        redirectUri:
+          this.options.ssoAvailable === false
+            ? null
+            : `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
         redirectPath: `/auth/oidc/${p.slug}/callback`,
         scopes: settings.scopes,
         emailClaim: settings.emailClaim,

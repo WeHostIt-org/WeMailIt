@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
-import type { SsoProviderType as SsoPreset } from "../../api/types.ts";
+import type { SsoProviderType as SsoPreset, SsoTestOutcome } from "../../api/types.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { describedBy } from "../aria.ts";
 import { FieldError, Result, SecretInput } from "../controls.tsx";
@@ -15,7 +15,50 @@ interface ProviderCardProps {
   errors: FieldErrors;
   onChange: (change: (p: ProviderDraft) => ProviderDraft) => void;
   onRemove: () => void;
+  /** The setup session ended: the Setup Code is needed again. */
+  onSessionExpired: () => void;
 }
+
+/** What Test Connection found, and what to do about it. */
+const OUTCOMES: Record<SsoTestOutcome, readonly [title: string, text: string]> = {
+  connected: [
+    "Connected.",
+    "WeMailIt can read this provider's settings and signing keys. The client ID and secret are checked when someone first signs in.",
+  ],
+  address_not_allowed: [
+    "Address Not Allowed.",
+    "This server does not connect to private or internal addresses. If your provider is on a private network, finish setup, then turn on Private Network for it in Administration → Single Sign-On.",
+  ],
+  unreachable: [
+    "Could Not Connect.",
+    "Check the address, that this server can reach it, and that its certificate is valid.",
+  ],
+  timed_out: ["No Answer In Time.", "The provider did not answer. Try again."],
+  not_found: [
+    "No Provider Found There.",
+    "Nothing at this address describes an OpenID Connect provider. Check the issuer URL.",
+  ],
+  not_a_provider: [
+    "Not An OpenID Connect Provider.",
+    "The address answered, but not with usable OpenID Connect settings. Check the issuer URL.",
+  ],
+  issuer_differs: [
+    "The Issuer Does Not Match.",
+    "The provider uses a slightly different address for itself. Copy the issuer exactly as it shows it, including any / at the end.",
+  ],
+  not_supported: [
+    "Provider Not Supported.",
+    "The provider must allow the authorization code flow, S256 PKCE and a client secret.",
+  ],
+  keys_unavailable: [
+    "Signing Keys Not Available.",
+    "WeMailIt read the provider's settings but could not fetch its signing keys.",
+  ],
+  no_signing_keys: [
+    "No Signing Key.",
+    "The provider publishes no signing key WeMailIt can use. In Authentik, open the provider and choose a Signing Key.",
+  ],
+};
 
 function TestOutcome({ provider }: { provider: ProviderDraft }) {
   const { test } = provider;
@@ -32,18 +75,54 @@ function TestOutcome({ provider }: { provider: ProviderDraft }) {
       );
     case "done": {
       const r = test.result;
-      if (r.kind === "notAvailable")
-        return (
-          <Result tone="info">
-            <strong>Testing Is Not Available Yet.</strong> This server cannot test providers yet.
-            The settings are saved as entered.
-          </Result>
-        );
-      return (
-        <Result tone="bad">
-          <strong>Check The Issuer.</strong> {r.message}
-        </Result>
-      );
+      switch (r.kind) {
+        case "done": {
+          const [title, text] = OUTCOMES[r.outcome];
+          return (
+            <>
+              <Result tone={r.outcome === "connected" ? "ok" : "bad"}>
+                <strong>{title}</strong> {text}
+              </Result>
+              {!r.publicUrlSet && (
+                <Result tone="bad">
+                  <strong>This Server Needs Its Public Address.</strong> Nobody can sign in through
+                  a provider until <code>WEMAILIT_PUBLIC_URL</code> is set to the address people use
+                  and the server is restarted.
+                </Result>
+              )}
+            </>
+          );
+        }
+        case "invalid":
+          return (
+            <Result tone="bad">
+              <strong>Check The Issuer.</strong> {r.message}
+            </Result>
+          );
+        case "throttled":
+          return (
+            <Result tone="info">
+              <strong>
+                {r.retryAfterSeconds < 60 ? "Try Again Shortly." : "Try Again Later."}
+              </strong>{" "}
+              {r.message} Your settings can still be saved.
+            </Result>
+          );
+        case "sessionExpired":
+          return (
+            <Result tone="bad">
+              <strong>The Setup Session Has Ended.</strong> Go back to Welcome and enter the Setup
+              Code again; your other choices are kept.
+            </Result>
+          );
+        case "alreadyComplete":
+          return (
+            <Result tone="info">
+              <strong>Setup Is Already Complete.</strong> Someone finished setting up this server.
+              Reload this page to sign in.
+            </Result>
+          );
+      }
     }
   }
 }
@@ -56,6 +135,7 @@ export function ProviderCard({
   errors,
   onChange,
   onRemove,
+  onSessionExpired,
 }: ProviderCardProps) {
   const setup = useSetupClient();
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
@@ -118,6 +198,7 @@ export function ProviderCard({
       onChange((current) =>
         current.test.kind === "busy" ? { ...current, test: { kind: "done", result } } : current,
       );
+      if (result.kind === "sessionExpired") onSessionExpired();
     } catch {
       onChange((current) =>
         current.test.kind === "busy"
@@ -300,7 +381,7 @@ export function ProviderCard({
             </div>
             <p className="help" id={`${ids.redirect}-h`}>
               Add this address to the allowed redirect URLs in your provider. It is fixed when setup
-              is saved, so you can register it now, before single sign-on is available.
+              is saved.
             </p>
           </div>
 
@@ -368,7 +449,7 @@ export function ProviderCard({
               />
               <FieldError id={`${ids.admins}-err`} message={errors[ids.admins]} />
               <p className="help" id={`${ids.admins}-h`}>
-                Members of this group in the groups claim become WeMailIt administrators.
+                Saved, but not used yet: single sign-on does not make anyone an administrator.
               </p>
             </div>
           </div>
@@ -442,7 +523,7 @@ export function ProviderCard({
               Test Connection
             </button>
             <span className="help">
-              Will check discovery and signing keys. Not available yet in this version.
+              Checks the issuer and its signing keys, not the client ID and secret.
             </span>
           </div>
           <div role="status" aria-live="polite">

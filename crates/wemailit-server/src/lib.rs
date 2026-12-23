@@ -1194,9 +1194,6 @@ pub fn app(state: &AppState, web_dir: &Path) -> Router {
              _span: &tracing::Span| {
                 let ms = latency.as_millis();
                 match class {
-                    ServerErrorsFailureClass::StatusCode(StatusCode::NOT_IMPLEMENTED) => {
-                        tracing::debug!(latency_ms = ms, "answered 501: not available yet");
-                    }
                     ServerErrorsFailureClass::StatusCode(status) => {
                         tracing::error!(latency_ms = ms, %status, "response failed");
                     }

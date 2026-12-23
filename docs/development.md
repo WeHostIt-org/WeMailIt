@@ -3561,6 +3561,18 @@ still vetted like any other unless `private_network` is set, in which case it ma
 resolve to non-public addresses other than cloud metadata (the administrator's
 explicit `privateNetwork` statement). There is no other switch.
 
+### Test Connection (single sign-on)
+
+`POST /setup/sso/test` (`api::setup::test_sso`) validates the issuer like First Time
+Setup does (`settings::provider_issuer`), then `Oidc::check` fetches the discovery
+document and the key set with the sign-in's own client and rules (`oidc::http`), past
+the caches and without filling them. The client id and secret are not part of the
+request. The answer is a fixed `outcome` (`CheckProblem`), never the provider's words.
+It shares the claim and the limits of Detect Settings below, and runs in a task of its
+own that holds the claim and writes the audit entry `setup.sso_tested` (host,
+`privateNetwork`, outcome) even when the client goes away. There is no administrator
+route yet.
+
 ### Detect Settings (Mailcow)
 
 `Engine::detect_mailcow(host, private_network)` (`crates/wemailit-core/src/detect.rs`)

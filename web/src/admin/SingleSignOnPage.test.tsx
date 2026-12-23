@@ -16,11 +16,13 @@ const PROVIDER = FAKE_SSO_PROVIDER_ID;
 async function openSingleSignOn(
   singleSignOn: FakeSingleSignOn = {},
   setup?: (fake: FakeServer) => void,
+  ssoAvailable = true,
 ) {
   // The page counts days with the real clock, so the fake runs on it too.
   const fake = new FakeServer({
     start: "signedIn",
     singleSignOn,
+    ssoAvailable,
     clock: () => Date.now() / 1000,
   });
   setup?.(fake);
@@ -54,6 +56,13 @@ async function confirmWithPassword() {
 }
 
 describe("administration: single sign-on", () => {
+  it("says why nobody can sign in when the public address is not set", async () => {
+    await openSingleSignOn({}, undefined, false);
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).getByText("Nobody can sign in with this provider yet.")).toBeVisible();
+    expect(within(provider).getByText("WEMAILIT_PUBLIC_URL")).toBeVisible();
+  });
+
   it("shows the provider, never its secret, and opens Change Provider", async () => {
     const { fake, title, nav } = await openSingleSignOn({ people: "mixed" });
     await waitFor(() => {

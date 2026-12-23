@@ -26175,7 +26175,8 @@
         "tags": [
           "setup"
         ],
-        "summary": "Test an identity provider (discovery and signing keys). **Not available yet**:\nvalidates the input, then answers `501 not_available_yet`. Makes no network\nconnection.",
+        "summary": "Test an identity provider: discovery document and signing keys.",
+        "description": "Fetches both with the same rules as a sign-in (public addresses only unless\n`privateNetwork`, verified certificates, no redirects). The client id and\nsecret are not sent. Shares the limits of Detect Settings: one check at a\ntime per setup session, two server-wide; ten per setup session, ten per\nclient address and a hundred server-wide per 15 minutes. Each test is\nrecorded in the audit log (`setup.sso_tested`), also when the client goes\naway before the answer.",
         "operationId": "test_sso",
         "requestBody": {
           "content": {
@@ -26188,6 +26189,26 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "What was found (also when the provider cannot be used)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSsoResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`setup_session_required`",
             "content": {
@@ -26228,8 +26249,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_available_yet`",
+          "429": {
+            "description": "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -44790,6 +44811,22 @@
           }
         }
       },
+      "TestSsoOutcome": {
+        "type": "string",
+        "description": "What Test Connection found.",
+        "enum": [
+          "connected",
+          "address_not_allowed",
+          "unreachable",
+          "timed_out",
+          "not_found",
+          "not_a_provider",
+          "issuer_differs",
+          "not_supported",
+          "keys_unavailable",
+          "no_signing_keys"
+        ]
+      },
       "TestSsoRequest": {
         "type": "object",
         "description": "An identity provider to test.",
@@ -44804,12 +44841,34 @@
             ],
             "description": "Issuer or discovery URL (https). Omit for Google."
           },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The issuer's host may resolve to private addresses (the provider setting\nof the same name). Default `false`."
+          },
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Preset."
           }
         },
         "additionalProperties": false
+      },
+      "TestSsoResponse": {
+        "type": "object",
+        "description": "The answer of Test Connection: a fixed outcome, nothing the provider said.",
+        "required": [
+          "outcome",
+          "publicUrlSet"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/TestSsoOutcome",
+            "description": "What was found."
+          },
+          "publicUrlSet": {
+            "type": "boolean",
+            "description": "Whether `WEMAILIT_PUBLIC_URL` is set. Without it nobody can sign in through\na provider, whatever the outcome."
+          }
+        }
       },
       "Theme": {
         "type": "string",

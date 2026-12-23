@@ -603,6 +603,23 @@ function ProviderCard({
           )}
         </span>
       </header>
+      {(p.redirectUri === null || !p.clientSecretSet) && (
+        <div className="set-body">
+          <div className="callout warn">
+            <Icon name="alert" />
+            <p>
+              <b>Nobody can sign in with this provider yet.</b>{" "}
+              {p.redirectUri === null && (
+                <>
+                  Set <code>WEMAILIT_PUBLIC_URL</code> to the address people use and restart the
+                  server.{" "}
+                </>
+              )}
+              {!p.clientSecretSet && "Enter the client secret under Change Provider."}
+            </p>
+          </div>
+        </div>
+      )}
       <dl className="sso-kv">
         <div className="kv-row">
           <dt>Issuer</dt>

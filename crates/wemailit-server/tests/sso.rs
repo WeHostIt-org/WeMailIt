@@ -311,6 +311,8 @@ async fn handle(
                 ]}),
             )
         }
+        // What Authentik publishes for a provider without a signing key.
+        "/idp/no-keys" => reply(200, &json!({})),
         "/idp/token" => {
             let auth = req
                 .headers()
@@ -909,6 +911,84 @@ async fn changing_the_issuer_ends_sessions_and_links() {
         ))
         .await;
     assert_refused(&r, &c);
+}
+
+#[tokio::test]
+async fn test_connection_says_what_it_found() {
+    const TEST: &str = "/api/v1/setup/sso/test";
+    let idp = FakeIdp::start().await;
+    let s = TestServer::builder()
+        .public_origin(PUBLIC_URL)
+        .mail(MailOptions {
+            test_hooks: TestHooks::trust_roots(std::slice::from_ref(&idp.cert)).unwrap(),
+            ..MailOptions::default()
+        })
+        .build();
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    let body =
+        |issuer: String| json!({ "type": "authentik", "issuer": issuer, "privateNetwork": true });
+
+    let ask = json!({ "type": "authentik", "issuer": idp.issuer() });
+    let r = c.post(TEST, &ask).await;
+    assert_eq!(
+        r.json(),
+        json!({ "outcome": "address_not_allowed", "publicUrlSet": true })
+    );
+    assert_eq!(idp.paths(), Vec::<String>::new(), "nothing is fetched");
+
+    // The discovery URL works as well as the issuer.
+    let discovery = format!("{}/.well-known/openid-configuration", idp.issuer());
+    for issuer in [idp.issuer(), discovery] {
+        let r = c.post(TEST, &body(issuer)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.json()["outcome"], "connected");
+    }
+    assert_eq!(idp.token_requests(), 0, "no code or secret is sent");
+
+    // Nothing is cached: a change at the provider shows at once.
+    let here = |path: &str| format!("https://127.0.0.1:{}/idp/{path}", idp.port);
+    for (patch, outcome) in [
+        (
+            json!({ "issuer": format!("{}/", idp.issuer()) }),
+            "issuer_differs",
+        ),
+        (
+            json!({ "code_challenge_methods_supported": ["plain"] }),
+            "not_supported",
+        ),
+        (
+            json!({ "token_endpoint": "http://127.0.0.1/token" }),
+            "not_a_provider",
+        ),
+        (json!({ "jwks_uri": here("missing") }), "keys_unavailable"),
+        (
+            json!({ "jwks_uri": "https://192.168.10.20/jwks" }),
+            "keys_unavailable",
+        ),
+        (json!({ "jwks_uri": here("no-keys") }), "no_signing_keys"),
+    ] {
+        idp.patch_discovery(patch.clone());
+        let r = c.post(TEST, &body(idp.issuer())).await;
+        assert_eq!(r.json()["outcome"], outcome, "{patch}");
+    }
+    let r = c.post(TEST, &body(here("elsewhere"))).await;
+    assert_eq!(r.json()["outcome"], "not_found");
+
+    // Every test is in the audit log, with the host and outcome only.
+    let r = c
+        .post("/api/v1/setup/complete", &common::default_setup())
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let rows: Vec<Value> = audit_entries(&mut c)
+        .await
+        .into_iter()
+        .filter(|e| e["action"] == "setup.sso_tested")
+        .collect();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().any(|e| e["details"]
+        == json!({ "host": "127.0.0.1", "privateNetwork": true, "outcome": "connected" })));
 }
 
 #[tokio::test]

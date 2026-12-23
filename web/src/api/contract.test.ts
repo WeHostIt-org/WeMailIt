@@ -1713,7 +1713,7 @@ describe("contract with api/openapi.json", () => {
     expect(await fake.twoStep.getPending()).toBeNull();
     expectContract(fake);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
-      200, 200, 401, 401, 200, 200, 200, 200, 200, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204,
+      200, 200, 401, 401, 200, 200, 200, 200, 200, 422, 200, 200, 422, 422, 202, 409, 401, 200, 204,
       401,
     ]);
   });

@@ -206,12 +206,30 @@ export type LookupResult =
   | { kind: "sessionExpired" }
   | { kind: "alreadyComplete" };
 
-/** Answer of a check (test a provider) the server cannot do yet. */
-export type CheckResult =
-  /** The server cannot do this yet; `message` is its explanation. */
-  | { kind: "notAvailable"; message: string }
+/** Wire: `TestSsoOutcome`. */
+export type SsoTestOutcome =
+  /** Discovery and signing keys can be used; the client id and secret were not checked. */
+  | "connected"
+  | "address_not_allowed"
+  | "unreachable"
+  | "timed_out"
+  | "not_found"
+  | "not_a_provider"
+  /** The provider names another issuer; often only the last "/" differs. */
+  | "issuer_differs"
+  | "not_supported"
+  | "keys_unavailable"
+  | "no_signing_keys";
+
+/** Answer of Test Connection. */
+export type SsoTestResult =
+  /** `publicUrlSet` false: signing in stays off until the server's public address is set. */
+  | { kind: "done"; outcome: SsoTestOutcome; publicUrlSet: boolean }
   /** The server refused the input; `message` says what is wrong. */
-  | { kind: "invalid"; message: string };
+  | { kind: "invalid"; message: string }
+  | { kind: "throttled"; retryAfterSeconds: number; message: string }
+  | { kind: "sessionExpired" }
+  | { kind: "alreadyComplete" };
 
 /** Wire: `SsoProviderType`. */
 export type SsoProviderType = "authentik" | "keycloak" | "entra_id" | "google" | "generic";
@@ -345,7 +363,8 @@ export interface SetupClient {
    * `signal` aborts it like `detectMailServer`.
    */
   lookUpMailSettings(email: string, signal?: AbortSignal): Promise<LookupResult>;
-  testSso(request: SsoTestRequest): Promise<CheckResult>;
+  /** Checks a provider's discovery document and signing keys. */
+  testSso(request: SsoTestRequest): Promise<SsoTestResult>;
   complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */
   ssoRedirectUrl(slug: string): string;
