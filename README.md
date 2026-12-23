@@ -54,3 +54,7 @@ app. The full list is in [What Works Today](docs/index.md#what-works-today).
 - [Install](docs/install.md)
 - [First-Time Setup](docs/first-time-setup.md) and [Sign-In](docs/sign-in.md) (web server)
 - [Development](docs/development.md)
+
+## Licence
+
+[AGPL-3.0-only](LICENSE).
