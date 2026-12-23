@@ -2043,6 +2043,11 @@ impl Modify for SecuritySchemes {
     }
 }
 
+// `#[derive(OpenApi)]` copies the licence from Cargo.toml into the document, but reads
+// it where cargo cannot see. Naming it here makes cargo rebuild this crate when only
+// the licence changes; otherwise a kept target/ still has the old one.
+const _: &str = env!("CARGO_PKG_LICENSE");
+
 /// The `OpenAPI` description of the WeMailIt HTTP API.
 #[derive(OpenApi)]
 #[openapi(
