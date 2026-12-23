@@ -832,6 +832,13 @@ link used in the same statement that checks it is live, so two requests at once
 set a password once. It is never confused with the own change: the route that ran
 tells them apart.
 
+**Administrators through a group** (Postgres migration 8, `SSO_ADMINISTRATORS`):
+`users.sso_admin_provider` names the provider whose administrators group gave the role.
+`apply_admin_group` in `src/api/oidc.rs` is the one rule that gives and takes it, and
+`store::out_of_group_reach` is what every route that blocks or recovers another
+administrator asks first (`409`; here `refused: administrator_out_of_reach`). A new
+route of that kind must ask it too.
+
 **Never reachable with a device token**: the routes are not in the device router,
 and `tests/password_links.rs` (`people_and_desktop_apps_cannot_use_the_routes`)
 checks a desktop app's token and a person who is not an administrator are refused

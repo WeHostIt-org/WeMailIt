@@ -7689,7 +7689,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: you cannot reset your own",
+            "description": "`conflict`: you cannot reset your own, or, as an administrator through a provider's group, that of an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -37919,7 +37919,8 @@
           "yourself",
           "no_password",
           "blocked",
-          "administrator_from_recovery"
+          "administrator_from_recovery",
+          "administrator_out_of_reach"
         ]
       },
       "PasswordLinkStatus": {
@@ -42947,7 +42948,7 @@
         "properties": {
           "allowAdministrators": {
             "type": "boolean",
-            "description": "Let administrators sign in through single sign-on. Default `false`: a\nsingle sign-on identity linked to an administrator is refused. Single\nsign-on never makes anyone an administrator. Turning it on needs a fresh\n\"Confirm It Is You\"."
+            "description": "Let administrators sign in through single sign-on. Default `false`: a\nsingle sign-on identity linked to an administrator is refused, except one\nwho is an administrator through that provider's administrators group.\nTurning it on needs a fresh \"Confirm It Is You\"."
           },
           "enabled": {
             "type": "boolean",
@@ -43568,7 +43569,7 @@
               "string",
               "null"
             ],
-            "description": "Administrators group. Optional. Stored only: single sign-on never makes\nanyone an administrator, whatever groups the provider reports."
+            "description": "Administrators group. Optional. Whoever the provider says is in it (the\nID token's `groups` claim, compared exactly) becomes an administrator when\nthey sign in with it, and stops being one at their next sign-in after they\nleave it. Not somebody with a WeMailIt password. Changing it on an existing\nprovider needs a fresh \"Confirm It Is You\" and takes the role from\neveryone who had it through the old group."
           },
           "buttonName": {
             "type": "string",
@@ -43804,7 +43805,7 @@
               "string",
               "null"
             ],
-            "description": "Administrators group. Stored only; never grants the administrator role."
+            "description": "Administrators group: whoever is in it is an administrator."
           },
           "buttonName": {
             "type": "string",

@@ -104,6 +104,9 @@ pub enum PasswordLinkRefusal {
     /// They are an administrator and this is a recovery session (security
     /// review H1): sign in normally, or use the server command.
     AdministratorFromRecovery,
+    /// You are an administrator through a single sign-on provider's group, and
+    /// they are one who is not.
+    AdministratorOutOfReach,
 }
 
 /// The person's open link.
@@ -216,6 +219,7 @@ fn refusal_error(why: PasswordLinkRefusal, target: &User) -> AppError {
         PasswordLinkRefusal::AdministratorFromRecovery => {
             conflict(administrator_from_recovery(target))
         }
+        PasswordLinkRefusal::AdministratorOutOfReach => super::admin::group_administrator_refused(),
     }
 }
 
@@ -241,6 +245,9 @@ fn refusal_for_session(
     }
     if from_recovery && target.role == Role::Administrator {
         return Ok(Some(PasswordLinkRefusal::AdministratorFromRecovery));
+    }
+    if store::out_of_group_reach(conn, actor_id, target)? {
+        return Ok(Some(PasswordLinkRefusal::AdministratorOutOfReach));
     }
     Ok(None)
 }
@@ -642,6 +649,9 @@ pub async fn withdraw(
             }
             if from_recovery && target.role == Role::Administrator {
                 return Ok(Err(conflict(administrator_from_recovery(&target))));
+            }
+            if store::out_of_group_reach(&tx, actor.id, &target)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
             }
             if !pl::withdraw(&tx, target.id, &actor.email, Withdrawal::Withdrawn, now)? {
                 return Ok(Err(conflict(format!(
@@ -1166,7 +1176,11 @@ fn make_in_database(
         Some(PasswordLinkRefusal::Blocked) => {
             anyhow::bail!("{normalized} is blocked; unblock them first; nothing was made")
         }
-        Some(PasswordLinkRefusal::Yourself | PasswordLinkRefusal::AdministratorFromRecovery) => {
+        Some(
+            PasswordLinkRefusal::Yourself
+            | PasswordLinkRefusal::AdministratorFromRecovery
+            | PasswordLinkRefusal::AdministratorOutOfReach,
+        ) => {
             unreachable!("the server command is nobody and no recovery session")
         }
     }

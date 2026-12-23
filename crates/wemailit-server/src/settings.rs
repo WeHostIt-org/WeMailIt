@@ -793,8 +793,12 @@ pub struct SsoProviderInput {
     /// It Is You" and withdraws its permissions to re-link.
     #[serde(default)]
     pub email_claim: Option<String>,
-    /// Administrators group. Optional. Stored only: single sign-on never makes
-    /// anyone an administrator, whatever groups the provider reports.
+    /// Administrators group. Optional. Whoever the provider says is in it (the
+    /// ID token's `groups` claim, compared exactly) becomes an administrator when
+    /// they sign in with it, and stops being one at their next sign-in after they
+    /// leave it. Not somebody with a WeMailIt password. Changing it on an existing
+    /// provider needs a fresh "Confirm It Is You" and takes the role from
+    /// everyone who had it through the old group.
     #[serde(default)]
     pub admin_group: Option<String>,
     /// Default `create_automatically`. Changing it on an existing provider needs
@@ -833,9 +837,9 @@ pub struct SingleSignOnInput {
     #[serde(default)]
     pub providers: Vec<SsoProviderInput>,
     /// Let administrators sign in through single sign-on. Default `false`: a
-    /// single sign-on identity linked to an administrator is refused. Single
-    /// sign-on never makes anyone an administrator. Turning it on needs a fresh
-    /// "Confirm It Is You".
+    /// single sign-on identity linked to an administrator is refused, except one
+    /// who is an administrator through that provider's administrators group.
+    /// Turning it on needs a fresh "Confirm It Is You".
     #[serde(default)]
     pub allow_administrators: bool,
     /// Accept that this change deletes single sign-on identity links. Changing
@@ -1254,7 +1258,7 @@ pub struct SsoProviderView {
     pub scopes: Vec<String>,
     /// Email claim.
     pub email_claim: String,
-    /// Administrators group. Stored only; never grants the administrator role.
+    /// Administrators group: whoever is in it is an administrator.
     pub admin_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,

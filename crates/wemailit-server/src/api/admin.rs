@@ -75,6 +75,9 @@ pub struct ProviderChanges {
     /// a new sign-in finds an existing person with their address and is refused
     /// (an existing person is never linked by email alone).
     pub identity_links_removed: usize,
+    /// People who were administrators only through the administrators group of a
+    /// provider that was removed, or whose group, issuer or client id changed.
+    pub group_administrators_removed: usize,
     /// Identity links that moved to the new spelling of an issuer that names the
     /// same issuer (only a trailing `/` differs).
     pub identity_links_moved: usize,
@@ -141,8 +144,9 @@ fn identity_links_at_risk(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
 }
 
 /// Whether saving `cfg` changes who an existing provider lets in or how it reads
-/// the address: its email claim, "require verified email" or who gets in. Such
-/// a change needs a fresh "Confirm It Is You".
+/// the address: its email claim, "require verified email" or who gets in, or whom
+/// it makes an administrator (the administrators group). Such a change needs a
+/// fresh "Confirm It Is You".
 fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Result<bool> {
     let stored = store::providers(conn)?;
     Ok(cfg.providers.iter().any(|p| {
@@ -153,8 +157,33 @@ fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
                 old.email_claim != p.email_claim
                     || old.require_verified_email != p.require_verified_email
                     || old.new_people != p.new_people
+                    || old.admin_group != p.admin_group
             })
     }))
+}
+
+/// Takes the administrator role from everyone who has it through the
+/// administrators group of a stored provider that `cfg` removes, or whose group,
+/// issuer or client id it changes: whoever is in the new group gets it at their
+/// next sign-in. Returns how many lost it.
+fn take_changed_groups(
+    conn: &Connection,
+    existing: &[StoredProvider],
+    cfg: &SignInConfig,
+) -> anyhow::Result<usize> {
+    let mut n = 0;
+    for old in existing {
+        let same = cfg.providers.iter().any(|p| {
+            p.existing_id.as_deref() == Some(old.public_id.as_str())
+                && p.admin_group == old.admin_group
+                && p.client_id == old.client_id
+                && same_issuer(&old.issuer, &p.issuer)
+        });
+        if !same {
+            n += store::take_group_administrators(conn, &old.public_id, None)?;
+        }
+    }
+    Ok(n)
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -186,7 +215,10 @@ pub fn apply_sign_in(
         .iter()
         .filter_map(|p| p.existing_id.as_deref())
         .collect();
-    let mut changes = ProviderChanges::default();
+    let mut changes = ProviderChanges {
+        group_administrators_removed: take_changed_groups(conn, &existing, cfg)?,
+        ..ProviderChanges::default()
+    };
     let mut taken = BTreeSet::new();
     for p in &existing {
         if keep.contains(p.public_id.as_str()) {
@@ -486,6 +518,18 @@ pub(super) async fn drop_orphaned_mailbox_passwords(state: &AppState) {
     if let Err(e) = super::two_step::sweep_deferred_mailboxes(state).await {
         tracing::warn!(error = %e, "dropping waiting mailbox passwords failed");
     }
+}
+
+/// `409`: see [`store::out_of_group_reach`].
+pub(super) const OUT_OF_GROUP_REACH: &str = "You are an administrator through a single sign-on \
+     group, so you cannot do this for an administrator who is not. Nothing changed.";
+
+pub(super) fn group_administrator_refused() -> AppError {
+    AppError::new(
+        StatusCode::CONFLICT,
+        ErrorCode::Conflict,
+        OUT_OF_GROUP_REACH,
+    )
 }
 
 /// Refuses a change that affects whose mail can be read, or who can sign in as
@@ -1667,7 +1711,7 @@ pub const RESET_REASON_MAX: usize = 200;
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
+        (status = 409, description = "`conflict`: you cannot reset your own, or, as an administrator through a provider's group, that of an administrator who is not", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
     )
 )]
@@ -1725,6 +1769,9 @@ pub async fn reset_two_step(
                     ErrorCode::Conflict,
                     "You cannot reset your own two-step verification. Ask another administrator.",
                 )));
+            }
+            if store::out_of_group_reach(&tx, current.session.user.id, &target)? {
+                return Ok(Err(group_administrator_refused()));
             }
             let was_enabled = store::delete_two_step(&tx, target.id)?;
             // passkeys.html D20: the reset also removes every passkey and

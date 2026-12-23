@@ -25,8 +25,8 @@ one method must stay on.
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
 the claim that holds the email address (default `email`; `preferred_username` for Entra
-ID), an optional administrator group (stored only: single sign-on never makes anyone an
-administrator), whether new people are created automatically or
+ID), an optional administrators group (see [Administrators Group](#administrators-group)),
+whether new people are created automatically or
 must be added by an administrator first, and whether the email address must be
 verified (on by default). The provider's redirect URL is
 `https://<your server>/auth/oidc/<slug>/callback`, where the slug comes from the button
@@ -408,9 +408,9 @@ its issuer and its client id. **Never by email address.**
 - A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
   cannot take over the person either.
 
-**Administrators.** Single sign-on never makes anyone an administrator; the
-administrator group setting is stored but not used. An identity linked to an
-administrator is refused unless **Allow Administrators** is on
+**Administrators.** Single sign-on makes someone an administrator only through the
+provider's [Administrators Group](#administrators-group). An identity linked to any
+other administrator is refused unless **Allow Administrators** is on
 (`singleSignOn.allowAdministrators`, off by default). Turning it on needs a fresh
 "Confirm It Is You"; turning it off ends administrators' single sign-on sessions.
 
@@ -420,6 +420,48 @@ after single sign-on** (off by default; see [Two-Step Verification](#two-step-ve
 **Mail.** A single sign-on session opens mail only once the person has linked a mailbox
 with a saved password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
 otherwise every mail route answers `403`.
+
+### Administrators Group
+
+When a provider has an **Administrators Group**, WeMailIt reads the groups in the ID
+token (the `groups` claim) at every sign-in through it:
+
+- **In the group:** the person becomes an administrator, before the two-step rules are
+  applied, so a policy for administrators counts at that same sign-in. Their other
+  sessions and trusted browsers end. **Allow Administrators** is not needed for them.
+- **No longer in the group:** they are an ordinary person again **at their next sign-in**
+  through the provider. Until then an open session keeps the role. To take it away at
+  once, use Remove Link on the Single Sign-On page or Block in People.
+- The name must match exactly, including capital letters. If the provider sends no
+  `groups` claim, nobody is in the group.
+
+Authentik sends `groups` with the `profile` scope, which is asked for by default. Keep
+**Include claims in id_token** on in the Authentik provider. Other providers may need a
+`groups` claim added to the ID token; some (Microsoft Entra ID) send ids, not names.
+
+Who is left alone:
+
+- **People with a WeMailIt password** are never made administrators by the group: the
+  password would keep working after they leave it.
+- **Administrators who did not get the role from the group**, such as the one made in
+  First Time Setup, never lose it, whatever the group says.
+- A person signing in for the first time after Add Person, or with a re-link, gets the
+  role at their next sign-in.
+
+An administrator through a group cannot block an administrator who is not, reset their
+two-step verification, remove their keys or link, allow them to re-link, or make or
+withdraw a password link for them (`409`). So whoever runs the provider cannot lock
+out or take over the administrator WeMailIt was set up with. In every other way they are
+full administrators: give the group only to people you would trust with the whole server.
+
+Everyone who has the role through the group loses it at once when the provider is
+removed, its issuer or client id changes, or the group setting changes. Those still
+entitled get it back when they sign in again. Changing the setting needs a fresh
+"Confirm It Is You". The audit log records `sso.administrator_given` and
+`sso.administrator_taken`.
+
+> **After an update from 0.4.0 or earlier:** a group that was already saved starts to
+> count. Before, it was stored and not used.
 
 ### Changing a Provider
 

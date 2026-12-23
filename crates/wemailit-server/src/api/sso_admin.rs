@@ -534,6 +534,9 @@ pub async fn allow_relink(
                     "You cannot allow yourself to re-link. Ask another administrator.",
                 )));
             }
+            if store::out_of_group_reach(&tx, current.session.user.id, &target)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
+            }
             // From the recovery sign-in, never an administrator (owner's
             // decision, security review H1): re-linking an administrator to
             // an identity would give a normal administrator session.
@@ -1359,6 +1362,9 @@ pub async fn remove_link(
                     ErrorCode::Conflict,
                     "You cannot remove your own link. Ask another administrator.",
                 )));
+            }
+            if store::out_of_group_reach(&tx, current.session.user.id, &target)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
             }
             let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)?
             else {

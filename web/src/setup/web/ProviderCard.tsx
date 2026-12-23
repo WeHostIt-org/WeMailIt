@@ -449,7 +449,8 @@ export function ProviderCard({
               />
               <FieldError id={`${ids.admins}-err`} message={errors[ids.admins]} />
               <p className="help" id={`${ids.admins}-h`}>
-                Saved, but not used yet: single sign-on does not make anyone an administrator.
+                People in this group at your provider become administrators when they sign in, and
+                stop being one at their next sign-in after they leave it.
               </p>
             </div>
           </div>
