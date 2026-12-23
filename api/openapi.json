@@ -4,8 +4,8 @@
     "title": "WeMailIt API",
     "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. The mail window sends `X-Passive-Request: 1` on the reads it makes by itself after a sync by itself (`GET /mail/accounts`, `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations` and `/mail/conversations/{conversationId}`): the session is checked as usual but its idle time is not refreshed, as for `GET /mail/sync-status`; every other route ignores it. Request bodies must be `application/json`, at most 64 KiB (sending mail: `maxRequestBytes` from `GET /mail/limits`), and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
     "license": {
-      "name": "UNLICENSED",
-      "identifier": "UNLICENSED"
+      "name": "AGPL-3.0-only",
+      "identifier": "AGPL-3.0-only"
     },
     "version": "0.1.0"
   },
