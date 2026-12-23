@@ -208,7 +208,14 @@ can retry delivery. Overview, Domains and Logs only show what Mailcow reports. A
 whose items could not all be read shows what it read and marks the rest, with Try Again.
 Everything else (DKIM, rate limits, sync jobs, transport maps, TLS policy, spam filter
 settings, administrators and API keys, updates and backups) stays in Mailcow's own admin
-page, linked under **More In Mailcow**.
+page: **Overview** lists it, and **Open Mailcow Admin Page** at the top opens it.
+
+**Finding your way.** One line under the title says what WeMailIt may do now (changes
+allowed, view only, a read-only key, a refused key or a recovery session), with the
+button to change it. **Connection**, beside **Refresh**, opens the address, the API key and
+the switch for changes. The tabs also move with the Left and Right arrows, Home and End. In
+a narrow window a mailbox opens in the list's place: **Back To Mailboxes** returns to the
+list as you left it.
 
 - **Nothing is ever deleted from WeMailIt.** Mailboxes, domains, aliases, app passwords
   and mail are deleted only in Mailcow's own admin page. Use **Turn Off** instead: the

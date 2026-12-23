@@ -1,5 +1,6 @@
 /**
- * Aliases and Domains (design/mockups/mailcow-control.html, view 5). Aliases can be added,
+ * Aliases and Domains, in the shared table card (design/mockups/mailcow-admin-tidy.html,
+ * view 5). Aliases can be added,
  * pointed elsewhere and turned off or on; deleting one is done in Mailcow. Domains are
  * read-only here.
  */
@@ -17,18 +18,22 @@ import { Icon } from "../../ui/Icon.tsx";
 import { ErrorLine } from "../../twostep/parts.tsx";
 import { McDialog } from "./Dialog.tsx";
 import {
-  AdminPageLink,
+  CardFoot,
   CardHead,
   ChangeButton,
   ChangeFailure,
   Loading,
+  Meter,
   PartlyRead,
   ReadFailure,
   SAME_AGAIN,
+  SearchField,
   type Section,
+  TableScroll,
+  WhyLine,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
-import { bytes, quota } from "./text.ts";
+import { bytes, clock, percent, quota } from "./text.ts";
 
 const SPECIAL: Record<SpecialTarget, string> = {
   discard: "Thrown away (no mailbox gets it)",
@@ -55,7 +60,6 @@ export function AliasesView({ section }: { section: Section }) {
     [boxes.data],
   );
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [changeFailure, setChangeFailure] = useState<{
     what: string;
@@ -80,8 +84,6 @@ export function AliasesView({ section }: { section: Section }) {
   if (!data && loading) return <Loading what="the aliases" />;
   if (!data && failure) return <ReadFailure failure={failure} onRetry={reload} />;
   if (!data) return null;
-
-  const alias = data.aliases.find((a) => a.id === selected) ?? rows[0] ?? null;
 
   const setActive = async (a: MailcowAlias, active: boolean) => {
     setChangeFailure(null);
@@ -109,167 +111,120 @@ export function AliasesView({ section }: { section: Section }) {
 
   return (
     <>
-      {failure && <ReadFailure failure={failure} onRetry={reload} />}
-      <div className="mc-ld">
-        <section className="set-card mc-ld-list" aria-labelledby={`${id}-h`}>
-          <h2 className="visually-hidden" id={`${id}-h`}>
-            Aliases
-          </h2>
-          <div className="mc-ld-tools">
-            <div className="row">
-              <label className="search">
-                <Icon name="search" size="sm" />
-                <input
-                  type="search"
-                  placeholder="Search Aliases"
-                  aria-label="Search Aliases"
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                  }}
-                />
-              </label>
-              <ChangeButton
-                label="Add Alias"
-                kind="btn-primary"
-                icon="plus"
-                why={why}
-                whyShown={false}
-                onClick={() => {
-                  setDialog({ kind: "add" });
-                }}
+      <div className="mc-box">
+        {failure && <ReadFailure failure={failure} onRetry={reload} />}
+        <section className="set-card mc-card" aria-labelledby={`${id}-h`}>
+          <CardHead
+            id={`${id}-h`}
+            title="Aliases"
+            desc={`${String(data.aliases.length)} ${data.aliases.length === 1 ? "alias" : "aliases"} and ${String(data.aliasDomains)} ${data.aliasDomains === 1 ? "domain alias" : "domain aliases"}, read ${clock(data.readAt, section.nowMs)}.`}
+          >
+            <SearchField label="Search Aliases" value={search} onChange={setSearch} />
+            <ChangeButton
+              label="Add Alias"
+              kind="btn-primary"
+              icon="plus"
+              why={why}
+              whyShown={false}
+              onClick={() => {
+                setDialog({ kind: "add" });
+              }}
+            />
+          </CardHead>
+          {changeFailure && (
+            <div className="mc-card-note">
+              <ChangeFailure
+                failure={changeFailure.f}
+                what={changeFailure.what}
+                whether={changeFailure.whether}
               />
             </div>
-          </div>
-          <ul className="mc-ld-rows" aria-label="Aliases">
-            {rows.map((a) => (
-              <li key={a.id}>
-                <button
-                  type="button"
-                  className="mc-row"
-                  aria-current={alias?.id === a.id ? "true" : undefined}
-                  onClick={() => {
-                    setSelected(a.id);
-                    setChangeFailure(null);
-                  }}
-                >
-                  <span className="mc-row-icon" aria-hidden="true">
-                    <Icon name="at" size="sm" />
-                  </span>
-                  <span className="l1">
-                    <span className="nm">{a.address}</span>
-                    {!a.active && <span className="tag tag-bad">Turned Off</span>}
-                  </span>
-                  <span className="ad">→ {a.special ? SPECIAL[a.special] : a.goto.join(", ")}</span>
-                  <span className="l3">
-                    {a.goto.length} {a.goto.length === 1 ? "target" : "targets"}
-                  </span>
-                </button>
-              </li>
-            ))}
-            {rows.length === 0 && <li className="mc-ld-count">No aliases match.</li>}
-          </ul>
-          <p className="mc-ld-count">
-            {data.aliases.length} {data.aliases.length === 1 ? "alias" : "aliases"} ·{" "}
-            {data.aliasDomains} {data.aliasDomains === 1 ? "domain alias" : "domain aliases"}
-          </p>
-        </section>
-        {alias ? (
-          <section className="set-card" aria-labelledby={`${id}-d`}>
-            <div className="mc-det-head">
-              <span className="mc-row-icon" aria-hidden="true">
-                <Icon name="at" />
-              </span>
-              <div className="t">
-                <h2 id={`${id}-d`}>{alias.address}</h2>
-                <p className="ad">Alias in {alias.address.split("@")[1] ?? ""}</p>
-                <div className="tags">
-                  {alias.active ? (
-                    <span className="tag tag-on">On</span>
-                  ) : (
-                    <span className="tag tag-bad">Turned Off</span>
-                  )}
-                </div>
-              </div>
-            </div>
-            {changeFailure && (
-              <div className="mc-det-sec">
-                <ChangeFailure
-                  failure={changeFailure.f}
-                  what={changeFailure.what}
-                  whether={changeFailure.whether}
-                />
-              </div>
-            )}
-            <div className="mc-det-sec">
-              <h3>Mail Goes To</h3>
-              <ul className="mc-ticks full">
-                {alias.special && (
-                  <li>
-                    <Icon name="info" />
-                    <span>{SPECIAL[alias.special]}</span>
-                  </li>
-                )}
-                {alias.goto.map((t) => (
-                  <li key={t}>
-                    <Icon name="mail" />
-                    <span>
-                      {t}
-                      {mailboxes.has(t.toLowerCase()) ? (
-                        <>
-                          {" · "}
+          )}
+          <TableScroll labelledBy={`${id}-h`}>
+            <thead>
+              <tr>
+                <th scope="col">Alias</th>
+                <th scope="col">Mail Goes To</th>
+                <th scope="col">State</th>
+                <th scope="col">
+                  <span className="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="empty-row">
+                    {data.aliases.length === 0 ? "No alias in Mailcow yet." : "Nothing matches."}
+                  </td>
+                </tr>
+              )}
+              {rows.map((a) => (
+                <tr key={a.id}>
+                  <th scope="row">{a.address}</th>
+                  <td data-label="Mail Goes To">
+                    {a.special && <span className="target">{SPECIAL[a.special]}</span>}
+                    {a.goto.map((t) => (
+                      <span className="target" key={t}>
+                        {t}
+                        {mailboxes.has(t.toLowerCase()) ? (
                           <button
                             type="button"
                             className="link-btn"
+                            aria-label={`Open Mailbox ${t}`}
                             onClick={() => {
                               open("mailboxes", t.toLowerCase());
                             }}
                           >
                             Open Mailbox
                           </button>
-                        </>
-                      ) : (
-                        boxes.data && <span className="sub"> · not a mailbox in Mailcow</span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="acts">
-                <ChangeButton
-                  label="Change Where It Goes"
-                  icon="pen"
-                  why={why}
-                  onClick={() => {
-                    setDialog({ kind: "edit", alias });
-                  }}
-                />
-              </div>
-            </div>
-            <div className="mc-det-sec">
-              <h3>Turn Off Or Delete</h3>
-              <p className="help">
-                Turned off, mail sent to {alias.address} is refused by Mailcow from then on. Mail
-                already delivered is not touched. Deleting an alias is done in Mailcow.
-              </p>
-              <div className="acts">
-                <ChangeButton
-                  label={alias.active ? "Turn Off Alias" : "Turn On Alias"}
-                  icon="power"
-                  why={why}
-                  busy={busy}
-                  onClick={() => {
-                    void setActive(alias, !alias.active);
-                  }}
-                />
-              </div>
-            </div>
-          </section>
-        ) : (
-          <section className="set-card">
-            <p className="mc-card-body help">No alias in Mailcow yet.</p>
-          </section>
-        )}
+                        ) : (
+                          boxes.data && <span className="faint">not a mailbox in Mailcow</span>
+                        )}
+                      </span>
+                    ))}
+                  </td>
+                  <td data-label="State">
+                    {a.active ? (
+                      <span className="tag tag-on">On</span>
+                    ) : (
+                      <span className="tag tag-bad">Turned Off</span>
+                    )}
+                  </td>
+                  <td className="acts">
+                    <ChangeButton
+                      label="Change"
+                      ariaLabel={`Change Where ${a.address} Goes`}
+                      kind="btn-ghost"
+                      why={why}
+                      whyShown={false}
+                      onClick={() => {
+                        setChangeFailure(null);
+                        setDialog({ kind: "edit", alias: a });
+                      }}
+                    />
+                    <ChangeButton
+                      label={a.active ? "Turn Off" : "Turn On"}
+                      ariaLabel={`${a.active ? "Turn Off" : "Turn On"} ${a.address}`}
+                      kind="btn-ghost"
+                      why={why}
+                      whyShown={false}
+                      busy={busy}
+                      onClick={() => {
+                        void setActive(a, !a.active);
+                      }}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </TableScroll>
+          <CardFoot>
+            Mail sent to an alias that is turned off is refused by Mailcow from then on. Mail
+            already delivered is not touched. Deleting an alias is done in Mailcow.
+            <WhyLine why={why} />
+          </CardFoot>
+        </section>
       </div>
       {dialog?.kind === "add" && (
         <AliasDialog
@@ -453,6 +408,7 @@ export function DomainsView({ section }: { section: Section }) {
   const id = useId();
   const { data, failure, loading, reload } = useRead(section, () => section.client.domains());
   const { setCount } = section;
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     if (data) setCount("domains", data.domains.length);
@@ -461,86 +417,99 @@ export function DomainsView({ section }: { section: Section }) {
   if (!data && loading) return <Loading what="the domains" />;
   if (!data && failure) return <ReadFailure failure={failure} onRetry={reload} />;
   if (!data) return null;
+  const q = search.trim().toLowerCase();
+  /** The domain aliases that deliver to a domain. */
+  const aliasesOf = (name: string) =>
+    data.aliasDomains.filter((a) => a.targetDomain === name).map((a) => a.aliasDomain);
+  const rows = data.domains.filter(
+    (d) => !q || [d.name, ...aliasesOf(d.name)].join(" ").toLowerCase().includes(q),
+  );
   return (
-    <section className="set-card" aria-labelledby={`${id}-h`}>
-      <CardHead id={`${id}-h`} title="Domains" meta="Read-only in WeMailIt">
-        <AdminPageLink href={section.adminPage} label="Change In Mailcow" kind="btn-ghost" />
-      </CardHead>
-      {data.incomplete && (
-        <div className="mc-card-body">
-          <PartlyRead
-            what="Some DKIM keys could not be read in time; they are marked. The rest is shown."
-            onRetry={reload}
-          />
-        </div>
-      )}
-      <div className="mc-tbl-wrap">
-        <table className="mc-t">
+    <div className="mc-box">
+      {failure && <ReadFailure failure={failure} onRetry={reload} />}
+      <section className="set-card mc-card" aria-labelledby={`${id}-h`}>
+        <CardHead
+          id={`${id}-h`}
+          title="Domains"
+          desc="Read-only in WeMailIt. Domains are added and changed in Mailcow's admin page."
+        >
+          <SearchField label="Search Domains" value={search} onChange={setSearch} />
+        </CardHead>
+        {data.incomplete && (
+          <div className="mc-card-note">
+            <PartlyRead
+              what="Some DKIM keys could not be read in time; they are marked. The rest is shown."
+              onRetry={reload}
+            />
+          </div>
+        )}
+        <TableScroll labelledBy={`${id}-h`}>
           <thead>
             <tr>
               <th scope="col">Domain</th>
               <th scope="col">Mailboxes</th>
               <th scope="col">Aliases</th>
-              <th scope="col">Quota</th>
+              <th scope="col">Quota Used</th>
               <th scope="col">DKIM</th>
               <th scope="col">State</th>
             </tr>
           </thead>
           <tbody>
-            {data.domains.map((d) => (
-              <tr key={d.name}>
-                <td>
-                  <b>{d.name}</b>
-                </td>
-                <td>
-                  {d.mailboxes} of {d.maxMailboxes}
-                </td>
-                <td>
-                  {d.aliases} of {d.maxAliases}
-                </td>
-                <td>
-                  {bytes(d.usedBytes)} used
-                  <span className="sub">
-                    {bytes(d.givenBytes)} given out of {quota(d.maxBytes)}
-                  </span>
-                </td>
-                <td>
-                  {d.dkimFailed ? (
-                    <span className="tag tag-warn">Could Not Be Read</span>
-                  ) : (
-                    (d.dkim ?? "No key")
-                  )}
-                </td>
-                <td>
-                  {d.active ? (
-                    <span className="tag tag-on">On</span>
-                  ) : (
-                    <span className="tag tag-bad">Turned Off</span>
-                  )}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={6} className="empty-row">
+                  {data.domains.length === 0 ? "No domain in Mailcow yet." : "Nothing matches."}
                 </td>
               </tr>
-            ))}
+            )}
+            {rows.map((d) => {
+              const aliases = aliasesOf(d.name);
+              return (
+                <tr key={d.name}>
+                  <th scope="row">
+                    {d.name}
+                    <span className="sub">
+                      {aliases.length === 0
+                        ? "No domain aliases"
+                        : `${aliases.length === 1 ? "Domain alias" : "Domain aliases"}: ${aliases.join(", ")}`}
+                    </span>
+                  </th>
+                  <td className="nowrap" data-label="Mailboxes">
+                    {d.mailboxes} of {d.maxMailboxes}
+                  </td>
+                  <td className="nowrap" data-label="Aliases">
+                    {d.aliases} of {d.maxAliases}
+                  </td>
+                  <td data-label="Quota Used">
+                    <span className="mc-quota">
+                      {d.maxBytes > 0 && <Meter value={percent(d.usedBytes, d.maxBytes)} small />}
+                      {d.maxBytes > 0
+                        ? `${bytes(d.usedBytes)} of ${quota(d.maxBytes)}`
+                        : `${bytes(d.usedBytes)}, No Limit`}
+                    </span>
+                    <span className="sub">{bytes(d.givenBytes)} given to mailboxes</span>
+                  </td>
+                  <td data-label="DKIM">
+                    {d.dkimFailed ? (
+                      <span className="tag tag-warn">Could Not Be Read</span>
+                    ) : (
+                      (d.dkim ?? "No key")
+                    )}
+                  </td>
+                  <td data-label="State">
+                    {d.active ? (
+                      <span className="tag tag-on">On</span>
+                    ) : (
+                      <span className="tag tag-bad">Turned Off</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
-        </table>
-      </div>
-      <div className="mc-card-body">
-        <p className="help">
-          {data.aliasDomains.length > 0 && (
-            <>
-              Domain aliases:{" "}
-              {data.aliasDomains.map((a, i) => (
-                <span key={a.aliasDomain}>
-                  {i > 0 && ", "}
-                  <b>{a.aliasDomain}</b> → {a.targetDomain}
-                </span>
-              ))}
-              .{" "}
-            </>
-          )}
-          Adding domains, limits, DKIM keys, relay and rate limits are changed in Mailcow&rsquo;s
-          own admin page.
-        </p>
-      </div>
-    </section>
+        </TableScroll>
+        <CardFoot>Read from Mailcow at {clock(data.readAt, section.nowMs)}.</CardFoot>
+      </section>
+    </div>
   );
 }

@@ -8,17 +8,19 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
 import type { MailcowFailure, QuarantineItem, QueueItem } from "../../api/mailcow.ts";
-import { Icon } from "../../ui/Icon.tsx";
 import { McDialog } from "./Dialog.tsx";
 import {
   AdminPageLink,
+  CardFoot,
   CardHead,
   ChangeButton,
   ChangeFailure,
   Loading,
   PartlyRead,
   ReadFailure,
+  SearchField,
   type Section,
+  TableScroll,
   WhyLine,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
@@ -65,36 +67,25 @@ export function QuarantineView({ section }: { section: Section }) {
 
   return (
     <>
-      {failure && <ReadFailure failure={failure} onRetry={reload} />}
-      <section className="set-card" aria-labelledby={`${id}-h`}>
-        <CardHead
-          id={`${id}-h`}
-          title="Quarantine"
-          meta="Mail held by the spam filter in the last 7 days"
-        >
-          <label className="search">
-            <Icon name="search" size="sm" />
-            <input
-              type="search"
-              placeholder="Search Quarantine"
-              aria-label="Search Quarantine"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-              }}
-            />
-          </label>
-        </CardHead>
-        {data.incomplete && (
-          <div className="mc-card-body">
-            <PartlyRead
-              what="Why some messages were held could not be read in time; they are marked. The rest is shown."
-              onRetry={reload}
-            />
-          </div>
-        )}
-        <div className="mc-tbl-wrap">
-          <table className="mc-t">
+      <div className="mc-box">
+        {failure && <ReadFailure failure={failure} onRetry={reload} />}
+        <section className="set-card mc-card" aria-labelledby={`${id}-h`}>
+          <CardHead
+            id={`${id}-h`}
+            title="Quarantine"
+            desc="Mail held by the spam filter in the last 7 days."
+          >
+            <SearchField label="Search Quarantine" value={search} onChange={setSearch} />
+          </CardHead>
+          {data.incomplete && (
+            <div className="mc-card-note">
+              <PartlyRead
+                what="Why some messages were held could not be read in time; they are marked. The rest is shown."
+                onRetry={reload}
+              />
+            </div>
+          )}
+          <TableScroll labelledBy={`${id}-h`}>
             <thead>
               <tr>
                 <th scope="col">Held</th>
@@ -117,14 +108,16 @@ export function QuarantineView({ section }: { section: Section }) {
               )}
               {rows.map((q) => (
                 <tr key={q.id}>
-                  <td className="nowrap">{when(q.created, nowMs)}</td>
-                  <td>
+                  <td className="nowrap" data-label="Held">
+                    {when(q.created, nowMs)}
+                  </td>
+                  <td data-label="From → To">
                     {q.sender}
                     <span className="sub">→ {q.recipient}</span>
                   </td>
-                  <td>{q.subject}</td>
-                  <td>{q.score === null ? "–" : q.score.toFixed(1)}</td>
-                  <td>{reasonsText(q)}</td>
+                  <td data-label="Subject">{q.subject}</td>
+                  <td data-label="Score">{q.score === null ? "–" : q.score.toFixed(1)}</td>
+                  <td data-label="Why Held">{reasonsText(q)}</td>
                   <td className="acts">
                     <ChangeButton
                       label="Release"
@@ -140,29 +133,24 @@ export function QuarantineView({ section }: { section: Section }) {
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
-        <div className="mc-card-body">
-          <p className="help">
+          </TableScroll>
+          <CardFoot>
             Only who, what and why are shown. Open the message itself in Mailcow if you must.
             Quarantined mail is removed by Mailcow after its own retention time; WeMailIt does not
-            delete it.
-          </p>
-          <div>
+            delete it.{" "}
             <button
               type="button"
-              className="btn btn-ghost"
+              className="link-btn"
               onClick={() => {
                 setAbout(true);
               }}
             >
-              <Icon name="info" size="sm" />
               About Deleting Quarantined Mail
             </button>
-          </div>
-          <WhyLine why={why} />
-        </div>
-      </section>
+            <WhyLine why={why} />
+          </CardFoot>
+        </section>
+      </div>
       {releasing && (
         <ReleaseDialog
           item={releasing}
@@ -319,35 +307,35 @@ export function QueueView({ section }: { section: Section }) {
 
   return (
     <>
-      {failure && <ReadFailure failure={failure} onRetry={reload} />}
-      <section className="set-card" aria-labelledby={`${id}-h`}>
-        <CardHead
-          id={`${id}-h`}
-          title="Mail Queue"
-          meta="Mail Mailcow has accepted but not delivered yet"
-        >
-          <ChangeButton
-            label="Retry All"
-            icon="refresh"
-            why={data.items.length === 0 && why === "" ? "Nothing is waiting." : why}
-            whyShown={false}
-            onClick={() => {
-              setRetryAll(true);
-            }}
-          />
-        </CardHead>
-        {rowFailure && (
-          <div className="mc-card-body">
-            <ChangeFailure
-              failure={rowFailure}
-              what="Retrying the message"
-              whether="Mailcow is retrying the message"
-              retryNote="Retrying twice does no harm."
+      <div className="mc-box">
+        {failure && <ReadFailure failure={failure} onRetry={reload} />}
+        <section className="set-card mc-card" aria-labelledby={`${id}-h`}>
+          <CardHead
+            id={`${id}-h`}
+            title="Mail Queue"
+            desc="Mail Mailcow has accepted but not delivered yet."
+          >
+            <ChangeButton
+              label="Retry All"
+              icon="refresh"
+              why={data.items.length === 0 && why === "" ? "Nothing is waiting." : why}
+              whyShown={false}
+              onClick={() => {
+                setRetryAll(true);
+              }}
             />
-          </div>
-        )}
-        <div className="mc-tbl-wrap">
-          <table className="mc-t">
+          </CardHead>
+          {rowFailure && (
+            <div className="mc-card-note">
+              <ChangeFailure
+                failure={rowFailure}
+                what="Retrying the message"
+                whether="Mailcow is retrying the message"
+                retryNote="Retrying twice does no harm."
+              />
+            </div>
+          )}
+          <TableScroll labelledBy={`${id}-h`}>
             <thead>
               <tr>
                 <th scope="col">Arrived</th>
@@ -369,11 +357,11 @@ export function QueueView({ section }: { section: Section }) {
               )}
               {data.items.map((q) => (
                 <tr key={q.queueId}>
-                  <td>
+                  <td className="nowrap" data-label="Arrived">
                     {when(q.arrival, nowMs)}
                     <span className="sub mono">{q.queueId}</span>
                   </td>
-                  <td>
+                  <td data-label="From → To">
                     {q.sender}
                     {q.recipients.map((r) => (
                       <span className="sub" key={r.address}>
@@ -381,8 +369,10 @@ export function QueueView({ section }: { section: Section }) {
                       </span>
                     ))}
                   </td>
-                  <td>{bytes(q.size)}</td>
-                  <td>
+                  <td className="nowrap" data-label="Size">
+                    {bytes(q.size)}
+                  </td>
+                  <td data-label="Why It Waits">
                     Waiting ({q.queueName}):{" "}
                     {q.recipients
                       .map((r) => r.reason)
@@ -405,17 +395,15 @@ export function QueueView({ section }: { section: Section }) {
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
-        <div className="mc-card-body">
-          <p className="help">
+          </TableScroll>
+          <CardFoot>
             Mailcow keeps trying by itself and returns mail to the sender after 5 days. Retry asks
             it to try now. Holding or deleting queued mail is done in Mailcow; deleting removes the
             message for good.
-          </p>
-          <WhyLine why={why} />
-        </div>
-      </section>
+            <WhyLine why={why} />
+          </CardFoot>
+        </section>
+      </div>
       {retryAll && (
         <RetryAllDialog
           count={data.items.length}

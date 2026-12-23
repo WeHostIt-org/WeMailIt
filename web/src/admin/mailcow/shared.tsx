@@ -26,9 +26,7 @@ export type Tab =
   | "quarantine"
   | "queue"
   | "logs"
-  | "changes"
-  | "more"
-  | "connection";
+  | "changes";
 
 /** What every section gets from the page. */
 export interface Section {
@@ -142,25 +140,71 @@ export function WhyLine({ why }: { why: string }) {
   );
 }
 
-/** A card head: title, a short note, and actions at the end. */
+/** A card head: the title with its description under it, and actions at the end. */
 export function CardHead({
   title,
-  meta,
+  desc,
   children,
   id,
 }: {
   title: string;
-  meta?: string;
+  desc?: ReactNode;
   children?: ReactNode;
   id: string;
 }) {
   return (
     <div className="mc-card-head">
-      <h2 id={id}>{title}</h2>
-      {meta && <span className="meta">{meta}</span>}
-      <span className="spacer" />
-      {children}
+      <div className="t">
+        <h2 id={id}>{title}</h2>
+        {desc && <p className="desc">{desc}</p>}
+      </div>
+      {children && <div className="head-act">{children}</div>}
     </div>
+  );
+}
+
+/** A card foot: a note with an info icon under a divider. */
+export function CardFoot({ children }: { children: ReactNode }) {
+  return (
+    <div className="mc-card-foot">
+      <Icon name="info" size="sm" />
+      <div>{children}</div>
+    </div>
+  );
+}
+
+/** The part of a card that scrolls when the card fills the window: its table. */
+export function TableScroll({ labelledBy, children }: { labelledBy: string; children: ReactNode }) {
+  return (
+    <div className="mc-scroll" role="group" aria-labelledby={labelledBy} tabIndex={0}>
+      <table className="mc-t">{children}</table>
+    </div>
+  );
+}
+
+/** The search field of a card. */
+export function SearchField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="search">
+      <Icon name="search" size="sm" />
+      <input
+        type="search"
+        placeholder={label}
+        aria-label={label}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+        }}
+      />
+    </label>
   );
 }
 

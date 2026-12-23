@@ -1474,9 +1474,9 @@ function useAttachmentDownload(messageId: string | undefined) {
 }
 
 /**
- * The server's sanitised HTML document in a sandboxed frame. Its size is fixed by the
- * style sheet (no script measures the content): it scrolls inside, and can be made taller
- * by dragging its corner. Keyboard users reach its links after the message header, in
+ * The server's sanitised HTML document in a sandboxed frame. Its size comes from the
+ * style sheet only (no script measures the content): it fills the reading pane's free
+ * room, scrolls inside, and can be made taller by dragging its corner. Keyboard users reach its links after the message header, in
  * document order.
  */
 function HtmlFrame({ src, title }: { src: string; title: string }) {

@@ -26,9 +26,9 @@ async function openMailcow(mailcow: Mode, before?: (fake: FakeServer) => void) {
   return { fake, title, nav };
 }
 
-const tabs = () => screen.getByRole("navigation", { name: "Mailcow" });
+const tabs = () => screen.getByRole("tablist", { name: "Mailcow" });
 function openTab(name: string) {
-  fireEvent.click(within(tabs()).getByRole("button", { name: new RegExp(`^${name}`) }));
+  fireEvent.click(within(tabs()).getByRole("tab", { name: new RegExp(`^${name}`) }));
 }
 
 async function confirmWithPassword() {
@@ -112,7 +112,7 @@ describe("administration: mailcow, before setup", () => {
         "Mailcow connection saved. Changes are allowed; each one asks first.",
       ),
     ).toBeVisible();
-    expect(await screen.findByRole("heading", { level: 1, name: /Changes Allowed/ })).toBeVisible();
+    expect(await screen.findByText("Changes Allowed.")).toBeVisible();
     expect(fake.mailcowServer.connection?.changesAllowed).toBe(true);
     // The key never comes back to the browser.
     expect(mailcowAnswers(fake)).not.toContain("rw-setup-key");
@@ -169,9 +169,11 @@ describe("administration: mailcow, connected", () => {
     const { fake } = await openMailcow("readWrite");
     expect(screen.getByText(/mail\.example\.test · Mailcow 2026-10/)).toBeVisible();
     expect(await screen.findByRole("heading", { name: "Needs Attention" })).toBeVisible();
-    const banner = screen.getByText("Changes Allowed.").closest(".callout");
+    const banner = screen.getByText("Changes Allowed.").closest(".mc-state");
     if (!(banner instanceof HTMLElement)) throw new Error("no banner");
-    expect(within(banner).getByText(/Nothing is ever deleted from here\./)).toBeVisible();
+    expect(within(banner).getByText(/Nothing is deleted from here\./)).toBeVisible();
+    // Said once: not beside the title too.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^Mailcow$/);
     fireEvent.click(within(banner).getByRole("button", { name: "Turn Off Changes" }));
     expect(
       await screen.findByText("Changes turned off. WeMailIt only reads from Mailcow now."),
@@ -190,7 +192,9 @@ describe("administration: mailcow, connected", () => {
 
   it("changes off: change buttons are greyed with the reason", async () => {
     await openMailcow("changesOff");
-    expect(await screen.findByText(/The saved\s+key could make changes/)).toBeVisible();
+    expect(
+      await screen.findByText(/WeMailIt reads from Mailcow and changes nothing/),
+    ).toBeVisible();
     await openMailbox("Lee Chen");
     const block = screen.getByRole("button", { name: "Block Sign-In" });
     expect(block).toBeDisabled();
@@ -238,7 +242,7 @@ describe("administration: mailcow, connected", () => {
     await openMailcow("readWrite", (fake) => {
       fake.sessionsFromRecovery();
     });
-    expect(await screen.findByText("Recovery session.")).toBeVisible();
+    expect(await screen.findByText("Recovery Session.")).toBeVisible();
     await openMailbox("Lee Chen");
     expect(screen.getByRole("button", { name: "Block Sign-In" })).toHaveAccessibleDescription(
       /recovery sign-in/,
@@ -259,7 +263,7 @@ describe("administration: mailcow, connected", () => {
     const { fake } = await openMailcow("readWrite", (f) => {
       f.sessionsFromRecovery();
     });
-    expect(await screen.findByText("Recovery session.")).toBeVisible();
+    expect(await screen.findByText("Recovery Session.")).toBeVisible();
     await openMailbox("Test Person");
     // An administrator can always recover another person's account (2026-12-05).
     const reset = screen.getByRole("button", { name: "Reset Password" });
@@ -337,18 +341,137 @@ describe("administration: mailcow, connected", () => {
   });
 });
 
+describe("administration: mailcow, the page", () => {
+  it("nine tabs, a number only when there is something, and the arrow keys", async () => {
+    await openMailcow("readWrite", (f) => {
+      f.mailcowServer.quarantine.length = 0;
+    });
+    const names = () =>
+      within(tabs())
+        .getAllByRole("tab")
+        .map((t) => t.textContent.replace(/\(.*/, ""));
+    expect(names()).toEqual([
+      "Overview",
+      "Mailboxes",
+      "Aliases",
+      "Domains",
+      "App Passwords",
+      "Quarantine",
+      "Mail Queue",
+      "Logs",
+      "Changes",
+    ]);
+    await waitFor(() => {
+      expect(within(tabs()).getByRole("tab", { name: /^Mailboxes/ })).toHaveTextContent("7");
+    });
+    expect(within(tabs()).getByRole("tab", { name: "Quarantine" })).toHaveTextContent(
+      /^Quarantine$/,
+    );
+    const press = (key: string, name: RegExp) => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key });
+      const tab = within(tabs()).getByRole("tab", { name });
+      expect(tab).toHaveAttribute("aria-selected", "true");
+      expect(tab).toHaveFocus();
+      expect(screen.getByRole("tabpanel", { name })).toBeInTheDocument();
+    };
+    within(tabs()).getByRole("tab", { name: "Overview" }).focus();
+    press("ArrowLeft", /^Changes/);
+    press("ArrowRight", /^Overview/);
+    press("ArrowRight", /^Mailboxes/);
+    press("End", /^Changes/);
+    press("Home", /^Overview/);
+    expect(await screen.findByRole("heading", { name: "Needs Attention" })).toBeVisible();
+  });
+
+  it("Connection is a header button, and Back To Mailcow returns to the open tab", async () => {
+    await openMailcow("readWrite");
+    openTab("Logs");
+    fireEvent.click(screen.getByRole("button", { name: "Connection" }));
+    const title = await screen.findByRole("heading", { level: 1, name: "Connection" });
+    expect(title).toHaveFocus();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    // The full list of what can change is beside the switch.
+    expect(
+      screen.getByRole("switch", { name: "Let WeMailIt Change Things In Mailcow" }),
+    ).toHaveAccessibleDescription(/mailboxes, aliases and app passwords, and release quarantined/);
+    fireEvent.click(screen.getByRole("button", { name: "Back To Mailcow" }));
+    expect(within(tabs()).getByRole("tab", { name: "Logs" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Mailcow" })).toHaveFocus();
+  });
+
+  it("Changes: the note is under the change, and Result holds only the tag", async () => {
+    await openMailcow("readWrite", (f) => {
+      f.mailcowServer.changes.push({
+        id: 900,
+        at: Math.floor(Date.now() / 1000),
+        actor: "admin@example.test",
+        action: "mailcow.connection.saved",
+        clientIp: null,
+        details: { result: "done" },
+      });
+    });
+    openTab("Changes");
+    const note = await screen.findByText("Key value not recorded");
+    const row = note.closest("tr");
+    if (!row) throw new Error("no row");
+    expect(note.closest("td")).toHaveAttribute("data-label", "What");
+    expect(within(row).getByText("Done").closest("td")).toHaveTextContent(/^Done$/);
+  });
+});
+
 describe("administration: mailcow, mailboxes", () => {
+  it("a row says the quota and the person; a mailbox without a limit has no bar", async () => {
+    await openMailcow("readWrite", (f) => {
+      const lee = f.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
+      if (lee) lee.quotaBytes = 0;
+    });
+    openTab("Mailboxes");
+    const list = await screen.findByRole("list", { name: "Mailboxes" });
+    const lee = within(list).getByRole("button", { name: /Lee Chen/ });
+    expect(within(lee).getByText(/, No Limit$/)).toBeVisible();
+    expect(within(lee).queryByRole("img")).toBeNull();
+    expect(within(lee).getByText("No Person Linked")).toBeVisible();
+    const near = within(list).getByRole("button", { name: /person@example\.test/ });
+    expect(within(near).getByText("Near Quota")).toBeVisible();
+    expect(screen.getByText(/^7 mailboxes in \d+ domains?, read /)).toBeVisible();
+  });
+
+  it("in a narrow window a mailbox opens in the list's place, with Back To Mailboxes", async () => {
+    await openMailcow("readWrite");
+    openTab("Mailboxes");
+    const list = await screen.findByRole("list", { name: "Mailboxes" });
+    // The narrow layout itself is CSS: this class says which of the two is shown.
+    const both = list.closest(".mc-ld");
+    expect(both).not.toHaveClass("open");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search Mailboxes" }), {
+      target: { value: "lee" },
+    });
+    fireEvent.click(within(list).getByRole("button", { name: /Lee Chen/ }));
+    expect(both).toHaveClass("open");
+    fireEvent.click(screen.getByRole("button", { name: "Back To Mailboxes", hidden: true }));
+    expect(both).not.toHaveClass("open");
+    expect(screen.getByRole("searchbox", { name: "Search Mailboxes" })).toHaveValue("lee");
+    expect(within(list).getByRole("button", { name: /Lee Chen/ })).toHaveFocus();
+  });
+
   it("lists mailboxes with filters and search", async () => {
     await openMailcow("readWrite");
     openTab("Mailboxes");
     const list = await screen.findByRole("list", { name: "Mailboxes" });
     expect(within(list).getAllByRole("button")).toHaveLength(7);
-    expect(within(tabs()).getByRole("button", { name: /^Mailboxes/ })).toHaveTextContent("7");
+    // The page gets the count from the list after the list has shown, a render later.
+    await waitFor(() => {
+      expect(within(tabs()).getByRole("tab", { name: /^Mailboxes/ })).toHaveTextContent("7");
+    });
     fireEvent.click(screen.getByRole("button", { name: "Sign-In Blocked" }));
     expect(within(list).getAllByRole("button")).toHaveLength(1);
     expect(within(list).getByText("Priya Nair")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Near Quota" }));
-    expect(within(list).getByText("Test Person")).toBeVisible();
+    expect(within(list).getAllByRole("button")).toHaveLength(1);
+    expect(within(list).getByRole("button", { name: /Test Person/ })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     fireEvent.change(screen.getByRole("searchbox", { name: "Search Mailboxes" }), {
       target: { value: "intern" },
@@ -557,14 +680,17 @@ describe("administration: mailcow, other sections", () => {
     expect(within(about).getByText(/WeMailIt never\s+permanently deletes mail/)).toBeVisible();
   });
 
-  it("Mail Queue, Domains, Logs, Changes and More In Mailcow read without changing", async () => {
+  it("Mail Queue, Domains, Logs, Changes and Overview read without changing", async () => {
     const { fake } = await openMailcow("readWrite");
     openTab("Mail Queue");
     expect(await screen.findByText(/Waiting \(deferred\): connection timed out/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Retry 4A7F21C9E3" })).toBeEnabled();
     openTab("Domains");
-    expect(await screen.findByText("Read-only in WeMailIt")).toBeVisible();
-    expect(screen.getByRole("link", { name: "Change In Mailcow" })).toBeVisible();
+    expect(await screen.findByText(/^Read-only in WeMailIt\./)).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search Domains" }), {
+      target: { value: "no such domain" },
+    });
+    expect(screen.getByText("Nothing matches.")).toBeVisible();
     openTab("Logs");
     expect(await screen.findByRole("log", { name: "Log lines" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Spam Filter" }));
@@ -572,8 +698,13 @@ describe("administration: mailcow, other sections", () => {
       "aria-pressed",
       "true",
     );
-    openTab("More In Mailcow");
-    expect(await screen.findByText("DKIM Keys")).toBeVisible();
+    expect(screen.getByText(/^Spam filter \(Rspamd\)/)).toBeVisible();
+    // What is left to Mailcow's own admin page is a panel on Overview.
+    openTab("Overview");
+    expect(
+      await screen.findByRole("heading", { name: "Done In Mailcow's Admin Page" }),
+    ).toBeVisible();
+    expect(screen.getByText("DKIM Keys")).toBeVisible();
     openTab("Changes");
     expect(await screen.findByText("No changes yet.")).toBeVisible();
     // Reads only: nothing was recorded as a change.
@@ -829,12 +960,10 @@ describe("administration: mailcow, code review", () => {
       });
     });
     openTab("Aliases");
-    const list = await screen.findByRole("list", { name: "Aliases" });
-    fireEvent.click(within(list).getByRole("button", { name: /partner@example\.test/ }));
-    expect(await screen.findByText(/not a mailbox in Mailcow/)).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Open Mailbox" })).toBeNull();
-    fireEvent.click(within(list).getByRole("button", { name: /void@example\.test/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Change Where It Goes" }));
+    const partner = await screen.findByRole("row", { name: /partner@example\.test/ });
+    expect(await within(partner).findByText("not a mailbox in Mailcow")).toBeVisible();
+    expect(within(partner).queryByRole("button", { name: /^Open Mailbox/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change Where void@example.test Goes" }));
     const dialog = await screen.findByRole("dialog", {
       name: "Change Where void@example.test Goes",
     });

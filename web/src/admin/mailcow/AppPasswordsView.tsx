@@ -20,12 +20,14 @@ import { ErrorLine } from "../../twostep/parts.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { McDialog, ShownOnceDialog } from "./Dialog.tsx";
 import {
+  CardFoot,
   CardHead,
   ChangeButton,
   ChangeFailure,
   Loading,
   ReadFailure,
   type Section,
+  TableScroll,
   WhyLine,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
@@ -90,50 +92,53 @@ export function AppPasswordsView({ section }: { section: Section }) {
 
   return (
     <>
-      <section className="set-card" aria-labelledby={`${id}-h`}>
-        <CardHead id={`${id}-h`} title="App Passwords">
-          <label className="mc-key-row">
-            <span className="help">Mailbox</span>
-            <select
-              className="select"
-              value={chosen ?? ""}
-              onChange={(e) => {
-                setMailbox(e.target.value);
-                setFailure(null);
+      <div className="mc-box">
+        <section className="set-card mc-card" aria-labelledby={`${id}-h`}>
+          <CardHead
+            id={`${id}-h`}
+            title="App Passwords"
+            desc="Each signs in one mail app to one mailbox."
+          >
+            <label className="mc-key-row">
+              <span className="help">Mailbox</span>
+              <select
+                className="select"
+                value={chosen ?? ""}
+                onChange={(e) => {
+                  setMailbox(e.target.value);
+                  setFailure(null);
+                }}
+              >
+                {boxes.data.mailboxes.map((b) => (
+                  <option key={b.address} value={b.address}>
+                    {b.address}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ChangeButton
+              label="Create App Password"
+              kind="btn-primary"
+              icon="plus"
+              why={!chosen && why === "" ? "There is no mailbox yet." : why}
+              busy={!rows}
+              whyShown={false}
+              onClick={() => {
+                setDialog({ kind: "create" });
               }}
-            >
-              {boxes.data.mailboxes.map((b) => (
-                <option key={b.address} value={b.address}>
-                  {b.address}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span className="spacer" />
-          <ChangeButton
-            label="Create App Password"
-            kind="btn-primary"
-            icon="plus"
-            why={!chosen && why === "" ? "There is no mailbox yet." : why}
-            busy={!rows}
-            whyShown={false}
-            onClick={() => {
-              setDialog({ kind: "create" });
-            }}
-          />
-        </CardHead>
-        {failure && (
-          <div className="mc-card-body">
-            <ChangeFailure failure={failure.f} what={failure.what} whether={failure.whether} />
-          </div>
-        )}
-        {list.failure && !rows && !list.loading ? (
-          <div className="mc-card-body">
-            <ReadFailure failure={list.failure} onRetry={list.reload} />
-          </div>
-        ) : (
-          <div className="mc-tbl-wrap">
-            <table className="mc-t">
+            />
+          </CardHead>
+          {failure && (
+            <div className="mc-card-note">
+              <ChangeFailure failure={failure.f} what={failure.what} whether={failure.whether} />
+            </div>
+          )}
+          {list.failure && !rows && !list.loading ? (
+            <div className="mc-card-note">
+              <ReadFailure failure={list.failure} onRetry={list.reload} />
+            </div>
+          ) : (
+            <TableScroll labelledBy={`${id}-h`}>
               <thead>
                 <tr>
                   <th scope="col">Name</th>
@@ -162,12 +167,12 @@ export function AppPasswordsView({ section }: { section: Section }) {
                 )}
                 {rows?.map((p) => (
                   <tr key={p.id}>
-                    <td>
-                      <b>{p.name}</b>
+                    <th scope="row">{p.name}</th>
+                    <td data-label="Protocols">{protocolList(p.protocols)}</td>
+                    <td className="nowrap" data-label="Made">
+                      {madeOn(p.created)}
                     </td>
-                    <td>{protocolList(p.protocols)}</td>
-                    <td>{madeOn(p.created)}</td>
-                    <td>
+                    <td data-label="State">
                       {p.active ? (
                         <span className="tag tag-on">On</span>
                       ) : (
@@ -191,19 +196,16 @@ export function AppPasswordsView({ section }: { section: Section }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
-        )}
-        <div className="mc-card-body">
-          <p className="help">
-            An app password signs in one mail app with only the protocols ticked, so the mailbox
-            password itself is not stored in that app. A mailbox with two-step verification in
-            Mailcow needs one for every mail app. The password is never shown here; only name,
-            protocols and dates.
-          </p>
-          <WhyLine why={why} />
-        </div>
-      </section>
+            </TableScroll>
+          )}
+          <CardFoot>
+            An app password signs in with only the protocols ticked, so the mailbox password itself
+            is not stored in that app. A mailbox with two-step verification in Mailcow needs one for
+            every mail app. The password is never shown here; only name, protocols and dates.
+            <WhyLine why={why} />
+          </CardFoot>
+        </section>
+      </div>
       {dialog?.kind === "create" && chosen && (
         <CreateDialog
           mailbox={chosen}
