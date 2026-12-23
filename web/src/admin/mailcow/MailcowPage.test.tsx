@@ -343,7 +343,10 @@ describe("administration: mailcow, mailboxes", () => {
     openTab("Mailboxes");
     const list = await screen.findByRole("list", { name: "Mailboxes" });
     expect(within(list).getAllByRole("button")).toHaveLength(7);
-    expect(within(tabs()).getByRole("button", { name: /^Mailboxes/ })).toHaveTextContent("7");
+    // The page gets the count from the list after the list has shown, a render later.
+    await waitFor(() => {
+      expect(within(tabs()).getByRole("button", { name: /^Mailboxes/ })).toHaveTextContent("7");
+    });
     fireEvent.click(screen.getByRole("button", { name: "Sign-In Blocked" }));
     expect(within(list).getAllByRole("button")).toHaveLength(1);
     expect(within(list).getByText("Priya Nair")).toBeVisible();
