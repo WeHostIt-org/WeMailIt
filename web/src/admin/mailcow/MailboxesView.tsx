@@ -1,10 +1,19 @@
 /**
- * Mailboxes (design/mockups/mailcow-control.html, view 4): the list with search and
- * filters, and the selected mailbox: its WeMailIt person, details, sign-in, access by
+ * Mailboxes (design/mockups/mailcow-control.html, view 4, laid out as in
+ * design/mockups/mailcow-admin-tidy.html, view 2): the list with search and filters, and
+ * the selected mailbox: its WeMailIt person, details, sign-in, access by
  * protocol, password and Turn Off Or Delete. Delete only explains and links to Mailcow.
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import {
   PROTOCOL_KEYS,
@@ -28,6 +37,8 @@ import {
 } from "./MailboxDialogs.tsx";
 import { ShownOnceDialog } from "./Dialog.tsx";
 import {
+  CardFoot,
+  CardHead,
   ChangeButton,
   ChangeFailure,
   Loading,
@@ -35,6 +46,7 @@ import {
   READS_FIRST,
   ReadFailure,
   SAME_AGAIN,
+  SearchField,
   type Section,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
@@ -67,9 +79,20 @@ function colour(address: string): 1 | 2 | 3 | 4 | 5 {
   return ((h % 5) + 1) as 1 | 2 | 3 | 4 | 5;
 }
 
-export function StateTag({ state }: { state: MailboxState }) {
-  const t = STATE_TAG[state];
-  return t ? <span className={`tag ${t.kind}`}>{t.text}</span> : null;
+/** From this much of its quota a mailbox is near it, as the filter and the bar say. */
+const NEAR_QUOTA_PERCENT = 90;
+
+/** What stands out about a mailbox: turned off or blocked, and near its quota. */
+function StateTags({ box }: { box: MailcowMailbox }) {
+  const t = STATE_TAG[box.state];
+  return (
+    <>
+      {t && <span className={`tag ${t.kind}`}>{t.text}</span>}
+      {percent(box.usedBytes, box.quotaBytes) >= NEAR_QUOTA_PERCENT && (
+        <span className="tag tag-warn">Near Quota</span>
+      )}
+    </>
+  );
 }
 
 /** Toast text added when a change also withdrew open password links. */
@@ -109,6 +132,43 @@ export function MailboxesView({ section }: { section: Section }) {
   const [selected, setSelected] = useState<string | null>(section.select);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const { setCount } = section;
+  /**
+   * In a narrow window the list and the mailbox take turns: the mailbox is open in the
+   * list's place. Beside each other, this changes nothing.
+   */
+  const [opened, setOpened] = useState(section.select !== null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  /** Where the list and the page were scrolled to when a mailbox opened. */
+  const place = useRef<{ list: number; page: number } | null>(null);
+
+  const openBox = (address: string) => {
+    const list = listRef.current;
+    place.current = {
+      list: list?.scrollTop ?? 0,
+      page: list?.closest(".settings-page")?.scrollTop ?? 0,
+    };
+    setSelected(address);
+    setOpened(true);
+  };
+
+  useLayoutEffect(() => {
+    const back = backRef.current;
+    if (opened) {
+      // Only when the mailbox took the list's place: Back is hidden otherwise.
+      if (!back?.offsetParent) return;
+      back.focus({ preventScroll: true });
+      back.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const list = listRef.current;
+    if (!list || !place.current) return;
+    list.scrollTop = place.current.list;
+    const page = list.closest(".settings-page");
+    if (page) page.scrollTop = place.current.page;
+    place.current = null;
+    list.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true });
+  }, [opened]);
 
   useEffect(() => {
     if (data) setCount("mailboxes", data.mailboxes.length);
@@ -120,7 +180,8 @@ export function MailboxesView({ section }: { section: Section }) {
     return data.mailboxes.filter((b) => {
       if (filter === "blocked" && b.state !== "sign_in_blocked") return false;
       if (filter === "off" && b.state !== "turned_off") return false;
-      if (filter === "quota" && percent(b.usedBytes, b.quotaBytes) < 90) return false;
+      if (filter === "quota" && percent(b.usedBytes, b.quotaBytes) < NEAR_QUOTA_PERCENT)
+        return false;
       if (!q) return true;
       return `${b.address} ${b.name} ${b.person?.name ?? ""}`.toLowerCase().includes(q);
     });
@@ -145,26 +206,15 @@ export function MailboxesView({ section }: { section: Section }) {
 
   return (
     <>
-      {failure && <ReadFailure failure={failure} onRetry={reload} />}
-      <div className="mc-ld">
-        <section className="set-card mc-ld-list" aria-labelledby={`${id}-h`}>
-          <h2 className="visually-hidden" id={`${id}-h`}>
-            Mailboxes
-          </h2>
-          <div className="mc-ld-tools">
-            <div className="row">
-              <label className="search">
-                <Icon name="search" size="sm" />
-                <input
-                  type="search"
-                  placeholder="Search Mailboxes"
-                  aria-label="Search Mailboxes"
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                  }}
-                />
-              </label>
+      <div className="mc-box">
+        {failure && <ReadFailure failure={failure} onRetry={reload} />}
+        <div className={opened ? "mc-ld open" : "mc-ld"}>
+          <section className="set-card mc-card mc-ld-list" aria-labelledby={`${id}-h`}>
+            <CardHead
+              id={`${id}-h`}
+              title="Mailboxes"
+              desc={`${String(data.mailboxes.length)} ${data.mailboxes.length === 1 ? "mailbox" : "mailboxes"} in ${String(data.domainCount)} ${data.domainCount === 1 ? "domain" : "domains"}, read ${clock(data.readAt, section.nowMs)}.`}
+            >
               <ChangeButton
                 label="Add Mailbox"
                 kind="btn-primary"
@@ -175,93 +225,91 @@ export function MailboxesView({ section }: { section: Section }) {
                   setDialog({ kind: "add" });
                 }}
               />
+            </CardHead>
+            <div className="mc-toolbar">
+              <SearchField label="Search Mailboxes" value={search} onChange={setSearch} />
+              <div className="segmented" role="group" aria-label="Show">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.f}
+                    type="button"
+                    aria-pressed={filter === f.f}
+                    onClick={() => {
+                      setFilter(f.f);
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="segmented" role="group" aria-label="Show">
-              {FILTERS.map((f) => (
-                <button
-                  key={f.f}
-                  type="button"
-                  aria-pressed={filter === f.f}
-                  onClick={() => {
-                    setFilter(f.f);
-                  }}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <ul className="mc-ld-rows" aria-label="Mailboxes">
-            {rows.map((b) => {
-              const p = percent(b.usedBytes, b.quotaBytes);
-              return (
+            <ul className="mc-scroll mc-rows" aria-label="Mailboxes" ref={listRef}>
+              {rows.map((b) => (
                 <li key={b.address}>
                   <button
                     type="button"
                     className="mc-row"
                     aria-current={box?.address === b.address ? "true" : undefined}
                     onClick={() => {
-                      setSelected(b.address);
+                      openBox(b.address);
                     }}
                   >
                     <Avatar name={b.name || b.address} color={colour(b.address)} />
-                    <span className="l1">
-                      <span className="nm">{b.name || b.address}</span>
-                      <StateTag state={b.state} />
-                    </span>
-                    <span className="ad">{b.address}</span>
-                    <span className="l3">
-                      <Meter value={p} small />
-                      <span>
-                        {bytes(b.usedBytes)} of {quota(b.quotaBytes)}
+                    <span className="lines">
+                      <span className="l1">
+                        <span className="nm">{b.name || b.address}</span>
+                        <StateTags box={b} />
                       </span>
-                      {b.person ? (
-                        <span className="who">
-                          <Icon name="link" size="sm" />
-                          WeMailIt: {b.person.name}
+                      <span className="ad">{b.address}</span>
+                      <span className="l3">
+                        {b.quotaBytes > 0 && (
+                          <Meter value={percent(b.usedBytes, b.quotaBytes)} small />
+                        )}
+                        <span className="used">
+                          {b.quotaBytes > 0
+                            ? `${bytes(b.usedBytes)} of ${quota(b.quotaBytes)}`
+                            : `${bytes(b.usedBytes)}, No Limit`}
                         </span>
-                      ) : (
-                        <span className="who none">
-                          <Icon name="users" size="sm" />
-                          No WeMailIt Person
+                        <span aria-hidden="true">·</span>
+                        <span className={b.person ? "who" : "who none"}>
+                          {b.person ? b.person.name : "No Person Linked"}
                         </span>
-                      )}
+                      </span>
                     </span>
                   </button>
                 </li>
-              );
-            })}
-            {rows.length === 0 && <li className="mc-ld-count">No mailboxes match.</li>}
-          </ul>
-          <p className="mc-ld-count">
-            {data.mailboxes.length} {data.mailboxes.length === 1 ? "mailbox" : "mailboxes"} in{" "}
-            {data.domainCount} {data.domainCount === 1 ? "domain" : "domains"} · read{" "}
-            {clock(data.readAt, section.nowMs)}
-          </p>
-          {data.skipped > 0 && (
-            <p className="mc-ld-count">
-              {data.skipped === 1
-                ? "1 more mailbox in Mailcow is not shown: WeMailIt could not read its address. Manage it in Mailcow."
-                : `${String(data.skipped)} more mailboxes in Mailcow are not shown: WeMailIt could not read their addresses. Manage them in Mailcow.`}
-            </p>
-          )}
-        </section>
-        {box ? (
-          <MailboxDetail
-            key={box.address}
-            box={box}
-            section={section}
-            onDialog={openDialog}
-            onChanged={() => {
-              setSelected(box.address);
-              reload();
-            }}
-          />
-        ) : (
-          <section className="set-card">
-            <p className="mc-card-body help">No mailbox in Mailcow yet.</p>
+              ))}
+              {rows.length === 0 && <li className="mc-none">No mailboxes match.</li>}
+            </ul>
+            {data.skipped > 0 && (
+              <CardFoot>
+                {data.skipped === 1
+                  ? "1 more mailbox in Mailcow is not shown: WeMailIt could not read its address. Manage it in Mailcow."
+                  : `${String(data.skipped)} more mailboxes in Mailcow are not shown: WeMailIt could not read their addresses. Manage them in Mailcow.`}
+              </CardFoot>
+            )}
           </section>
-        )}
+          {box ? (
+            <MailboxDetail
+              key={box.address}
+              box={box}
+              section={section}
+              backRef={backRef}
+              onBack={() => {
+                setOpened(false);
+              }}
+              onDialog={openDialog}
+              onChanged={() => {
+                setSelected(box.address);
+                reload();
+              }}
+            />
+          ) : (
+            <section className="set-card mc-ld-det">
+              <p className="mc-none">No mailbox in Mailcow yet.</p>
+            </section>
+          )}
+        </div>
       </div>
       {dialog && (
         <MailboxDialogs
@@ -471,11 +519,16 @@ function MailboxDialogs({
 function MailboxDetail({
   box,
   section,
+  backRef,
+  onBack,
   onDialog,
   onChanged,
 }: {
   box: MailcowMailbox;
   section: Section;
+  backRef: RefObject<HTMLButtonElement | null>;
+  /** Back To Mailboxes, shown when the mailbox took the list's place. */
+  onBack: () => void;
   onDialog: (d: Dialog) => void;
   onChanged: () => void;
 }) {
@@ -645,309 +698,314 @@ function MailboxDetail({
   const accessChanged = PROTOCOLS.some((x) => protocols[x.key] !== box.protocols[x.key]);
 
   return (
-    <section className="set-card" aria-labelledby={`${id}-h`}>
-      <div className="mc-det-head">
-        <Avatar name={box.name || box.address} color={colour(box.address)} size="lg" />
-        <div className="t">
-          <h2 id={`${id}-h`} tabIndex={-1} ref={titleRef}>
-            {box.name || box.address}
-          </h2>
-          <p className="ad">{box.address}</p>
-          <div className="tags">
-            {box.state === "allowed" ? (
-              <span className="tag tag-on">Sign-In Allowed</span>
-            ) : (
-              <StateTag state={box.state} />
-            )}
+    <section className="set-card mc-card mc-ld-det" aria-labelledby={`${id}-h`}>
+      <div className="mc-back-row">
+        <button type="button" className="link-btn mc-back" ref={backRef} onClick={onBack}>
+          <Icon name="chevronLeft" size="sm" />
+          Back To Mailboxes
+        </button>
+      </div>
+      <div className="mc-scroll">
+        <div className="mc-det-head">
+          <Avatar name={box.name || box.address} color={colour(box.address)} />
+          <div className="t">
+            <h2 id={`${id}-h`} tabIndex={-1} ref={titleRef}>
+              {box.name || box.address}
+            </h2>
+            <p className="ad">{box.address}</p>
+            <div className="tags">
+              {box.state === "allowed" && <span className="tag tag-on">Sign-In Allowed</span>}
+              <StateTags box={box} />
+            </div>
           </div>
         </div>
-      </div>
-      {failure && (
+        {failure && (
+          <div className="mc-det-sec">
+            <ChangeFailure
+              failure={failure.f}
+              what={failure.what}
+              whether={failure.whether}
+              onRetry={failure.retry}
+              retryNote={failure.note}
+            />
+          </div>
+        )}
         <div className="mc-det-sec">
-          <ChangeFailure
-            failure={failure.f}
-            what={failure.what}
-            whether={failure.whether}
-            onRetry={failure.retry}
-            retryNote={failure.note}
-          />
-        </div>
-      )}
-      <div className="mc-det-sec">
-        {box.person ? (
-          <div className="mc-person-link">
-            <Icon name="link" />
-            <span className="t">
-              Matched to the WeMailIt person <b>{box.person.name}</b> by address.
-            </span>
-            {section.openPeople && (
+          {box.person ? (
+            <div className="mc-person-link">
+              <Icon name="link" />
+              <span className="t">
+                Matched to the WeMailIt person <b>{box.person.name}</b> by address.
+              </span>
+              {section.openPeople && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    section.openPeople?.(box.address);
+                  }}
+                >
+                  <Icon name="users" size="sm" />
+                  Open In People
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mc-person-link">
+              <Icon name="users" />
+              <span className="t">
+                No WeMailIt person has this address. A shared mailbox usually has none.
+              </span>
               <button
                 type="button"
                 className="btn btn-secondary"
+                disabled={adding || recovery}
+                aria-describedby={recovery ? `${id}-add-why` : undefined}
                 onClick={() => {
-                  section.openPeople?.(box.address);
+                  void addPerson();
                 }}
               >
-                <Icon name="users" size="sm" />
-                Open In People
+                <Icon name="plus" size="sm" />
+                {adding ? "Adding…" : "Add Person"}
               </button>
-            )}
-          </div>
-        ) : (
-          <div className="mc-person-link">
-            <Icon name="users" />
-            <span className="t">
-              No WeMailIt person has this address. A shared mailbox usually has none.
+              {recovery && (
+                <span className="why" id={`${id}-add-why`}>
+                  Not from the recovery sign-in.
+                </span>
+              )}
+            </div>
+          )}
+          {addError && (
+            <div className="callout bad" role="alert">
+              <Icon name="alert" />
+              <p>{addError}</p>
+            </div>
+          )}
+        </div>
+        <div className="mc-det-sec">
+          <h3>Details</h3>
+          <dl className="mc-kv">
+            <dt>Name</dt>
+            <dd>{box.name || "None"}</dd>
+            <span className="edit">
+              <ChangeButton
+                label="Change"
+                ariaLabel="Change Name"
+                kind="btn-ghost"
+                icon="pen"
+                why={why}
+                whyShown={false}
+                onClick={() => {
+                  onDialog({ kind: "name" });
+                }}
+              />
             </span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={adding || recovery}
-              aria-describedby={recovery ? `${id}-add-why` : undefined}
-              onClick={() => {
-                void addPerson();
-              }}
-            >
-              <Icon name="plus" size="sm" />
-              {adding ? "Adding…" : "Add Person"}
-            </button>
-            {recovery && (
-              <span className="why" id={`${id}-add-why`}>
-                Not from the recovery sign-in.
-              </span>
-            )}
-          </div>
-        )}
-        {addError && (
-          <div className="callout bad" role="alert">
-            <Icon name="alert" />
-            <p>{addError}</p>
-          </div>
-        )}
-      </div>
-      <div className="mc-det-sec">
-        <h3>Details</h3>
-        <dl className="mc-kv">
-          <dt>Name</dt>
-          <dd>{box.name || "None"}</dd>
-          <span className="edit">
-            <ChangeButton
-              label="Change"
-              ariaLabel="Change Name"
-              kind="btn-ghost"
-              icon="pen"
-              why={why}
-              whyShown={false}
-              onClick={() => {
-                onDialog({ kind: "name" });
-              }}
-            />
-          </span>
-          <dt>Quota</dt>
-          <dd>
-            <Meter value={p} small />
-            {box.quotaBytes > 0
-              ? `${bytes(box.usedBytes)} of ${bytes(box.quotaBytes)} (${String(p)}%)`
-              : `${bytes(box.usedBytes)} used · No Limit`}
-          </dd>
-          <span className="edit">
-            <ChangeButton
-              label="Change"
-              ariaLabel="Change Quota"
-              kind="btn-ghost"
-              icon="pen"
-              why={why}
-              whyShown={false}
-              onClick={() => {
-                onDialog({ kind: "quota" });
-              }}
-            />
-          </span>
-          <dt>Messages</dt>
-          <dd>{thousands(box.messages)}</dd>
-          <span />
-          <dt>Last Sign-In</dt>
-          <dd>{lastSignIn}</dd>
-          <span />
-        </dl>
-      </div>
-      <div className="mc-det-sec">
-        <h3>Sign-In</h3>
-        {box.state === "allowed" && (
-          <>
-            <p className="help">Signing in is allowed: mail apps, SOGo and app passwords.</p>
-            <div className="acts">
+            <dt>Quota</dt>
+            <dd>
+              {box.quotaBytes > 0 && <Meter value={p} small />}
+              {box.quotaBytes > 0
+                ? `${bytes(box.usedBytes)} of ${bytes(box.quotaBytes)} (${String(p)}%)`
+                : `${bytes(box.usedBytes)}, No Limit`}
+            </dd>
+            <span className="edit">
               <ChangeButton
-                label="Block Sign-In"
-                icon="lock"
+                label="Change"
+                ariaLabel="Change Quota"
+                kind="btn-ghost"
+                icon="pen"
                 why={why}
-                busy={busy}
+                whyShown={false}
                 onClick={() => {
-                  setFailure(null);
-                  onDialog({ kind: "block" });
+                  onDialog({ kind: "quota" });
                 }}
               />
-            </div>
-            <p className="help">
-              Mail keeps arriving while sign-in is blocked. Nothing is deleted.
-            </p>
-          </>
-        )}
-        {box.state === "sign_in_blocked" && (
-          <>
-            <p className="help">
-              <b>Sign-in is blocked</b> in Mailcow. Mail still arrives.
-            </p>
-            <div className="acts">
-              <ChangeButton
-                label="Allow Sign-In Again"
-                icon="check"
-                why={why}
-                busy={busy}
-                onClick={() => {
-                  void setState(
-                    "allowed",
-                    `Allowing sign-in again for ${box.address}`,
-                    `sign-in was allowed again for ${box.address}`,
-                    `Done: sign-in allowed again for ${box.address}. Mailcow applies it within about 5 minutes.`,
-                  );
-                }}
-              />
-            </div>
-          </>
-        )}
-        {box.state === "turned_off" && (
-          <>
-            <p className="help">
-              <b>This mailbox is turned off</b> in Mailcow: nobody can sign in and mail sent to it
-              is refused. Its {thousands(box.messages)} messages are kept.
-            </p>
-            <div className="acts">
-              <ChangeButton
-                label="Turn On Mailbox"
-                icon="power"
-                why={why}
-                busy={busy}
-                onClick={() => {
-                  void setState(
-                    "allowed",
-                    `Turning on ${box.address}`,
-                    `${box.address} was turned on`,
-                    `Done: ${box.address} is turned on in Mailcow.`,
-                  );
-                }}
-              />
-            </div>
-          </>
-        )}
-      </div>
-      <fieldset className="mc-det-sec">
-        <legend className="visually-hidden">Access By Protocol</legend>
-        <h3 aria-hidden="true">Access By Protocol</h3>
-        <div className="mc-proto">
-          {PROTOCOLS.map((x) => {
-            const v = protocols[x.key];
-            return (
-              <div className="check" key={x.key}>
-                <input
-                  type="checkbox"
-                  id={`${id}-pr-${x.key}`}
-                  checked={v === true}
-                  disabled={why !== "" || v === null}
-                  onChange={(e) => {
-                    setProtocols((cur) => ({ ...cur, [x.key]: e.target.checked }));
+            </span>
+            <dt>Messages</dt>
+            <dd>{thousands(box.messages)}</dd>
+            <span />
+            <dt>Last Sign-In</dt>
+            <dd>{lastSignIn}</dd>
+            <span />
+          </dl>
+        </div>
+        <div className="mc-det-sec">
+          <h3>Sign-In</h3>
+          {box.state === "allowed" && (
+            <>
+              <p className="help">Signing in is allowed: mail apps, SOGo and app passwords.</p>
+              <div className="acts">
+                <ChangeButton
+                  label="Block Sign-In"
+                  icon="lock"
+                  why={why}
+                  busy={busy}
+                  onClick={() => {
+                    setFailure(null);
+                    onDialog({ kind: "block" });
                   }}
                 />
-                <label htmlFor={`${id}-pr-${x.key}`}>
-                  {x.label}
-                  {v === null && " (not reported)"}
-                </label>
               </div>
-            );
-          })}
-        </div>
-        <div className="acts">
-          <ChangeButton
-            label="Save Access"
-            why={why}
-            busy={busy || !accessChanged}
-            onClick={() => {
-              void saveAccess();
-            }}
-          />
-        </div>
-      </fieldset>
-      <div className="mc-det-sec">
-        <h3>Password</h3>
-        <p className="help">
-          WeMailIt never sees, sets or shows a mailbox password. Reset Password makes a one-time
-          link for {first} to choose a new one.
-          {box.resetLinkExpiresAt !== null &&
-            ` A reset link is open until ${when(box.resetLinkExpiresAt, nowMs)}.`}
-        </p>
-        <div className="acts">
-          <ChangeButton
-            label="Reset Password"
-            icon="key"
-            why={
-              recoveryRefusal !== ""
-                ? recoveryRefusal
-                : box.state === "turned_off" && section.recoverWhy === ""
-                  ? "Turn the mailbox on first."
-                  : section.recoverWhy
-            }
-            onClick={() => {
-              onDialog({ kind: "reset" });
-            }}
-          />
-          {box.resetLinkExpiresAt !== null && (
-            <ChangeButton
-              label="Withdraw Link"
-              kind="btn-ghost"
-              icon="x"
-              busy={busy}
-              why={recoveryRefusal}
-              onClick={() => {
-                void withdrawLink();
-              }}
-            />
+              <p className="help">
+                Mail keeps arriving while sign-in is blocked. Nothing is deleted.
+              </p>
+            </>
+          )}
+          {box.state === "sign_in_blocked" && (
+            <>
+              <p className="help">
+                <b>Sign-in is blocked</b> in Mailcow. Mail still arrives.
+              </p>
+              <div className="acts">
+                <ChangeButton
+                  label="Allow Sign-In Again"
+                  icon="check"
+                  why={why}
+                  busy={busy}
+                  onClick={() => {
+                    void setState(
+                      "allowed",
+                      `Allowing sign-in again for ${box.address}`,
+                      `sign-in was allowed again for ${box.address}`,
+                      `Done: sign-in allowed again for ${box.address}. Mailcow applies it within about 5 minutes.`,
+                    );
+                  }}
+                />
+              </div>
+            </>
+          )}
+          {box.state === "turned_off" && (
+            <>
+              <p className="help">
+                <b>This mailbox is turned off</b> in Mailcow: nobody can sign in and mail sent to it
+                is refused. Its {thousands(box.messages)} messages are kept.
+              </p>
+              <div className="acts">
+                <ChangeButton
+                  label="Turn On Mailbox"
+                  icon="power"
+                  why={why}
+                  busy={busy}
+                  onClick={() => {
+                    void setState(
+                      "allowed",
+                      `Turning on ${box.address}`,
+                      `${box.address} was turned on`,
+                      `Done: ${box.address} is turned on in Mailcow.`,
+                    );
+                  }}
+                />
+              </div>
+            </>
           )}
         </div>
-        {box.resetLinkExpiresAt !== null && box.state === "sign_in_blocked" && (
-          <p className="help">
-            Withdraw Link stops the link at once. Sign-in stays blocked until you allow it again or
-            a new link is used.
-          </p>
-        )}
-      </div>
-      <div className="mc-det-sec">
-        <h3>Turn Off Or Delete</h3>
-        <p className="help">
-          Turn Off Mailbox stops sign-in and refuses new mail, and keeps every message. Deleting a
-          mailbox removes its mail for good; WeMailIt does not do it.
-        </p>
-        <div className="acts">
-          {box.state !== "turned_off" && (
+        <fieldset className="mc-det-sec">
+          <legend className="visually-hidden">Access By Protocol</legend>
+          <h3 aria-hidden="true">Access By Protocol</h3>
+          <div className="mc-proto">
+            {PROTOCOLS.map((x) => {
+              const v = protocols[x.key];
+              return (
+                <div className="check" key={x.key}>
+                  <input
+                    type="checkbox"
+                    id={`${id}-pr-${x.key}`}
+                    checked={v === true}
+                    disabled={why !== "" || v === null}
+                    onChange={(e) => {
+                      setProtocols((cur) => ({ ...cur, [x.key]: e.target.checked }));
+                    }}
+                  />
+                  <label htmlFor={`${id}-pr-${x.key}`}>
+                    {x.label}
+                    {v === null && " (not reported)"}
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+          <div className="acts">
             <ChangeButton
-              label="Turn Off Mailbox"
-              kind="btn-danger"
-              icon="power"
+              label="Save Access"
               why={why}
+              busy={busy || !accessChanged}
               onClick={() => {
-                onDialog({ kind: "turnOff" });
+                void saveAccess();
               }}
             />
+          </div>
+        </fieldset>
+        <div className="mc-det-sec">
+          <h3>Password</h3>
+          <p className="help">
+            WeMailIt never sees, sets or shows a mailbox password. Reset Password makes a one-time
+            link for {first} to choose a new one.
+            {box.resetLinkExpiresAt !== null &&
+              ` A reset link is open until ${when(box.resetLinkExpiresAt, nowMs)}.`}
+          </p>
+          <div className="acts">
+            <ChangeButton
+              label="Reset Password"
+              icon="key"
+              why={
+                recoveryRefusal !== ""
+                  ? recoveryRefusal
+                  : box.state === "turned_off" && section.recoverWhy === ""
+                    ? "Turn the mailbox on first."
+                    : section.recoverWhy
+              }
+              onClick={() => {
+                onDialog({ kind: "reset" });
+              }}
+            />
+            {box.resetLinkExpiresAt !== null && (
+              <ChangeButton
+                label="Withdraw Link"
+                kind="btn-ghost"
+                icon="x"
+                busy={busy}
+                why={recoveryRefusal}
+                onClick={() => {
+                  void withdrawLink();
+                }}
+              />
+            )}
+          </div>
+          {box.resetLinkExpiresAt !== null && box.state === "sign_in_blocked" && (
+            <p className="help">
+              Withdraw Link stops the link at once. Sign-in stays blocked until you allow it again
+              or a new link is used.
+            </p>
           )}
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => {
-              onDialog({ kind: "delete" });
-            }}
-          >
-            <Icon name="trash" size="sm" />
-            Delete…
-          </button>
+        </div>
+        <div className="mc-det-sec">
+          <h3>Turn Off Or Delete</h3>
+          <p className="help">
+            Turn Off Mailbox stops sign-in and refuses new mail, and keeps every message. Deleting a
+            mailbox removes its mail for good; WeMailIt does not do it.
+          </p>
+          <div className="acts">
+            {box.state !== "turned_off" && (
+              <ChangeButton
+                label="Turn Off Mailbox"
+                kind="btn-danger"
+                icon="power"
+                why={why}
+                onClick={() => {
+                  onDialog({ kind: "turnOff" });
+                }}
+              />
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                onDialog({ kind: "delete" });
+              }}
+            >
+              <Icon name="trash" size="sm" />
+              Delete…
+            </button>
+          </div>
         </div>
       </div>
     </section>

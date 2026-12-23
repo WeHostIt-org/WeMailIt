@@ -272,20 +272,20 @@ export function changeWhat(e: ChangeEntry): string {
   }
 }
 
-/** Changes: the result tag of an audit entry. */
+/** Changes: the result tag of an audit entry, and a note for under the change. */
 export function changeResult(e: ChangeEntry): { text: string; kind: string; note: string } {
   const result = typeof e.details.result === "string" ? e.details.result : "done";
   const reason = typeof e.details.reason === "string" ? e.details.reason : "";
   const notes: string[] = [];
-  if (e.action === "mailcow.app_password.created") notes.push("password not recorded");
-  if (e.action === "mailcow.connection.saved") notes.push("key not recorded");
+  if (e.action === "mailcow.app_password.created") notes.push("Password value not recorded");
+  if (e.action === "mailcow.connection.saved") notes.push("Key value not recorded");
   switch (result) {
     case "done":
       return { text: "Done", kind: "tag-on", note: notes.join(" · ") };
     case "already":
-      return { text: "Already So", kind: "tag-on", note: "nothing was sent" };
+      return { text: "Already So", kind: "tag-on", note: "Nothing was sent" };
     case "refused":
-      return { text: "Refused", kind: "tag-bad", note: reason.replace(/_/g, " ") };
+      return { text: "Refused", kind: "tag-bad", note: words(reason) };
     case "unknown":
       return {
         text: "Unknown",
@@ -293,14 +293,19 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
         note: "Mailcow did not answer; read the item before trying again",
       };
     case "unreachable":
-      return { text: "Not Reached", kind: "tag-warn", note: reason.replace(/_/g, " ") };
+      return { text: "Not Reached", kind: "tag-warn", note: words(reason) };
     case "failed":
       return {
         text: "Failed",
         kind: "tag-bad",
-        note: reason ? reason.replace(/_/g, " ") : "WeMailIt could not finish it",
+        note: reason ? words(reason) : "WeMailIt could not finish it",
       };
     default:
-      return { text: capitalise(result), kind: "tag-warn", note: reason.replace(/_/g, " ") };
+      return { text: capitalise(result), kind: "tag-warn", note: words(reason) };
   }
+}
+
+/** "Alias already exists" from "alias_already_exists". */
+function words(reason: string): string {
+  return capitalise(reason.replace(/_/g, " "));
 }

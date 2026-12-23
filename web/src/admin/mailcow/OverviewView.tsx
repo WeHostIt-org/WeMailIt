@@ -1,6 +1,6 @@
 /**
- * Overview (design/mockups/mailcow-control.html, view 3): tiles of what Mailcow reported,
- * and Needs Attention.
+ * Overview (design/mockups/mailcow-admin-tidy.html, view 1): a strip of what Mailcow
+ * reported, Needs Attention, and what is left to Mailcow's own admin page.
  */
 
 import { useEffect, useId, type ReactNode } from "react";
@@ -9,12 +9,31 @@ import type { Attention } from "../../api/mailcow.ts";
 import { Icon, type IconName } from "../../ui/Icon.tsx";
 import { CardHead, Loading, Meter, ReadFailure, type Section } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
-import { ago, bytes, clock, percent, quota } from "./text.ts";
+import { bytes, clock, percent, quota } from "./text.ts";
+
+/** What this version leaves to Mailcow's own admin page. */
+const LEFT: { icon: IconName; title: string; text: string }[] = [
+  {
+    icon: "trash",
+    title: "Deleting",
+    text: "Mailboxes, domains, aliases, app passwords, mail",
+  },
+  {
+    icon: "globe",
+    title: "Domain Settings",
+    text: "Adding domains, limits, rate limits, relay, transport maps, TLS policy, resources",
+  },
+  { icon: "key", title: "DKIM Keys", text: "Signing keys" },
+  { icon: "refresh", title: "Sync Jobs", text: "Copying mail in from other servers" },
+  { icon: "quarantine", title: "Spam Filter Settings", text: "Allow and block lists" },
+  { icon: "users", title: "Administrators And API Keys", text: "Including the key WeMailIt uses" },
+  { icon: "server", title: "Updates And Backups", text: "On the Mailcow server itself" },
+];
 
 export function OverviewView({ section }: { section: Section }) {
   const id = useId();
   const { data, failure, loading, reload } = useRead(section, () => section.client.overview());
-  const { setCount, nowMs, open, connection } = section;
+  const { setCount, nowMs, open } = section;
 
   useEffect(() => {
     if (!data) return;
@@ -35,23 +54,20 @@ export function OverviewView({ section }: { section: Section }) {
       m.turnedOff > 0 ? `${String(m.turnedOff)} turned off` : "",
     ]
       .filter(Boolean)
-      .join(" · ") || "All allowed";
+      .join(" · ") || "All allowed to sign in";
   const off = data.domains - data.domainsOn;
-  const stats: { icon: IconName; k: string; v: string; s: ReactNode }[] = [
-    {
-      icon: "server",
-      k: "Mailcow Version",
-      v: data.mailcowVersion ?? "Unknown",
-      s: "Read from Mailcow",
-    },
+  /** `cls` places it on a phone: the quota first, the others two by two. */
+  const metrics: { icon: IconName; k: string; v: string; s: ReactNode; cls?: string }[] = [
+    { icon: "mail", k: "Mailboxes", v: String(m.total), s: mailboxNote },
     {
       icon: "globe",
       k: "Domains",
       v: String(data.domains),
       s: off > 0 ? `${String(data.domainsOn)} on, ${String(off)} turned off` : "All on",
+      cls: "second",
     },
-    { icon: "mail", k: "Mailboxes", v: String(m.total), s: mailboxNote },
     {
+      cls: "quota",
       icon: "gauge",
       k: "Quota Used",
       v: bytes(data.usedBytes),
@@ -59,7 +75,7 @@ export function OverviewView({ section }: { section: Section }) {
         data.domainQuotaBytes > 0 ? (
           <>
             <Meter value={percent(data.usedBytes, data.domainQuotaBytes)} />
-            <span>of {bytes(data.domainQuotaBytes)} given to domains</span>
+            <span>Of {bytes(data.domainQuotaBytes)} given to domains</span>
           </>
         ) : (
           "No Limit on the domains"
@@ -81,37 +97,40 @@ export function OverviewView({ section }: { section: Section }) {
       k: "Quarantine",
       v: String(data.quarantine),
       s: "Held in the last 7 days",
-    },
-    {
-      icon: "history",
-      k: "Last Contact",
-      v: clock(data.readAt, nowMs),
-      s: connection.lastContactAt ? ago(connection.lastContactAt, nowMs) : "Just now",
+      cls: "second",
     },
   ];
 
   return (
-    <>
+    <div className="mc-box">
       {failure && <ReadFailure failure={failure} onRetry={reload} />}
-      <div className="mc-stats">
-        {stats.map((x) => (
-          <dl className="mc-stat" key={x.k}>
-            <dt>
-              <Icon name={x.icon} size="sm" />
-              {x.k}
-            </dt>
-            <dd className="v">{x.v}</dd>
-            <dd className="s">{x.s}</dd>
-          </dl>
-        ))}
-      </div>
-      <section className="set-card" aria-labelledby={`${id}-h`}>
-        <CardHead id={`${id}-h`} title="Needs Attention" meta="From what Mailcow reported" />
-        <div className="mc-card-body">
+      <section className="set-card" aria-label="Mailcow At A Glance">
+        <dl className="mc-metrics">
+          {metrics.map((x) => (
+            <div className={x.cls ? `mc-metric ${x.cls}` : "mc-metric"} key={x.k}>
+              <dt>
+                <Icon name={x.icon} size="sm" />
+                {x.k}
+              </dt>
+              <dd className="v">{x.v}</dd>
+              <dd className="s">{x.s}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <div className="mc-ov-cols">
+        <section className="set-card" aria-labelledby={`${id}-h`}>
+          <CardHead id={`${id}-h`} title="Needs Attention" desc="From what Mailcow reported." />
           {data.needsAttention.length === 0 ? (
-            <p className="help">Nothing needs attention.</p>
+            <div className="mc-all-clear">
+              <Icon name="checkCircle" size="lg" />
+              <p>
+                <b>Nothing Needs Attention</b>
+                <span>Mailcow reported no problems at {clock(data.readAt, nowMs)}.</span>
+              </p>
+            </div>
           ) : (
-            <ul className="mc-ticks full">
+            <ul className="mc-attn">
               {data.needsAttention.map((a, i) => (
                 <AttentionItem
                   key={i}
@@ -123,9 +142,27 @@ export function OverviewView({ section }: { section: Section }) {
               ))}
             </ul>
           )}
-        </div>
-      </section>
-    </>
+        </section>
+        <section className="set-card" aria-labelledby={`${id}-l`}>
+          <CardHead
+            id={`${id}-l`}
+            title="Done In Mailcow's Admin Page"
+            desc="Not in WeMailIt in this version. Use Open Mailcow Admin Page above."
+          />
+          <ul className="mc-left">
+            {LEFT.map((l) => (
+              <li key={l.title}>
+                <Icon name={l.icon} size="sm" />
+                <span>
+                  <b>{l.title}</b>
+                  <span className="s">{l.text}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -146,17 +183,17 @@ function AttentionItem({
         <li>
           <Icon name="gauge" />
           <span>
-            <b>{a.address}</b> is at {a.percent}% of its {quota(a.quotaBytes)} quota.{" "}
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                open("mailboxes", a.address);
-              }}
-            >
-              Open Mailbox
-            </button>
+            <b>{a.address}</b> is at {a.percent}% of its {quota(a.quotaBytes)} quota.
           </span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              open("mailboxes", a.address);
+            }}
+          >
+            Open Mailbox
+          </button>
         </li>
       );
     case "queue":
@@ -165,19 +202,20 @@ function AttentionItem({
           <Icon name="queue" />
           <span>
             <b>
-              {a.count} {a.count === 1 ? "message is" : "messages are"}
+              {a.count} {a.count === 1 ? "message" : "messages"}
             </b>{" "}
-            waiting in the mail queue; the oldest since {clock(a.oldest, nowMs)}.{" "}
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                open("queue");
-              }}
-            >
-              Open Mail Queue
-            </button>
+            {a.count === 1 ? "is" : "are"} waiting in the mail queue; the oldest since{" "}
+            {clock(a.oldest, nowMs)}.
           </span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              open("queue");
+            }}
+          >
+            Open Mail Queue
+          </button>
         </li>
       );
     case "quarantineUnread":
@@ -186,19 +224,19 @@ function AttentionItem({
           <Icon name="quarantine" />
           <span>
             <b>
-              {a.count} quarantined {a.count === 1 ? "message is" : "messages are"}
+              {a.count} quarantined {a.count === 1 ? "message" : "messages"}
             </b>{" "}
-            addressed to {a.address}, which no WeMailIt person reads.{" "}
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                open("quarantine");
-              }}
-            >
-              Open Quarantine
-            </button>
+            {a.count === 1 ? "is" : "are"} addressed to {a.address}, which no WeMailIt person reads.
           </span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              open("quarantine");
+            }}
+          >
+            Open Quarantine
+          </button>
         </li>
       );
     case "peopleWithoutMailbox":
@@ -207,22 +245,22 @@ function AttentionItem({
           <Icon name="users" />
           <span>
             <b>
-              {a.count} WeMailIt {a.count === 1 ? "person has" : "people have"}
+              {a.count} WeMailIt {a.count === 1 ? "person" : "people"}
             </b>{" "}
-            no Mailcow mailbox ({a.names.join(", ")}
-            {a.names.length < a.count ? ", …" : ""}).{" "}
-            {openPeople && (
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => {
-                  openPeople(null);
-                }}
-              >
-                Open People
-              </button>
-            )}
+            {a.count === 1 ? "has" : "have"} no Mailcow mailbox ({a.names.join(", ")}
+            {a.names.length < a.count ? ", …" : ""}).
           </span>
+          {openPeople && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                openPeople(null);
+              }}
+            >
+              Open People
+            </button>
+          )}
         </li>
       );
   }

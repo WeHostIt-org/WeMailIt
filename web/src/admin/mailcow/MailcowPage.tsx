@@ -1,5 +1,6 @@
 /**
- * Administration · Mail Server · Mailcow (design/mockups/mailcow-control.html): Mailcow
+ * Administration · Mail Server · Mailcow (design/mockups/mailcow-control.html, laid out as
+ * in design/mockups/mailcow-admin-tidy.html): Mailcow
  * at a glance and, with changes allowed, the everyday changes (mailboxes, aliases, app
  * passwords, quarantine). The browser only talks to WeMailIt; WeMailIt holds the API key
  * and never sends it back. Nothing is ever deleted from here: deleting is left to
@@ -10,35 +11,34 @@
  * every time.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useClients } from "../../api/clientsContext.ts";
 import type { MailcowFailure, MailcowResult, MailcowStatus } from "../../api/mailcow.ts";
-import { Icon, type IconName } from "../../ui/Icon.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { useProof } from "../../twostep/useProof.tsx";
 import { AliasesView, DomainsView } from "./AliasesView.tsx";
 import { AppPasswordsView } from "./AppPasswordsView.tsx";
 import { ConnectionView, EntryView } from "./ConnectionView.tsx";
-import { ChangesView, LogsView, MoreView } from "./LogsView.tsx";
+import { ChangesView, LogsView } from "./LogsView.tsx";
 import { MailboxesView } from "./MailboxesView.tsx";
 import { OverviewView } from "./OverviewView.tsx";
 import { QuarantineView, QueueView } from "./QuarantineView.tsx";
 import { type Section, type Tab, ReadFailure } from "./shared.tsx";
+import { Tabs } from "./Tabs.tsx";
 import { ago, blockedWhy, clock, failureText, modeOf } from "./text.ts";
 import "./mailcow.css";
 
-const TABS: { tab: Tab; label: string; icon: IconName }[] = [
-  { tab: "overview", label: "Overview", icon: "gauge" },
-  { tab: "mailboxes", label: "Mailboxes", icon: "mail" },
-  { tab: "aliases", label: "Aliases", icon: "at" },
-  { tab: "domains", label: "Domains", icon: "globe" },
-  { tab: "app-passwords", label: "App Passwords", icon: "key" },
-  { tab: "quarantine", label: "Quarantine", icon: "quarantine" },
-  { tab: "queue", label: "Mail Queue", icon: "queue" },
-  { tab: "logs", label: "Logs", icon: "log" },
-  { tab: "changes", label: "Changes", icon: "history" },
-  { tab: "more", label: "More In Mailcow", icon: "external" },
-  { tab: "connection", label: "Connection", icon: "link" },
+const TABS: { tab: Tab; label: string }[] = [
+  { tab: "overview", label: "Overview" },
+  { tab: "mailboxes", label: "Mailboxes" },
+  { tab: "aliases", label: "Aliases" },
+  { tab: "domains", label: "Domains" },
+  { tab: "app-passwords", label: "App Passwords" },
+  { tab: "quarantine", label: "Quarantine" },
+  { tab: "queue", label: "Mail Queue" },
+  { tab: "logs", label: "Logs" },
+  { tab: "changes", label: "Changes" },
 ];
 
 /** "mail.example.com" from "https://mail.example.com". */
@@ -63,6 +63,9 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
   const [select, setSelect] = useState<string | null>(null);
   /** Before setup: the Connection steps are open. */
   const [settingUp, setSettingUp] = useState(false);
+  /** After setup: the Connection page is open instead of the tabs. */
+  const [connecting, setConnecting] = useState(false);
+  const id = useId();
   const [revision, setRevision] = useState(0);
   const [statusRevision, setStatusRevision] = useState(0);
   /** Mailcow did not answer the last read, since this time. */
@@ -143,6 +146,10 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
   const open = useCallback((t: Tab, sel?: string) => {
     setTab(t);
     setSelect(sel ?? null);
+    focusTitle.current = true;
+  }, []);
+  const showConnection = useCallback((shown: boolean) => {
+    setConnecting(shown);
     focusTitle.current = true;
   }, []);
 
@@ -227,7 +234,6 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
     );
   }
 
-  const mode = modeOf(c);
   const down = downSince !== null;
   const why = blockedWhy(status, down);
   const recoverWhy = blockedWhy(status, down, true);
@@ -285,18 +291,65 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
       ? "Not contacted yet"
       : `Last contact ${ago(c.lastContactAt, nowMs)}`;
 
+  if (connecting)
+    return (
+      <div className="mc-page">
+        <button
+          type="button"
+          className="link-btn mc-back"
+          onClick={() => {
+            showConnection(false);
+          }}
+        >
+          <Icon name="chevronLeft" size="sm" />
+          Back To Mailcow
+        </button>
+        <p className="crumbs">Administration · Mail Server · Mailcow</p>
+        <h1 className="page-title" tabIndex={-1} ref={titleRef}>
+          Connection
+        </h1>
+        <p className="lede">
+          How WeMailIt reaches Mailcow, and whether it may change things there.
+        </p>
+        <div className="mc-main">
+          <ConnectionView
+            embedded
+            client={client}
+            status={status}
+            proof={proofRun}
+            titleRef={titleRef}
+            nowMs={nowMs}
+            onSaved={(next, message) => {
+              setStatus(next);
+              setTab("overview");
+              setRevision((n) => n + 1);
+              showConnection(false);
+              toast(message);
+            }}
+            onRemoved={(next) => {
+              setStatus(next);
+              setTab("overview");
+              showConnection(false);
+              toast("Mailcow connection removed. The API key was deleted from WeMailIt.");
+            }}
+            onCancel={() => {
+              showConnection(false);
+            }}
+            onStatus={setStatus}
+          />
+        </div>
+        {proof.dialog}
+      </div>
+    );
+
   return (
-    <div className="mc-page">
+    // Every tab but Overview fills the window: only the lists, tables and lines scroll.
+    <div className={tab === "overview" ? "mc-page" : "mc-page mc-fill"}>
       <p className="crumbs">Administration · Mail Server</p>
       <div className="mc-head">
         <div>
           <h1 className="page-title" tabIndex={-1} ref={titleRef}>
             Mailcow
-            {mode === "rw" ? (
-              <span className="tag tag-warn">Changes Allowed</span>
-            ) : (
-              <span className="tag">View Only</span>
-            )}
           </h1>
           <p className="lede">
             {host}
@@ -318,49 +371,44 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
             <Icon name="refresh" size="sm" />
             Refresh
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              showConnection(true);
+            }}
+          >
+            <Icon name="link" size="sm" />
+            Connection
+          </button>
           <a className="btn btn-ghost" href={c.adminPage} target="_blank" rel="noopener noreferrer">
             <Icon name="external" size="sm" />
             Open Mailcow Admin Page
           </a>
         </div>
       </div>
-      <nav className="mc-tabs" aria-label="Mailcow">
-        {TABS.map((t) => (
-          <button
-            key={t.tab}
-            type="button"
-            className="mc-tab"
-            aria-current={t.tab === tab ? "page" : undefined}
-            onClick={() => {
-              setTab(t.tab);
-              setSelect(null);
-            }}
-          >
-            <Icon name={t.icon} size="sm" />
-            {t.label}
-            {counts[t.tab] !== undefined && (
-              <span className="count">
-                <span className="visually-hidden">(</span>
-                {counts[t.tab]}
-                <span className="visually-hidden">)</span>
-              </span>
-            )}
-          </button>
-        ))}
-      </nav>
-      <div className="page-sections">
-        {tab !== "connection" && (
-          <Banner
-            status={status}
-            onChanges={(allowed) => {
-              void setChanges(allowed);
-            }}
-            onReplace={() => {
-              open("connection");
-            }}
-            failure={bannerFailure}
-          />
-        )}
+      <StateLine
+        status={status}
+        onChanges={(allowed) => {
+          void setChanges(allowed);
+        }}
+        onConnection={() => {
+          showConnection(true);
+        }}
+        failure={bannerFailure}
+      />
+      <Tabs
+        label="Mailcow"
+        tabs={TABS}
+        current={tab}
+        counts={counts}
+        idBase={id}
+        onSelect={(t) => {
+          setTab(t);
+          setSelect(null);
+        }}
+      />
+      <div className="mc-main" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
         {tab === "overview" && <OverviewView section={section} />}
         {tab === "mailboxes" && <MailboxesView section={section} />}
         {tab === "aliases" && <AliasesView section={section} />}
@@ -370,159 +418,98 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
         {tab === "queue" && <QueueView section={section} />}
         {tab === "logs" && <LogsView section={section} />}
         {tab === "changes" && <ChangesView section={section} />}
-        {tab === "more" && <MoreView section={section} />}
-        {tab === "connection" && (
-          <ConnectionView
-            embedded
-            client={client}
-            status={status}
-            proof={proofRun}
-            titleRef={titleRef}
-            nowMs={nowMs}
-            onSaved={(next, message) => {
-              setStatus(next);
-              setTab("overview");
-              setRevision((n) => n + 1);
-              focusTitle.current = true;
-              toast(message);
-            }}
-            onRemoved={(next) => {
-              setStatus(next);
-              setTab("overview");
-              focusTitle.current = true;
-              toast("Mailcow connection removed. The API key was deleted from WeMailIt.");
-            }}
-            onCancel={() => {
-              setTab("overview");
-              focusTitle.current = true;
-            }}
-            onStatus={setStatus}
-          />
-        )}
       </div>
       {proof.dialog}
     </div>
   );
 }
 
-function Banner({
+/**
+ * What WeMailIt may do in Mailcow now, in one line at the same place on every tab: changes
+ * allowed, view only, a read-only key, a refused key or a recovery session.
+ */
+function StateLine({
   status,
   onChanges,
-  onReplace,
+  onConnection,
   failure,
 }: {
   status: MailcowStatus;
   onChanges: (allowed: boolean) => void;
-  onReplace: () => void;
+  onConnection: () => void;
   failure: string | null;
 }) {
   const c = status.connection;
   if (!c) return null;
-  const error = failure && (
-    <p className="error" role="alert">
-      <Icon name="alert" size="sm" />
-      <span>{failure}</span>
-    </p>
-  );
   if (status.recoverySession)
     return (
-      <div className="callout warn" role="status">
+      <div className="mc-state warn" role="status">
         <Icon name="lock" />
-        <div>
-          <p>
-            <strong>Recovery session.</strong> From the recovery sign-in you can view Mailcow and
-            reset the password of a person who is not an administrator. Sign in normally to make
-            other changes.
-          </p>
-        </div>
+        <p>
+          <strong>Recovery Session.</strong> You can view Mailcow and reset the password of a person
+          who is not an administrator. Sign in normally to make other changes.
+        </p>
       </div>
     );
   if (c.keyRefused)
     return (
-      <div className="callout bad" role="alert">
+      <div className="mc-state bad" role="alert">
         <Icon name="alert" />
-        <div>
-          <p>
-            <strong>Mailcow Refused The Saved Key.</strong>{" "}
-            {c.keyRefused.reason === "address_not_allowed"
-              ? 'Mailcow does not allow API access from this WeMailIt server\'s address (Mailcow: System → Configuration → Access → API, "Allow API access from these IP addresses").'
-              : "The key may have been deleted or changed in Mailcow."}{" "}
-            WeMailIt does not try it again by itself, so Mailcow does not block this server. Test it
-            again or replace it under Connection.
-          </p>
-          <div className="acts-row">
-            <button type="button" className="btn btn-secondary" onClick={onReplace}>
-              Open Connection
-            </button>
-          </div>
-        </div>
+        <p>
+          <strong>Mailcow Refused The Saved Key.</strong>{" "}
+          {c.keyRefused.reason === "address_not_allowed"
+            ? 'Mailcow does not allow API access from this WeMailIt server\'s address (Mailcow: System → Configuration → Access → API, "Allow API access from these IP addresses").'
+            : "The key may have been deleted or changed in Mailcow."}{" "}
+          WeMailIt does not try it again by itself, so Mailcow does not block this server. Test it
+          again or replace it under Connection.
+        </p>
+        <button type="button" className="btn btn-secondary" onClick={onConnection}>
+          Open Connection
+        </button>
       </div>
     );
   const mode = modeOf(c);
-  if (mode === "rw")
+  if (mode === "ro")
     return (
-      <div className="callout warn" role="status">
-        <Icon name="alert" />
-        <div>
-          <p>
-            <strong>Changes Allowed.</strong> WeMailIt can add and change mailboxes, aliases and app
-            passwords in Mailcow and release quarantined mail. Each change asks first and is listed
-            under Changes. Nothing is ever deleted from here.
-          </p>
-          <div className="acts-row">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                onChanges(false);
-              }}
-            >
-              Turn Off Changes
-            </button>
-          </div>
-          {error}
-        </div>
-      </div>
-    );
-  if (mode === "off")
-    return (
-      <div className="callout" role="status">
+      <div className="mc-state" role="status">
         <Icon name="eye" />
-        <div>
-          <p>
-            <strong>View Only.</strong> WeMailIt reads from Mailcow and changes nothing. The saved
-            key could make changes; they are switched off.
-          </p>
-          <div className="acts-row">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                onChanges(true);
-              }}
-            >
-              Allow Changes
-            </button>
-          </div>
-          {error}
-        </div>
+        <p>
+          <strong>View Only: Read-Only Key.</strong> The saved key can read but not change.
+        </p>
+        <button type="button" className="btn btn-secondary" onClick={onConnection}>
+          Replace Key
+        </button>
       </div>
     );
+  const allowed = mode === "rw";
   return (
-    <div className="callout" role="status">
-      <Icon name="eye" />
-      <div>
+    <div className={allowed ? "mc-state warn" : "mc-state"} role="status">
+      <Icon name={allowed ? "alert" : "eye"} />
+      {allowed ? (
         <p>
-          <strong>View Only: Read-Only Key.</strong> The saved API key can read but not change.
-          People still gets its mailbox list. To make changes here, replace it with a read-write
-          key.
+          <strong>Changes Allowed.</strong> Each change asks first and is listed under Changes.
+          Nothing is deleted from here.
         </p>
-        <div className="acts-row">
-          <button type="button" className="btn btn-secondary" onClick={onReplace}>
-            Replace Key
-          </button>
-        </div>
-      </div>
+      ) : (
+        <p>
+          <strong>View Only.</strong> WeMailIt reads from Mailcow and changes nothing.
+        </p>
+      )}
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          onChanges(!allowed);
+        }}
+      >
+        {allowed ? "Turn Off Changes" : "Allow Changes"}
+      </button>
+      {failure && (
+        <p className="error" role="alert">
+          <Icon name="alert" size="sm" />
+          <span>{failure}</span>
+        </p>
+      )}
     </div>
   );
 }

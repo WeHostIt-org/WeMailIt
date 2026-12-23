@@ -1,13 +1,18 @@
 /*
- * Administration · Mailcow (design/mockups/mailcow-control.html). Everything is scoped to
- * .mc-page; cards, callouts, tags, switches, segmented controls and dialogs reuse the
- * shared styles. Values come from styles/tokens.css only (the --mc-* tokens are this
- * page's).
+ * Administration · Mailcow (design/mockups/mailcow-control.html, laid out as in
+ * design/mockups/mailcow-admin-tidy.html). Everything is scoped to .mc-page; cards,
+ * callouts, tags, switches, segmented controls and dialogs reuse the shared styles.
+ * Values come from styles/tokens.css only (the --mc-* tokens are this page's).
  */
 
 .admin-layout:has(.mc-page) .page-inner,
 .mc-page {
   max-width: var(--mc-page-max);
+}
+
+/* The one row of tabs may not widen the page. */
+.page-inner:has(> .mc-page) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .mc-page .spacer {
@@ -60,28 +65,22 @@
   align-items: center;
 }
 
-/* ---------- Head: title, tags, Refresh, tabs ---------- */
+/* ---------- Head: title, actions ---------- */
 .mc-head {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: var(--space-5) var(--space-7);
+  gap: var(--space-4) var(--space-7);
 }
 
 .mc-head > div:first-child {
-  flex: 1;
+  flex: 1 1 var(--field-max);
   min-width: 0;
-}
-
-.mc-head .page-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-4);
 }
 
 .mc-head .lede {
   margin: var(--space-2) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
 }
 
 .mc-head .down {
@@ -94,32 +93,137 @@
   gap: var(--space-3);
 }
 
-.mc-tabs {
+/* Back To Mailcow, Back To Mailboxes */
+.mc-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  justify-self: start;
+}
+
+.mc-page > .mc-back {
+  margin-bottom: var(--space-5);
+}
+
+/* ---------- What WeMailIt may do now: one line on every tab ---------- */
+.mc-state {
   display: flex;
-  gap: var(--space-1);
+  align-items: center;
   flex-wrap: wrap;
-  margin-top: var(--space-7);
-  border-bottom: var(--border-width) solid var(--color-border);
+  gap: var(--space-3) var(--space-6);
+  margin-top: var(--space-6);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.mc-state > .icon {
+  color: var(--color-text-muted);
+}
+
+.mc-state p {
+  flex: 1 1 calc(var(--field-max) / 2);
+  min-width: 0;
+  margin: var(--space-0);
+}
+
+.mc-state p.error {
+  flex-basis: 100%;
+}
+
+.mc-state strong {
+  font-weight: var(--font-weight-semibold);
+}
+
+.mc-state.warn {
+  background: var(--color-warning-soft);
+  border-color: color-mix(
+    in srgb,
+    var(--color-warning-text) var(--mc-state-edge),
+    var(--color-warning-soft)
+  );
+  color: var(--color-warning-text);
+}
+
+.mc-state.warn > .icon {
+  color: var(--color-warning-text);
+}
+
+.mc-state.warn .btn-secondary {
+  border-color: var(--color-warning-text);
+  color: var(--color-warning-text);
+  background: transparent;
+}
+
+.mc-state.bad {
+  background: var(--color-danger-soft);
+  border-color: color-mix(
+    in srgb,
+    var(--color-danger) var(--mc-state-edge),
+    var(--color-danger-soft)
+  );
+}
+
+.mc-state.bad > .icon,
+.mc-state.bad strong {
+  color: var(--color-danger);
+}
+
+/* ---------- Tabs: one row, never wraps ---------- */
+.mc-tabs {
+  position: relative;
+  margin-top: var(--space-6);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.mc-tabs-list {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mc-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mc-tabs-list {
+    scroll-behavior: smooth;
+  }
 }
 
 .mc-tab {
+  position: relative; /* holds its hidden text, which would widen the page */
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-4) var(--space-5);
+  height: var(--mc-tab-h);
+  padding: var(--space-0) var(--space-5);
+  border-bottom: var(--border-width-strong) solid transparent;
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
-  border-bottom: var(--border-width-strong) solid transparent;
-  margin-bottom: calc(-1 * var(--border-width));
-  border-radius: var(--radius-sm) var(--radius-sm) var(--space-0) var(--space-0);
+  white-space: nowrap;
+}
+
+.mc-tab:first-child {
+  padding-left: var(--space-0);
 }
 
 .mc-tab:hover {
   color: var(--color-text);
-  background: var(--color-surface-hover);
 }
 
-.mc-tab[aria-current="page"] {
+/* The row clips what is outside it, so the focus ring is drawn inside the tab. */
+.mc-tab:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-strong));
+  box-shadow: inset var(--shadow-focus);
+}
+
+.mc-tab[aria-selected="true"] {
   color: var(--color-accent-text);
   border-bottom-color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
@@ -127,34 +231,155 @@
 
 .mc-tab .count {
   font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-medium);
   padding: var(--space-0) var(--space-3);
   border-radius: var(--radius-pill);
   background: var(--color-surface-sunken);
   color: var(--color-text-muted);
+  line-height: var(--line-height-body);
 }
 
-/* ---------- Cards ---------- */
-.mc-card-head {
+.mc-tabs-chev {
+  position: absolute;
+  z-index: 1;
+  top: var(--space-0);
+  bottom: var(--space-0);
+  width: var(--control-h);
+  display: grid;
+  place-items: center;
+  background: var(--color-bg-app);
+  color: var(--color-text-muted);
+}
+
+.mc-tabs-chev:hover {
+  color: var(--color-text);
+}
+
+.mc-tabs-chev.before {
+  left: var(--space-0);
+  border-right: var(--border-width) solid var(--color-divider);
+}
+
+.mc-tabs-chev.after {
+  right: var(--space-0);
+  border-left: var(--border-width) solid var(--color-divider);
+}
+
+/* The open tab. .mc-box measures the width its cards have; dialogs stay outside it, since
+   a measured box may hold a fixed scrim inside itself. */
+.mc-main {
+  margin-top: var(--space-7);
+  min-width: 0;
+}
+
+.mc-box {
+  container: mc / inline-size;
   display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+  min-width: 0;
+}
+
+/* ---------- Cards: one heading pattern, one left edge ---------- */
+.mc-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mc-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--space-4) var(--space-6);
   padding: var(--space-6) var(--space-7);
 }
 
 .mc-card-head h2 {
   margin: var(--space-0);
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-lg);
   font-weight: var(--font-weight-semibold);
 }
 
-.mc-card-head .meta {
-  font-size: var(--font-size-xs);
+.mc-card-head .desc {
+  margin: var(--space-1) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
   color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.mc-card-head .head-act {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
 }
 
 .mc-card-head .search {
-  flex: 0 1 var(--mc-key-w);
+  flex: none;
+  width: var(--mc-key-w);
+}
+
+.mc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.mc-toolbar .search {
+  flex: 1 1 var(--field-sm);
+  max-width: var(--field-max);
+}
+
+.mc-card-note,
+.mc-none {
+  margin: var(--space-0);
+  padding: var(--space-5) var(--space-7);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.mc-card-note {
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.mc-card-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.mc-card-foot > .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+.mc-card-foot code {
+  font-size: var(--font-size-xs);
+}
+
+.mc-card-foot .link-btn {
+  vertical-align: baseline;
+}
+
+.mc-card-foot .why {
+  margin-top: var(--space-2);
+}
+
+.mc-scroll {
+  overflow: auto;
+}
+
+.mc-scroll:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-strong));
+  box-shadow: inset var(--shadow-focus);
 }
 
 .mc-card-body {
@@ -166,6 +391,57 @@
 
 .mc-card-body .help {
   margin: var(--space-0);
+}
+
+/* ---------- Filling the window: only a card's rows or lines scroll ----------
+   Not on a phone, nor in a window too low to leave room for them: there the page scrolls. */
+@media (min-width: 600.02px) and (min-height: 600px) {
+  .settings-page:has(.mc-fill) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--space-9);
+  }
+
+  .settings-page:has(.mc-fill) > .admin-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .settings-page:has(.mc-fill) .admin-nav {
+    overflow-y: auto;
+  }
+
+  .settings-page:has(.mc-fill) .page-inner {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+  }
+
+  .mc-fill,
+  .mc-fill .mc-main,
+  .mc-fill .mc-box {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .mc-fill .mc-main,
+  .mc-fill .mc-box,
+  .mc-fill .mc-card,
+  .mc-fill .mc-scroll {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .mc-fill .mc-ld {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
 }
 
 /* ---------- Before Setup ---------- */
@@ -360,45 +636,135 @@
 }
 
 /* ---------- Overview ---------- */
-.mc-stats {
+.mc-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--mc-stat-min), 1fr));
-  gap: var(--space-6);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: var(--space-0);
 }
 
-.mc-stat {
-  background: var(--color-surface);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-7);
+.mc-metric {
   display: grid;
   gap: var(--space-3);
   align-content: start;
-  margin: var(--space-0);
+  min-width: 0;
+  padding: var(--space-6) var(--space-7);
+  border-left: var(--border-width) solid var(--color-divider);
 }
 
-.mc-stat dt {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
+.mc-metric:first-child {
+  border-left: var(--space-0);
+}
+
+.mc-metric dt {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
 }
 
-.mc-stat .v {
+.mc-metric dd {
   margin: var(--space-0);
+}
+
+.mc-metric .v {
   font-size: var(--font-size-xl);
   font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
-.mc-stat .s {
-  margin: var(--space-0);
+.mc-metric .s {
+  display: grid;
+  gap: var(--space-2);
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
   line-height: var(--line-height-body);
+}
+
+.mc-ov-cols {
   display: grid;
-  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr) var(--mc-facts-w);
+  gap: var(--space-7);
+  align-items: start;
+}
+
+.mc-attn,
+.mc-left {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.mc-attn li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.mc-attn li > .icon {
+  color: var(--color-accent-text);
+}
+
+.mc-attn b {
+  font-weight: var(--font-weight-semibold);
+}
+
+.mc-all-clear {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.mc-all-clear > .icon {
+  color: var(--color-success);
+}
+
+.mc-all-clear p {
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+}
+
+.mc-all-clear b {
+  display: block;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.mc-left {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.mc-left li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.mc-left .icon {
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.mc-left b {
+  font-weight: var(--font-weight-medium);
+}
+
+.mc-left .s {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
 }
 
 .mc-meter {
@@ -434,46 +800,32 @@
   align-items: start;
 }
 
-.mc-ld-list {
-  display: flex;
-  flex-direction: column;
-  max-height: var(--mc-list-max-h);
-  min-height: 0;
-}
-
-.mc-ld-tools {
+.mc-ld .mc-toolbar {
   display: grid;
-  gap: var(--space-4);
-  padding: var(--space-6);
-  border-bottom: var(--border-width) solid var(--color-divider);
 }
 
-.mc-ld-tools .row {
-  display: flex;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  align-items: center;
+.mc-ld .mc-toolbar .search {
+  max-width: none;
 }
 
-.mc-ld-tools .search {
-  flex: 1;
-  min-width: 0;
+.mc-ld .segmented {
+  justify-self: stretch;
 }
 
-.mc-ld-rows {
-  overflow-y: auto;
-  min-height: 0;
+.mc-rows {
   margin: var(--space-0);
   padding: var(--space-0);
   list-style: none;
+  border-top: var(--border-width) solid var(--color-divider);
 }
 
 .mc-row {
   width: 100%;
   display: grid;
   grid-template-columns: var(--avatar-md) minmax(0, 1fr);
-  gap: var(--space-2) var(--space-5);
-  padding: var(--row-pad-y) var(--row-pad-x);
+  column-gap: var(--space-5);
+  align-items: start;
+  padding: var(--row-pad-y) var(--space-7);
   text-align: left;
   border-bottom: var(--border-width) solid var(--color-divider);
 }
@@ -487,19 +839,15 @@
   box-shadow: inset var(--stripe-width) 0 0 var(--color-accent);
 }
 
-.mc-row .avatar,
-.mc-row .mc-row-icon {
-  grid-row: span 3;
+.mc-row .avatar {
+  margin-top: var(--space-1);
 }
 
-.mc-row-icon {
-  width: var(--avatar-md);
-  height: var(--avatar-md);
+/* Always three lines; long text ends in "…" and is whole in the detail. */
+.mc-row .lines {
   display: grid;
-  place-items: center;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-sunken);
-  color: var(--color-text-muted);
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .mc-row .l1 {
@@ -510,47 +858,52 @@
 }
 
 .mc-row .nm {
-  font-weight: var(--font-weight-semibold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   flex: 1;
   min-width: 0;
+  font-weight: var(--font-weight-semibold);
 }
 
-.mc-row .ad {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
+.mc-row .nm,
+.mc-row .ad,
+.mc-row .who {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mc-row .ad,
+.mc-row .l3 {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
 }
 
 .mc-row .l3 {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.mc-row .l3 .mc-meter {
+  width: calc(var(--mc-meter-w) / 2);
+}
+
+.mc-row .used {
+  flex: none;
 }
 
 .mc-row .who {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
+  min-width: 0;
 }
 
 .mc-row .who.none {
   color: var(--color-text-faint);
 }
 
-.mc-ld-count {
-  margin: var(--space-0);
-  padding: var(--space-4) var(--space-6);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  border-top: var(--border-width) solid var(--color-divider);
+.mc-back-row {
+  display: none;
+  padding: var(--space-5) var(--space-7) var(--space-0);
 }
 
 .mc-det-head {
@@ -558,7 +911,7 @@
   align-items: center;
   gap: var(--space-6);
   flex-wrap: wrap;
-  padding: var(--space-7);
+  padding: var(--space-6) var(--space-7);
   border-bottom: var(--border-width) solid var(--color-divider);
 }
 
@@ -592,7 +945,7 @@
 }
 
 .mc-det-sec {
-  padding: var(--space-7);
+  padding: var(--space-6) var(--space-7);
   border-bottom: var(--border-width) solid var(--color-divider);
   display: grid;
   gap: var(--space-5);
@@ -648,11 +1001,15 @@
 
 .mc-proto {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(calc(var(--mc-stat-min) + var(--space-8)), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--mc-proto-min), 1fr));
   gap: var(--space-4) var(--space-7);
   margin: var(--space-0);
   padding: var(--space-0);
   border: var(--space-0);
+}
+
+.mc-proto .check + .check {
+  margin-top: var(--space-0);
 }
 
 .mc-person-link {
@@ -673,40 +1030,73 @@
 }
 
 /* ---------- Tables ---------- */
-.mc-tbl-wrap {
-  overflow-x: auto;
-}
-
 table.mc-t {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: var(--space-0);
   font-size: var(--font-size-sm);
 }
 
 .mc-t th,
 .mc-t td {
   text-align: left;
-  vertical-align: top;
-  padding: var(--space-4) var(--space-6);
+  vertical-align: middle;
+  padding: var(--space-5) var(--space-6);
   border-top: var(--border-width) solid var(--color-divider);
   line-height: var(--line-height-body);
 }
 
-.mc-t th {
+.mc-t th:first-child,
+.mc-t td:first-child {
+  padding-left: var(--space-7);
+}
+
+.mc-t th:last-child,
+.mc-t td:last-child {
+  padding-right: var(--space-7);
+}
+
+/* The heads stay while the rows scroll. */
+.mc-t thead th {
+  position: sticky;
+  top: var(--space-0);
+  z-index: 1;
   font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--letter-spacing-caps);
-  color: var(--color-text-faint);
+  color: var(--color-text-muted);
   background: var(--color-surface-sunken);
-  border-top: var(--space-0);
   white-space: nowrap;
 }
 
-.mc-t td .sub {
+.mc-t tbody th {
+  font-weight: var(--font-weight-semibold);
+}
+
+.mc-t tbody tr:hover > * {
+  background: var(--color-surface-hover);
+}
+
+.mc-t .sub {
   display: block;
+  margin-top: var(--space-1);
   font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-regular);
   color: var(--color-text-muted);
+}
+
+/* An alias's targets, one under the other */
+.mc-t .target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-0) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.mc-t .target .faint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
 }
 
 .mc-t td.acts {
@@ -722,65 +1112,76 @@ table.mc-t {
   color: var(--color-text-muted);
 }
 
-/* ---------- Logs and More In Mailcow ---------- */
-.mc-logs {
-  max-height: var(--mc-log-max-h);
-  overflow: auto;
-  margin: var(--space-0);
+.mc-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+
+/* ---------- Logs: on the page's tone, lines wrap beside their time ---------- */
+.mc-log {
+  background: var(--color-bg-app);
+  border-top: var(--border-width) solid var(--color-divider);
+  padding: var(--space-4) var(--space-0);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-body);
-  padding: var(--space-5) var(--space-6);
-  background: var(--color-surface-sunken);
-  border-radius: var(--radius-md);
-  border: var(--border-width) solid var(--color-border);
 }
 
-.mc-logs div {
-  white-space: pre;
-}
-
-.mc-logs .t {
+.mc-log .none {
+  margin: var(--space-0);
+  padding: var(--space-0) var(--space-7);
   color: var(--color-text-muted);
 }
 
-.mc-logs .w {
+.mc-log-line {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--mc-log-time-w) var(--icon-sm) minmax(0, 1fr);
+  column-gap: var(--space-4);
+  padding: var(--space-0) var(--space-7);
+}
+
+.mc-log-line:hover {
+  background: var(--color-surface-hover);
+}
+
+.mc-log-line .t {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-log-line .m {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mc-log-line .icon {
+  margin-top: var(--space-1);
+}
+
+.mc-log-line.warning {
   color: var(--color-warning-text);
 }
 
-.mc-logs .e {
+/* The shared .error is a field's message: one flex row, larger and heavier. */
+.mc-log-line.error {
+  display: grid;
+  align-items: stretch;
+  gap: var(--space-0) var(--space-4);
+  font-size: inherit;
+  font-weight: inherit;
   color: var(--color-danger);
 }
 
-.mc-more {
-  display: grid;
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(calc(var(--field-max) / 2 + var(--space-10)), 1fr)
-  );
-  gap: var(--space-3) var(--space-8);
-  margin: var(--space-0);
-  padding: var(--space-0);
-  list-style: none;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-body);
-}
-
-.mc-more li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--space-4);
-}
-
-.mc-more .icon {
-  margin-top: var(--space-1);
-  color: var(--color-text-muted);
-}
-
-.mc-more .s {
-  display: block;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+/* "Warning:" is read out, and shown on a phone where the icon has no column. */
+.mc-log-line .level {
+  position: absolute;
+  width: var(--border-width);
+  height: var(--border-width);
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 
 /* ---------- Dialogs ---------- */
@@ -834,36 +1235,98 @@ table.mc-t {
   letter-spacing: normal;
 }
 
-/* ---------- Narrow windows ---------- */
-@media (max-width: 900px) {
+/* ---------- Narrow windows ----------
+   The widths are written out: queries cannot read custom properties. */
+@container mc (max-width: 900px) {
+  .mc-ov-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The list and the mailbox take turns. */
+@container mc (max-width: 760px) {
   .mc-ld {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .mc-ld-list {
-    max-height: none;
+  .mc-ld.open .mc-ld-list,
+  .mc-ld:not(.open) .mc-ld-det {
+    display: none;
+  }
+
+  .mc-back-row {
+    display: block;
+  }
+
+  .mc-ld .mc-toolbar {
+    display: flex;
+  }
+
+  .mc-ld .mc-toolbar .search {
+    max-width: var(--field-max);
   }
 }
 
-/* Phone width: tiles two by two, tabs scroll as chips, tables scroll sideways. */
-@media (max-width: 600px) {
-  .mc-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-
-  .mc-tab {
-    flex: none;
-    min-height: var(--touch-min);
-  }
-
-  .mc-stats {
+/* Phone width: tables stack, as on People. */
+@container mc (max-width: 560px) {
+  .mc-metrics {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--space-5);
   }
 
-  .mc-stat {
+  .mc-metric {
     padding: var(--space-6);
+    border-left: var(--space-0);
+    border-top: var(--border-width) solid var(--color-divider);
+  }
+
+  .mc-metric.quota {
+    grid-column: 1 / -1;
+    order: -1;
+    border-top: var(--space-0);
+  }
+
+  .mc-metric.second {
+    border-left: var(--border-width) solid var(--color-divider);
+  }
+
+  .mc-card-head {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-6);
+  }
+
+  .mc-card-head .head-act {
+    flex-wrap: wrap;
+  }
+
+  .mc-card-head .search {
+    width: 100%;
+  }
+
+  .mc-toolbar,
+  .mc-card-foot,
+  .mc-card-note,
+  .mc-none,
+  .mc-det-head,
+  .mc-det-sec,
+  .mc-attn li,
+  .mc-all-clear,
+  .mc-left,
+  .mc-row {
+    padding-left: var(--space-6);
+    padding-right: var(--space-6);
+  }
+
+  .mc-back-row {
+    padding-left: var(--space-6);
+  }
+
+  .mc-attn li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .mc-attn li > .link-btn {
+    grid-column: 2;
+    justify-self: start;
   }
 
   .mc-kv {
@@ -872,6 +1335,138 @@ table.mc-t {
 
   .mc-kv dt {
     grid-column: 1 / -1;
+  }
+
+  .mc-log-line {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-2) var(--space-6);
+    border-bottom: var(--border-width) solid var(--color-divider);
+  }
+
+  .mc-log-line .icon,
+  .mc-log-line .gap {
+    display: none;
+  }
+
+  .mc-log-line .level {
+    position: static;
+    clip: auto;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .mc-t thead {
+    position: absolute;
+    width: var(--border-width);
+    height: var(--border-width);
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  table.mc-t,
+  .mc-t tbody,
+  .mc-t tbody th,
+  .mc-t td {
+    display: block;
+  }
+
+  .mc-t tbody tr {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-5) var(--space-6);
+    border-top: var(--border-width) solid var(--color-divider);
+  }
+
+  .mc-t tbody th,
+  .mc-t td,
+  .mc-t th:first-child,
+  .mc-t td:first-child,
+  .mc-t td:last-child {
+    padding: var(--space-0);
+    border: var(--space-0);
+  }
+
+  .mc-t td.acts {
+    text-align: left;
+  }
+
+  .mc-t td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: var(--space-1);
+    font-size: var(--font-size-2xs);
+    font-weight: var(--font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: var(--letter-spacing-caps);
+    color: var(--color-text-muted);
+  }
+}
+
+/* The mockup's tablet: the Administration navigation is a row of links, so the lists and
+   tables keep their width. (820px of page and its side padding.) */
+@media (max-width: 884px) {
+  .admin-layout:has(.mc-page) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-7);
+  }
+
+  .settings-page:has(.mc-fill) > .admin-layout {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav > div {
+    display: contents;
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav .sub-head {
+    display: none;
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav ul {
+    display: contents;
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav .menu-item {
+    width: auto;
+    border: var(--border-width) solid var(--color-border);
+  }
+
+  .admin-layout:has(.mc-page) .admin-nav .menu-item[aria-current="page"] {
+    box-shadow: none;
+    border-color: var(--color-accent);
+  }
+}
+
+/* A phone: the page scrolls, never a box inside it, and the tabs stay at the top. */
+@media (max-width: 600px) {
+  .mc-head-acts {
+    width: 100%;
+  }
+
+  .mc-tabs {
+    position: sticky;
+    top: calc(-1 * var(--space-8)); /* the page's own top padding */
+    z-index: 2;
+    background: var(--color-bg-app);
+  }
+
+  .mc-tab {
+    height: var(--touch-min);
+  }
+
+  .mc-scroll {
+    overflow: visible;
+  }
+
+  /* Clear of the tabs, with the row's own padding. */
+  .mc-back-row > .link-btn {
+    scroll-margin-top: calc(var(--touch-min) + var(--space-7));
   }
 
   .mc-steps {
@@ -884,5 +1479,6 @@ table.mc-t {
 
   .mc-page .dialog .acts .btn {
     flex: 1 1 auto;
+    justify-content: center;
   }
 }
