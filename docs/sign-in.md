@@ -278,6 +278,9 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   answer `409` for them. They are unlinked with
   `POST /api/v1/admin/mailcow/mailboxes/{address}/unlink-from-me`. The person whose mailbox
   it is sees who can open it under `openedBy`.
+- **Shared mailboxes** (see [Shared Mailboxes](install.md#shared-mailboxes)) are separate too.
+  `GET /api/v1/account/shared-mailboxes` lists those given to the person and those they added;
+  `POST …/{address}/add` and `…/{address}/unlink` add and unlink one.
 - Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
   `mail.mailbox_link_refused`.
 
@@ -1652,8 +1655,9 @@ read-only.
   **Administrators Group** setting. None of them is shown yet.
 - Mail for people signed in with Single Sign-On who have not linked a mailbox (their
   sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
-- More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
-  usable). Administrators can open more with [Link To Me](install.md#link-to-me).
+- More than one mailbox of your own. Shared mailboxes an administrator gave you are added
+  with **Add Another Mailbox** (see [Shared Mailboxes](install.md#shared-mailboxes)), and
+  administrators can open more with [Link To Me](install.md#link-to-me).
 - An administrator linking another person to a single sign-on identity by hand (people
   link themselves, see [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself);
   administrators can re-link people whose link was removed, see

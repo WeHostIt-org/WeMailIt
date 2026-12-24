@@ -910,6 +910,36 @@ CREATE INDEX mailbox_app_passwords_open ON mailbox_app_passwords (next_try_at)
     WHERE state IN ('asked', 'ending');
 ";
 
+/// Migration 12: shared mailboxes
+/// (design/mockups/add-another-mailbox.html). Never a password.
+///
+/// - `shared_mailboxes`: each mailbox an administrator shares, by its address
+///   in lower case. Never somebody's own mailbox when it is shared.
+/// - `shared_mailbox_people`: who may open it. This row takes the place of the
+///   mailbox's password as the proof: without it a `shared` link is hidden at
+///   once and its app password turned off.
+/// - `mail_account_links.linked_by`: `shared` for a mailbox a person added
+///   because of such a row.
+pub const SHARED_MAILBOXES: &str = r"
+ALTER TABLE mail_account_links DROP CONSTRAINT mail_account_links_linked_by_check;
+ALTER TABLE mail_account_links ADD CONSTRAINT mail_account_links_linked_by_check
+    CHECK (linked_by IN ('password', 'administrator', 'single_sign_on', 'shared'));
+
+CREATE TABLE shared_mailboxes (
+    mailbox TEXT PRIMARY KEY CHECK (mailbox = lower(mailbox) AND mailbox <> ''),
+    shared_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE shared_mailbox_people (
+    mailbox TEXT NOT NULL REFERENCES shared_mailboxes (mailbox) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    added_at BIGINT NOT NULL,
+    PRIMARY KEY (mailbox, user_id)
+);
+CREATE INDEX shared_mailbox_people_by_person ON shared_mailbox_people (user_id);
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -922,4 +952,5 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[PASSKEYS],
     &[ADMIN_PASSWORD_LINKS],
     &[LINK_TO_ME],
+    &[SHARED_MAILBOXES],
 ];

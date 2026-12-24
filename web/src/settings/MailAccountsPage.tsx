@@ -19,13 +19,17 @@ import { ErrorLine } from "../twostep/parts.tsx";
 import { ConfirmDialog } from "../twostep/proof.tsx";
 import { formatDay } from "../twostep/text.ts";
 import { useProof } from "../twostep/useProof.tsx";
+import type { useToast } from "../twostep/useToast.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { OtherMailboxes } from "./OtherMailboxes.tsx";
 
 interface MailAccountsPageProps {
-  toast: (message: string) => void;
-  /** Unlink took a mailbox out of your Mail. */
+  toast: ReturnType<typeof useToast>["show"];
+  /** A mailbox came into your Mail or left it. */
   onMailChanged?: () => void;
+  /** Opens Mail. */
+  onOpenMail?: () => void;
 }
 
 /** What a failed link or password replacement says, by field. */
@@ -54,7 +58,7 @@ function problemsOf(result: MailboxLinkResult): Problems {
   }
 }
 
-export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps) {
+export function MailAccountsPage({ toast, onMailChanged, onOpenMail }: MailAccountsPageProps) {
   const { people, mailcow, account } = useClients();
   const proof = useProof(account);
   /** Unlink of a mailbox linked with Link To Me, and whether Mailcow can be changed now. */
@@ -149,26 +153,7 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
           }}
         />
       )}
-      {mailbox && (
-        <section className="set-card" aria-labelledby="ma-more-h">
-          <header className="set-head">
-            <span className="set-icon">
-              <Icon name="plus" />
-            </span>
-            <div>
-              <h2 className="set-title" id="ma-more-h">
-                Add Another Mailbox
-              </h2>
-              <p className="set-desc">More mailboxes later, with the same form.</p>
-            </div>
-            <span className="head-act">
-              <button type="button" className="btn btn-secondary" disabled>
-                Add Another Mailbox
-              </button>
-            </span>
-          </header>
-        </section>
-      )}
+      <OtherMailboxes toast={toast} onMailChanged={onMailChanged} onOpenMail={onOpenMail} />
       {unlinking && (
         <UnlinkMailboxDialog
           mailbox={unlinking}

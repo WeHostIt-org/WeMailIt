@@ -861,6 +861,9 @@ async fn recovery_sessions_get_403_on_passkey_changes() {
 /// once; and, since security review H1, every change of a provider and Remove
 /// Link). The recover-another-person routes above are the only exceptions.
 const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
+    ("POST", "/admin/shared-mailboxes"),
+    ("POST", "/admin/shared-mailboxes/{address}/people"),
+    ("POST", "/admin/shared-mailboxes/{address}/stop"),
     ("PUT", "/admin/settings/mail-server"),
     ("DELETE", "/admin/settings/mail-server"),
     (
@@ -919,6 +922,7 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
 /// "admins can recover everything" (2026-12-05): Unblock and Remove For A
 /// Person need them to find the person and the key.
 const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
+    ("GET", "/admin/shared-mailboxes"),
     ("GET", "/admin/people"),
     ("GET", "/admin/people/{userId}"),
     ("GET", "/admin/people/{userId}/passkeys"),
@@ -1058,6 +1062,10 @@ fn refused_path(p: &str) -> String {
 /// not a rejected body.
 fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
     let body = match (m, p) {
+        ("POST", "/admin/shared-mailboxes") => {
+            json!({ "address": "support@example.com", "people": [] })
+        }
+        ("POST", "/admin/shared-mailboxes/{address}/people") => json!({ "add": [], "remove": [] }),
         ("PUT", "/admin/settings/mail-server") => {
             json!({ "kind": "mailcow", "host": "mx.example.com" })
         }

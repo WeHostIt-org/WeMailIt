@@ -60,6 +60,17 @@
   line-height: var(--line-height-body);
 }
 
+.sm-pick {
+  display: grid;
+  gap: var(--space-4);
+  max-height: calc(var(--field-max) * 0.75);
+  overflow-y: auto;
+}
+
+.sm-email {
+  color: var(--color-text-muted);
+}
+
 .ma-row .row-acts {
   display: flex;
   flex-wrap: wrap;

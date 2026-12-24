@@ -9,6 +9,7 @@
  * `createAppPassword`, shown once and kept only in component state.
  */
 
+import type { OwnSharedMailboxes, SharedMailboxes } from "./sharedMailboxes.ts";
 import { ApiError, type FieldProblem } from "./types.ts";
 
 // ---------------------------------------------------------------- wire types
@@ -421,6 +422,22 @@ export interface MailcowClient {
   ): Promise<MailcowResult<{ result: "linked" | "running" }>>;
   /** Unlink a mailbox linked with Link To Me; works with changes off too. */
   unlinkFromMe(address: string): Promise<MailcowResult<Unlinked>>;
+
+  /** Administration → Shared Mailboxes; every change needs a fresh Confirm It Is You. */
+  sharedMailboxes(): Promise<MailcowResult<SharedMailboxes>>;
+  /** `people`: ids of who may open it. */
+  shareMailbox(address: string, people: string[]): Promise<MailcowResult<SharedMailboxes>>;
+  changeSharedPeople(
+    address: string,
+    add: string[],
+    remove: string[],
+  ): Promise<MailcowResult<SharedMailboxes>>;
+  stopSharing(address: string): Promise<MailcowResult<SharedMailboxes>>;
+  /** Settings → Mail Accounts: the shared mailboxes you were given and added. */
+  ownSharedMailboxes(): Promise<MailcowResult<OwnSharedMailboxes>>;
+  /** Adds one, or connects it again. `running`: not finished yet. */
+  addSharedMailbox(address: string): Promise<MailcowResult<{ result: "linked" | "running" }>>;
+  unlinkSharedMailbox(address: string): Promise<MailcowResult<null>>;
   releaseQuarantine(id: number): Promise<MailcowResult<ChangeDone>>;
   /** One message (`queueId`), or every waiting message (null). */
   retryQueue(queueId: string | null): Promise<MailcowResult<ChangeDone>>;
@@ -663,6 +680,40 @@ export class HttpMailcowClient implements MailcowClient {
       undefined,
       200,
       (b) => shape<Unlinked>(b, "the unlink"),
+    );
+  }
+  sharedMailboxes() {
+    return this.get<SharedMailboxes>("/admin/shared-mailboxes", "the shared mailboxes");
+  }
+  private shared(path: string, body: unknown) {
+    return this.call("POST", `/admin/shared-mailboxes${path}`, body, 200, (b) =>
+      shape<SharedMailboxes>(b, "the shared mailboxes"),
+    );
+  }
+  shareMailbox(address: string, people: string[]) {
+    return this.shared("", { address, people });
+  }
+  changeSharedPeople(address: string, add: string[], remove: string[]) {
+    return this.shared(`/${enc(address)}/people`, { add, remove });
+  }
+  stopSharing(address: string) {
+    return this.shared(`/${enc(address)}/stop`, undefined);
+  }
+  ownSharedMailboxes() {
+    return this.get<OwnSharedMailboxes>("/account/shared-mailboxes", "your shared mailboxes");
+  }
+  addSharedMailbox(address: string) {
+    return this.call("POST", `/account/shared-mailboxes/${enc(address)}/add`, undefined, 200, (b) =>
+      shape<{ result: "linked" | "running" }>(b, "the mailbox"),
+    );
+  }
+  unlinkSharedMailbox(address: string) {
+    return this.call(
+      "POST",
+      `/account/shared-mailboxes/${enc(address)}/unlink`,
+      undefined,
+      204,
+      () => null,
     );
   }
   releaseQuarantine(id: number) {

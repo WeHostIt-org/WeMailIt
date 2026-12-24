@@ -12,7 +12,7 @@ import type {
   MailcowStatus,
   Protocols,
 } from "../../api/mailcow.ts";
-import { capitalise } from "../ssoText.ts";
+import { capitalise, names } from "../ssoText.ts";
 import { formatWhen } from "../../twostep/text.ts";
 
 export const GB = 1024 ** 3;
@@ -199,6 +199,12 @@ export function failureText(f: MailcowFailure): string {
   }
 }
 
+/** " with Lee Chen and Jamie Ross", or "" when nobody is named. */
+function listed(value: unknown, before: string): string {
+  const people = Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
+  return people.length > 0 ? `${before}${names(people)}` : "";
+}
+
 /** Changes: what an audit entry did, in words. */
 export function changeWhat(e: ChangeEntry): string {
   const d = e.details;
@@ -269,6 +275,18 @@ export function changeWhat(e: ChangeEntry): string {
       if (e.action === "mailcow.mailbox.unlinked_from_me") return `Unlinked ${box} from ${who}`;
       return d.result === "done" ? `Linked ${box} to ${who}` : `Tried to link ${box} to ${who}`;
     }
+    case "mailcow.shared_mailbox.shared":
+      return `Shared ${target}${listed(d.added, " with ")}`;
+    case "mailcow.shared_mailbox.people_changed":
+      return `Changed who can open ${target}${listed(d.added, ": added ")}${listed(d.removed, Array.isArray(d.added) && d.added.length > 0 ? ", took off " : ": took off ")}`;
+    case "mailcow.shared_mailbox.stopped":
+      return `Stopped sharing ${target}`;
+    case "mailcow.shared_mailbox.added":
+      return d.result === "done"
+        ? `Added shared mailbox ${target} to their mail`
+        : `Tried to add shared mailbox ${target} to their mail`;
+    case "mailcow.shared_mailbox.unlinked":
+      return `Unlinked shared mailbox ${target} from their mail`;
     case "mailcow.app_password.created":
       return `Made an app password for ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_on":
