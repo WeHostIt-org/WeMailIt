@@ -1759,10 +1759,10 @@ pub fn sso_session_opens_mail(conn: &Conn, hash: &[u8], now: i64) -> Result<bool
 /// # Errors
 ///
 /// Database errors.
-pub fn recent_mail_sessions(
+pub fn recent_mail_sessions<S: std::hash::BuildHasher>(
     conn: &Conn,
     since: i64,
-    open: &std::collections::HashSet<[u8; 32]>,
+    open: &std::collections::HashSet<[u8; 32], S>,
     now: i64,
     user: Option<i64>,
 ) -> Result<Vec<(User, SessionOrigin)>> {
