@@ -150,24 +150,26 @@ async fn unlink(c: &mut Client<'_>, mailbox: &str) -> Res {
     .await
 }
 
+/// The `linkToMe` of `mailbox`, wherever it is in `v`.
+fn find(v: &Value, mailbox: &str) -> Option<Value> {
+    match v {
+        Value::Array(a) => a.iter().find_map(|v| find(v, mailbox)),
+        Value::Object(o) => {
+            if o.values().any(|v| v.as_str() == Some(mailbox)) {
+                if let Some(l) = o.get("linkToMe") {
+                    return Some(l.clone());
+                }
+            }
+            o.values().find_map(|v| find(v, mailbox))
+        }
+        _ => None,
+    }
+}
+
 /// "Your Access" of a mailbox in the list.
 async fn access(c: &mut Client<'_>, mailbox: &str) -> Value {
     let r = c.get(&format!("{BASE}/mailboxes")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    fn find(v: &Value, mailbox: &str) -> Option<Value> {
-        match v {
-            Value::Array(a) => a.iter().find_map(|v| find(v, mailbox)),
-            Value::Object(o) => {
-                if o.values().any(|v| v.as_str() == Some(mailbox)) {
-                    if let Some(l) = o.get("linkToMe") {
-                        return Some(l.clone());
-                    }
-                }
-                o.values().find_map(|v| find(v, mailbox))
-            }
-            _ => None,
-        }
-    }
     find(&r.json(), mailbox).unwrap_or_else(|| panic!("no linkToMe of {mailbox}: {}", r.body))
 }
 
@@ -306,7 +308,7 @@ async fn refusals_ask_mailcow_for_no_app_password() {
     let r = link(&mut a, SHARED, false).await;
     assert_eq!(r.code(), "conflict", "{}", r.body);
     assert_eq!(rig.asked(), 0);
-    assert!(my_mail(&mut a).await.is_empty());
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -327,7 +329,7 @@ async fn an_app_password_the_mail_server_refuses_is_turned_off_again() {
     );
     assert_eq!(rig.last_app_password()["active"], "0");
     assert_eq!(access(&mut a, SHARED).await["state"], "none");
-    assert!(my_mail(&mut a).await.is_empty());
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
     let audit = rig.audit("mailcow.mailbox.linked_to_me");
     assert_eq!(audit.len(), 1, "{audit:?}");
     assert_eq!(audit[0]["result"], "failed");
@@ -396,7 +398,7 @@ async fn unlink_hides_the_mailbox_and_turns_the_app_password_off() {
     );
     assert_eq!(rig.last_app_password()["active"], "0");
     assert_eq!(access(&mut a, SHARED).await["state"], "none");
-    assert!(my_mail(&mut a).await.is_empty());
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
     let r = unlink(&mut a, SHARED).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
 
@@ -419,7 +421,7 @@ async fn unlink_works_with_changes_off_and_the_app_password_is_turned_off_later(
 
     let r = unlink(&mut a, SHARED).await;
     assert_eq!(r.json(), json!({ "appPassword": "still_on" }), "{}", r.body);
-    assert!(my_mail(&mut a).await.is_empty());
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
     // Nothing is changed in Mailcow while changes are off.
     rig.s.clock.advance(60);
     rig.mailcow.clear_seen();
@@ -481,7 +483,7 @@ async fn links_end_with_the_administrators_role() {
     role("user");
     let mut lee = rig.s.client();
     lee.login(LEE, USER_PASSWORD).await;
-    assert!(my_mail(&mut lee).await.is_empty());
+    assert_eq!(my_mail(&mut lee).await, Vec::<String>::new());
     rig.s.state.housekeeping_pass().await;
     assert_eq!(rig.last_app_password()["active"], "0");
     let audit = rig.audit("mailcow.mailbox.unlinked_from_me");

@@ -1079,7 +1079,8 @@ fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
             "apiKey": "Some-Key-Value",
             "changesAllowed": false
         }),
-        ("PUT", "/admin/mailcow/changes-allowed") => json!({ "allowed": true }),
+        ("PUT", "/admin/mailcow/changes-allowed")
+        | ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me") => json!({ "allowed": true }),
         ("POST", "/admin/mailcow/mailboxes") => json!({
             "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
             "quotaMib": 1024, "addPerson": false
@@ -1088,7 +1089,6 @@ fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
         ("POST", "/admin/mailcow/mailboxes/{address}/state") => {
             json!({ "state": "sign_in_blocked" })
         }
-        ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me") => json!({ "allowed": true }),
         ("PUT", "/admin/mailcow/mailboxes/{address}/protocols") => {
             json!({ "imap": true, "pop3": false })
         }

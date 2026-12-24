@@ -1475,6 +1475,7 @@ async fn answer_panel(state: &AppState, you: i64, public_id: String) -> ApiResul
 /// `not_done`: the Mailcow block was asked but cannot be sent now; it is
 /// stored as failed with its class (except `busy`: the change that runs
 /// records its own outcome) and recorded with its own row.
+#[allow(clippy::too_many_lines)] // one transaction, read top to bottom
 fn block_in_tx(
     c: &Conn,
     cur: &CurrentSession,

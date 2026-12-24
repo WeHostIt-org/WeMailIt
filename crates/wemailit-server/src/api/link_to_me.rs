@@ -350,7 +350,6 @@ async fn turn_off(
             mailcow::write(state, loaded, Write::EditAppPassword, &body).await?;
             true
         }
-        Some(_) => false,
         // Not there, but asked for a moment ago: Mailcow may still be making
         // it. Looked for again later.
         None if row.app_id.is_none() && now < row.created_at + ASKED_SECONDS => {
@@ -361,7 +360,8 @@ async fn turn_off(
                 .await?;
             return Ok(false);
         }
-        None => false,
+        // Off already, or not there.
+        Some(_) | None => false,
     };
     state
         .db()
@@ -394,6 +394,7 @@ struct Job {
 }
 
 /// The refusals before anything is made (step 2 of the module docs).
+#[allow(clippy::too_many_lines)] // one refusal after the other
 async fn prepare(
     state: &AppState,
     current: &CurrentSession,
