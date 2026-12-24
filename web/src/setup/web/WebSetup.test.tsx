@@ -296,17 +296,48 @@ describe("web setup: sign-in methods", () => {
     expect(screen.queryByText("example.test")).not.toBeInTheDocument();
   });
 
-  it("reports honestly when testing a provider is not available yet", async () => {
+  it("tests a provider's connection", async () => {
     const fake = renderSetup();
     await toMethods();
     click("Test Connection");
     expect(await screen.findByText(/Enter the issuer URL first/)).toBeInTheDocument();
     fillProvider();
     click("Test Connection");
-    expect(await screen.findByText("Testing Is Not Available Yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Connected.")).toBeInTheDocument();
     expect(fake.sent("/setup/sso/test")).toEqual([
       { type: "authentik", issuer: "https://sso.example.test/application/o/wemailit/" },
     ]);
+  });
+
+  it("says when the server's public address is missing", async () => {
+    renderSetup({ ssoAvailable: false });
+    await toMethods();
+    fillProvider();
+    click("Test Connection");
+    expect(await screen.findByText("Connected.")).toBeInTheDocument();
+    expect(screen.getByText("This Server Needs Its Public Address.")).toBeInTheDocument();
+  });
+
+  it("says what is wrong with a provider that cannot be used", async () => {
+    renderSetup({ ssoTest: "issuer_differs" });
+    await toMethods();
+    fillProvider();
+    click("Test Connection");
+    expect(await screen.findByText("The Issuer Does Not Match.")).toBeInTheDocument();
+    // Changing the issuer clears the old answer.
+    type("Issuer Or Discovery URL", "https://sso.example.test/other/");
+    expect(screen.queryByText("The Issuer Does Not Match.")).not.toBeInTheDocument();
+  });
+
+  it("asks for the Setup Code again when the setup session ended before the test", async () => {
+    const fake = renderSetup();
+    vi.spyOn(fake.setup, "testSso").mockResolvedValue({ kind: "sessionExpired" });
+    await toMethods();
+    fillProvider();
+    click("Test Connection");
+    expect(await screen.findByText("The Setup Session Has Ended.")).toBeInTheDocument();
+    click(/Welcome/);
+    expect(await screen.findByLabelText("Setup Code")).toBeInTheDocument();
   });
 
   it("shows the server's message for an issuer it refuses", async () => {
@@ -315,7 +346,7 @@ describe("web setup: sign-in methods", () => {
     type("Issuer Or Discovery URL", "http://sso.example.test");
     click("Test Connection");
     expect(await screen.findByText("Check The Issuer.")).toBeInTheDocument();
-    expect(screen.getByText(/full https:\/\/ address/)).toBeInTheDocument();
+    expect(screen.getByText(/must start with https:\/\//)).toBeInTheDocument();
   });
 });
 

@@ -1421,7 +1421,7 @@
         },
         "responses": {
           "200": {
-            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|removed|not_added|failed`",
+            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2157,7 +2157,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: already locked, or it unlinks at its next check-in",
+            "description": "`conflict`: already locked, it unlinks at its next check-in, or, as an administrator through a provider's group, it belongs to an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -2235,7 +2235,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: already unlinking",
+            "description": "`conflict`: already unlinking, or, as an administrator through a provider's group, it belongs to an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -6679,7 +6679,7 @@
           "admin"
         ],
         "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
-        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, \"require verified\nemail\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as\n`sso.provider_changed` (never the secret).",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`). Recorded as `sso.provider_changed` (never the secret).",
         "operationId": "change_provider",
         "parameters": [
           {
@@ -6754,7 +6754,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved",
+            "description": "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`, or you are an administrator through a provider's group and the change sets or changes such a group, or the issuer or client id of a provider with one; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -6953,7 +6953,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim marked verified (`email_verified: true`). That sign-in creates their\naccount (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
+        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim, marked verified (`email_verified: true`) unless the provider's \"require\nverified email\" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
         "operationId": "add_person",
         "parameters": [
           {
@@ -7387,7 +7387,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: this person is not linked to this provider, or it is your own link",
+            "description": "`conflict`: this person is not linked to this provider, it is your own link, or, as an administrator through a provider's group, that of an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -7496,6 +7496,85 @@
           },
           "422": {
             "description": "`validation_failed`: the remaining sign-in settings are not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Test a saved provider: its discovery document and signing keys.",
+        "description": "Fetches both with the same rules as a sign-in and answers with the same\noutcomes as `POST /setup/sso/test`. The client id and secret are not sent and\nnothing is stored. One test at a time per administrator, two server-wide; ten\nper administrator, ten per client address and a hundred server-wide per 15\nminutes. Recorded as `sso.provider_tested`, also when the client goes away\nbefore the answer.",
+        "operationId": "test_provider",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was found (also when the provider cannot be used)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSsoResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7689,7 +7768,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: you cannot reset your own",
+            "description": "`conflict`: you cannot reset your own, or, as an administrator through a provider's group, that of an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -26193,7 +26272,8 @@
         "tags": [
           "setup"
         ],
-        "summary": "Test an identity provider (discovery and signing keys). **Not available yet**:\nvalidates the input, then answers `501 not_available_yet`. Makes no network\nconnection.",
+        "summary": "Test an identity provider: discovery document and signing keys.",
+        "description": "Fetches both with the same rules as a sign-in (public addresses only unless\n`privateNetwork`, verified certificates, no redirects). The client id and\nsecret are not sent. Shares the limits of Detect Settings: one check at a\ntime per setup session, two server-wide; ten per setup session, ten per\nclient address and a hundred server-wide per 15 minutes. Each test is\nrecorded in the audit log (`setup.sso_tested`), also when the client goes\naway before the answer.",
         "operationId": "test_sso",
         "requestBody": {
           "content": {
@@ -26206,6 +26286,26 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "What was found (also when the provider cannot be used)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSsoResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`setup_session_required`",
             "content": {
@@ -26246,8 +26346,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_available_yet`",
+          "429": {
+            "description": "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37916,7 +38016,8 @@
           "yourself",
           "no_password",
           "blocked",
-          "administrator_from_recovery"
+          "administrator_from_recovery",
+          "administrator_out_of_reach"
         ]
       },
       "PasswordLinkStatus": {
@@ -38946,7 +39047,7 @@
       },
       "ProviderChangeInput": {
         "type": "object",
-        "description": "One provider's settings as the Change Provider form sends them. The\nAdministrators group and the button order are kept as they are.",
+        "description": "One provider's settings as the Change Provider form sends them. The button\norder is kept as it is.",
         "required": [
           "type",
           "buttonName",
@@ -38959,6 +39060,13 @@
           "allowAdministrators"
         ],
         "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members are administrators. An empty\nstring removes it; omit or `null` to keep the stored one. Any change\ntakes the role at once from everyone who had it through the old group."
+          },
           "allowAdministrators": {
             "type": "boolean",
             "description": "Let administrators sign in through single sign-on. A server setting, the\nsame for every provider."
@@ -39005,7 +39113,7 @@
           },
           "requireVerifiedEmail": {
             "type": "boolean",
-            "description": "Require a verified email address to create a person."
+            "description": "Require a verified email address to create a person (also one an\nadministrator added)."
           },
           "scopes": {
             "type": "array",
@@ -42944,7 +43052,7 @@
         "properties": {
           "allowAdministrators": {
             "type": "boolean",
-            "description": "Let administrators sign in through single sign-on. Default `false`: a\nsingle sign-on identity linked to an administrator is refused. Single\nsign-on never makes anyone an administrator. Turning it on needs a fresh\n\"Confirm It Is You\"."
+            "description": "Let administrators sign in through single sign-on. Default `false`: a\nsingle sign-on identity linked to an administrator is refused, except one\nwho is an administrator through that provider's administrators group.\nTurning it on needs a fresh \"Confirm It Is You\"."
           },
           "enabled": {
             "type": "boolean",
@@ -43354,7 +43462,7 @@
           },
           "email": {
             "type": "string",
-            "description": "The address the provider must send for them, verified."
+            "description": "The address the provider must send for them (verified, unless the\nprovider's \"require verified email\" is off)."
           },
           "expiresAt": {
             "type": "integer",
@@ -43565,7 +43673,7 @@
               "string",
               "null"
             ],
-            "description": "Administrators group. Optional. Stored only: single sign-on never makes\nanyone an administrator, whatever groups the provider reports."
+            "description": "Administrators group. Optional. Whoever the provider says is in it (the\nID token's `groups` claim, compared exactly) becomes an administrator when\nthey sign in with it, and stops being one at their next sign-in after they\nleave it. Not somebody with a WeMailIt password. Changing it on an existing\nprovider needs a fresh \"Confirm It Is You\" and takes the role from\neveryone who had it through the old group."
           },
           "buttonName": {
             "type": "string",
@@ -43664,6 +43772,13 @@
           "yourSession"
         ],
         "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members are administrators; `null` when\nnone is set."
+          },
           "buttonName": {
             "type": "string",
             "description": "The name on the sign-in button."
@@ -43801,7 +43916,7 @@
               "string",
               "null"
             ],
-            "description": "Administrators group. Stored only; never grants the administrator role."
+            "description": "Administrators group: whoever is in it is an administrator."
           },
           "buttonName": {
             "type": "string",
@@ -44808,6 +44923,22 @@
           }
         }
       },
+      "TestSsoOutcome": {
+        "type": "string",
+        "description": "What Test Connection found.",
+        "enum": [
+          "connected",
+          "address_not_allowed",
+          "unreachable",
+          "timed_out",
+          "not_found",
+          "not_a_provider",
+          "issuer_differs",
+          "not_supported",
+          "keys_unavailable",
+          "no_signing_keys"
+        ]
+      },
       "TestSsoRequest": {
         "type": "object",
         "description": "An identity provider to test.",
@@ -44822,12 +44953,34 @@
             ],
             "description": "Issuer or discovery URL (https). Omit for Google."
           },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The issuer's host may resolve to private addresses (the provider setting\nof the same name). Default `false`."
+          },
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Preset."
           }
         },
         "additionalProperties": false
+      },
+      "TestSsoResponse": {
+        "type": "object",
+        "description": "The answer of Test Connection: a fixed outcome, nothing the provider said.",
+        "required": [
+          "outcome",
+          "publicUrlSet"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/TestSsoOutcome",
+            "description": "What was found."
+          },
+          "publicUrlSet": {
+            "type": "boolean",
+            "description": "Whether `WEMAILIT_PUBLIC_URL` is set. Without it nobody can sign in through\na provider, whatever the outcome."
+          }
+        }
       },
       "Theme": {
         "type": "string",

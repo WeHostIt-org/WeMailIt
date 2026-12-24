@@ -25,8 +25,8 @@ one method must stay on.
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
 the claim that holds the email address (default `email`; `preferred_username` for Entra
-ID), an optional administrator group (stored only: single sign-on never makes anyone an
-administrator), whether new people are created automatically or
+ID), an optional administrators group (see [Administrators Group](#administrators-group)),
+whether new people are created automatically or
 must be added by an administrator first, and whether the email address must be
 verified (on by default). The provider's redirect URL is
 `https://<your server>/auth/oidc/<slug>/callback`, where the slug comes from the button
@@ -396,6 +396,13 @@ its issuer and its client id. **Never by email address.**
   "require verified email" off for Entra, and only if the addresses in your tenant are
   managed by your organisation (then `preferred_username` is used as it is), or set the
   email claim to `email` if your tenant sends a verified `email`.
+
+  **Authentik.** Since version 2025.10 its default `email` mapping sends
+  `email_verified: false` for everybody. So with "require verified email" on, nobody new
+  can sign in. Turn it off if only administrators can change email addresses in your
+  Authentik; or keep it on and give the provider an `email` scope mapping of your own that
+  sends `true`. Linking your own account in Settings → Sign-In Methods works either way;
+  a re-link always needs `true`.
 - **The address belongs to an existing person.** The sign-in is refused. WeMailIt
   never links a provider identity to an existing account (WeMailIt password, Mailbox
   Login or administrator), so whoever controls the identity provider cannot take over
@@ -408,9 +415,9 @@ its issuer and its client id. **Never by email address.**
 - A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
   cannot take over the person either.
 
-**Administrators.** Single sign-on never makes anyone an administrator; the
-administrator group setting is stored but not used. An identity linked to an
-administrator is refused unless **Allow Administrators** is on
+**Administrators.** Single sign-on makes someone an administrator only through the
+provider's [Administrators Group](#administrators-group). An identity linked to any
+other administrator is refused unless **Allow Administrators** is on
 (`singleSignOn.allowAdministrators`, off by default). Turning it on needs a fresh
 "Confirm It Is You"; turning it off ends administrators' single sign-on sessions.
 
@@ -420,6 +427,57 @@ after single sign-on** (off by default; see [Two-Step Verification](#two-step-ve
 **Mail.** A single sign-on session opens mail only once the person has linked a mailbox
 with a saved password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
 otherwise every mail route answers `403`.
+
+### Administrators Group
+
+Set it in First Time Setup, or later on the [Change Provider](#change-provider) form.
+When a provider has an **Administrators Group**, WeMailIt reads the groups in the ID
+token (the `groups` claim) at every sign-in through it:
+
+- **In the group:** the person becomes an administrator before the two-step rules are
+  applied. A policy for administrators then counts at that same sign-in, but only while
+  **Ask after single sign-on** is on: it is off by default, and then they get in with no
+  second step from WeMailIt. Turn it on, or ask for one at the provider. Their other
+  sessions and trusted browsers end. **Allow Administrators** is not needed for them.
+- **No longer in the group:** they are an ordinary person again **at their next sign-in**
+  through the provider. Until then an open session keeps the role (at most 7 days, or 12
+  hours unused). Somebody whose account at the provider is deleted has no next sign-in,
+  so they stay listed as an administrator. To take the role away at once, use Remove Link
+  on the Single Sign-On page or Block in People.
+- The name must match exactly, including capital letters. If the provider sends no
+  `groups` claim, nobody is in the group.
+
+Authentik sends `groups` with the `profile` scope, which is asked for by default. Keep
+**Include claims in id_token** on in the Authentik provider. Other providers may need a
+`groups` claim added to the ID token; some (Microsoft Entra ID) send ids, not names.
+
+Who is left alone:
+
+- **People with a WeMailIt password** are never made administrators by the group: the
+  password would keep working after they leave it.
+- **Administrators who did not get the role from the group**, such as the one made in
+  First Time Setup, never lose it, whatever the group says.
+- A person signing in for the first time after Add Person, or with a re-link, gets the
+  role at their next sign-in.
+
+An administrator through a group cannot block an administrator who is not, reset their
+two-step verification, remove their keys or link, allow them to re-link, lock or unlink
+their desktop apps, or make or withdraw a password link for them (`409`). They also
+cannot set or change an administrators group, or the issuer or client ID of a provider
+that has one, so they cannot keep the role through a provider of their own; they can
+clear a group or remove a provider. So whoever runs the provider cannot take over the
+administrator WeMailIt was set up with. In every other way they are full administrators.
+For example, they can turn Local Accounts off, and that administrator then signs in with
+the administrator recovery sign-in, and they can manage every mailbox in Mailcow: give the group only to people you would trust with the whole server.
+
+Everyone who has the role through the group loses it at once when the provider is
+removed, its issuer or client id changes, or the group setting changes. Those still
+entitled get it back when they sign in again. Changing the setting needs a fresh
+"Confirm It Is You". The audit log records `sso.administrator_given` and
+`sso.administrator_taken`.
+
+> **After an update from 0.4.0 or earlier:** a group that was already saved starts to
+> count. Before, it was stored and not used.
 
 ### Changing a Provider
 
@@ -470,6 +528,11 @@ otherwise every mail route answers `403`.
   provider. Changing the issuer, client id, email claim or who gets in cancels the
   provider's added people who have not signed in yet.
 
+**The button is greyed out?** The server has no `WEMAILIT_PUBLIC_URL`, or no client
+secret is stored for the provider. The [Single Sign-On page](#the-single-sign-on-page)
+says which. With an `https://` address `WEMAILIT_TRUSTED_PROXIES` must be set too, or
+the server does not start; see [Behind a Reverse Proxy](#behind-a-reverse-proxy).
+
 ### The Single Sign-On Page
 
 Administrators open it from the account menu: **Administration**, then **Single
@@ -477,8 +540,15 @@ Sign-On** in the side navigation (next to Two-Step Verification). It shows:
 
 - **Provider**: issuer, client id, whether a client secret is set (the secret itself is
   never shown or sent to the browser), the redirect URI with a Copy button, Who Gets
-  In, Require Verified Email, Private Network, and Allow Administrators (a server
+  In, Require Verified Email, Private Network, the
+  [Administrators Group](#administrators-group), and Allow Administrators (a server
   setting, the same for every provider). **Change Provider** opens the provider form.
+  **Test Connection** checks the saved provider's issuer and signing keys, with the same
+  answers as in First Time Setup (see
+  [Test Connection](first-time-setup.md#test-connection)). It never sends the client
+  secret, changes nothing and does not ask "Confirm It Is You". At most ten tests every
+  15 minutes. The answer stays until you leave the page or test again. A recovery
+  sign-in cannot test.
 - **People**: everyone who signs in with that provider, or whose link to it was
   removed and who has no link to any provider, with their status (**Linked**, with a
   **Re-Linked** tag for 7 days after a re-link; **Not Linked**; or **Re-Link Allowed**
@@ -497,9 +567,9 @@ The form has the provider's settings as stored: Provider Type (it only changes t
 help on the page, except Google, which uses its fixed issuer), Button Name, Client ID,
 Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; it
 never changes, also when the button name does), Scopes, This Provider Is On A Private
-Network, Email Claim, Who Gets In, Require A Verified Email Address and Allow
-Administrators To Sign In With Single Sign-On (a server setting, the same for every
-provider). Nothing changes until **Save**.
+Network, Email Claim, Administrators Group, Who Gets In, Require A Verified Email
+Address and Allow Administrators To Sign In With Single Sign-On (a server setting, the
+same for every provider). Nothing changes until **Save**.
 
 - **The client secret** is never shown. It shows **Set** and **Replace Secret**; a new
   secret is sent only when one is typed there (**Show** and **Hide** reveal what was
@@ -513,9 +583,12 @@ provider). Nothing changes until **Save**.
 - **Field errors** come from the server's checks, under each field, with a summary at
   the top; nothing is saved. Only two are checked in the browser, because the server
   cannot see them: an empty email claim, and an open new-secret field left empty.
+- **The Administrators Group** can be left empty: then single sign-on makes nobody an
+  administrator. Changing or clearing a group takes the role at once from everyone who
+  had it through the old one, and the form says so first.
 - **Saving** (`PUT .../providers/{providerId}`) takes one of three paths. A change that
   touches nobody's access saves at once. A change of who can get in (email claim,
-  require verified email, who gets in, turning Allow Administrators on) or turning
+  administrators group, require verified email, who gets in, turning Allow Administrators on) or turning
   Private Network on asks "Confirm It Is You" first. A change that removes links (a new
   issuer or client id while people are linked) is answered `409` until it is
   acknowledged (`removeIdentityLinks: true`): the page shows the warning with the real
@@ -592,15 +665,24 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   short-lived sign-in in progress bound to this session and this browser.
 - When the provider sends the browser back, the link is made only if, at that moment,
   the same session is still signed in in the same browser, the provider and single
-  sign-on are still on, the provider's `email` is verified (`email_verified` exactly
-  `true`) and equals the person's WeMailIt address, and the identity is not linked to,
+  sign-on are still on, the provider's `email` equals the person's WeMailIt address, and the identity is not linked to,
   or was removed from, anyone else. Anything else links nothing and returns to
   `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
-  (`mismatch`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
+  (`mismatch`, `unverified`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
   provider's address. A return in another browser or after the session ended is
   recorded too (`sso.self_link_refused`, reason `session_changed`). So a
   provider account can never take over another WeMailIt account, and a WeMailIt account
   cannot claim a provider account without both proofs.
+- **The address need not be verified** (`email_verified`), whatever the provider's
+  "Require Verified Email" says: the person has just proved both accounts, one with its
+  password and the other by signing in to it. The comparison only catches a sign-in with
+  the wrong provider account. The provider is asked to have the person **sign in again**
+  (`prompt=login`; Google asks which account), so that a session somebody else left open
+  there is not linked by mistake. The exception is a link an administrator removed and
+  allowed again: then `email_verified` must be exactly `true` (`why=unverified`), as
+  for every re-link. Linking adds a way in, so whoever knows a person's WeMailIt password
+  (and has their second step, when it is on) could link a provider account of their own;
+  the link is shown on the person's page and recorded as `sso.self_linked`.
 - **Administrators** link only while **Allow Administrators** is on (`403` at the start,
   refused again at the return), as for their sign-ins.
 - A provider set to **"Only People An Administrator Has Added"** refuses self-links
@@ -639,11 +721,13 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 (`POST .../providers/{providerId}/invitations`). Not from the recovery sign-in.
 
 - Nobody is created now. The next time someone signs in through that provider with
-  that address, and the provider says it is **verified**, WeMailIt creates their
+  that address, WeMailIt creates their
   account (role **user**; added people are never administrators) and links it. The
-  rules are those of re-linking: the standard **`email` claim** with `email_verified`
-  exactly `true` (whatever claim the provider is set to read), **ASCII only** as sent,
-  equal to the added address; the provider's issuer and client id must still be the
+  address is the standard **`email` claim** (whatever claim the provider is set to
+  read), **ASCII only** as sent, equal to the added address. `email_verified` must be
+  exactly `true`, unless the provider's **Require Verified Email** is off: then whoever
+  can set that address on an account at the provider can use the invitation, also one made
+  while the setting was on; the provider's issuer and client id must still be the
   ones it was added under; and `WEMAILIT_SSO_MAX_PEOPLE` applies.
 - It works **once** and lapses after **7 days**; **Cancel** on the row withdraws it
   without asking to confirm. Changing the provider's issuer, client id, email claim or
@@ -800,7 +884,8 @@ so it cannot push older entries out of the capped log), `sso.relink_cancelled` a
 `sso.relinked` (when the person signed in and was linked again, written with the
 session; the `auth.signed_in` entry then has `relinked: true`). The Single Sign-On page
 also records `sso.provider_changed` and `sso.provider_removed` (with the same details as
-a settings change), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
+a settings change), `sso.provider_tested` (with the provider, its host and what was
+found), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
 and `sso.person_joined` (the `auth.signed_in` entry then has `added: true`); a sign-in
 refused because nobody added that address is `not_added`. Secrets and tokens are never
 recorded.
@@ -1601,9 +1686,8 @@ read-only.
   the same verified address is refused until that sign-in is finished, cancelled or
   expired (at most 15 minutes). A provisional person counts towards
   `WEMAILIT_SSO_MAX_PEOPLE` while it exists.
-- **The Change Provider form edits one provider.** Adding another provider, testing the
-  connection and the administrators group are not on the page (see
-  [Not Available Yet](#not-available-yet)).
+- **The Change Provider form edits one provider.** Adding another provider is not on the
+  page (see [Not Available Yet](#not-available-yet)).
 - **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
   memory** (at most 1000 such sign-ins) so that nothing is stored before the second
   step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is
@@ -1642,8 +1726,7 @@ read-only.
   People, Devices, Two-Step Verification, Single Sign-On and Mailcow; Settings has
   Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
-  through the administrator settings API), **Test Connection** for a provider, and the
-  **Administrators Group** setting. None of them is shown yet.
+  through the administrator settings API). It is not shown yet.
 - Mail for people signed in with Single Sign-On who have not linked a mailbox (their
   sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
 - More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
@@ -1659,10 +1742,6 @@ read-only.
   without two-step verification cannot confirm yet.
 - Adding mail accounts yourself other than your own mailbox at the Mail Server (see
   [Linking Your Own Mailbox](#linking-your-own-mailbox)).
-- Testing an SSO provider during setup (the server answers `501 not_available_yet`). A
-  provider is first contacted when someone presses its button. Detecting the Mail
-  Server's settings works (see
-  [First Time Setup: Detect Settings](first-time-setup.md#detect-settings)).
 - Passkeys and security keys in the desktop app. They work in the web client (see
   [Passkeys And Security Keys](#passkeys-and-security-keys)); the desktop app links and
   signs in again through the server's page in the browser, where a passkey works.

@@ -41,6 +41,10 @@
 //!    only for the standard `email` claim, a configured claim other than `email`
 //!    must hold the same address as `email` (`email_claim_unverified`).
 //!
+//!    **Administrators group.** When the provider has one, the token's `groups`
+//!    claim gives the person the administrator role, or takes away a role it gave
+//!    ([`apply_admin_group`]), before the second step is decided.
+//!
 //!    **Re-link.** Before that, when no link matches and the token's standard
 //!    `email` claim (whatever claim the provider is set to read) is ASCII only,
 //!    with `email_verified` exactly `true` (whatever "require verified email"
@@ -56,9 +60,9 @@
 //!    **Added people.** For a provider set to "Only People An Administrator Has
 //!    Added", a sign-in without a link (and without a re-link) is let in only
 //!    with an invitation ([`super::sso_admin::add_person`]): the standard
-//!    `email` claim, ASCII only as sent, with `email_verified` exactly `true`
-//!    (whatever claim the provider is set to read), must equal the invitation's
-//!    address, and the invitation must name the provider's issuer and client id
+//!    `email` claim, ASCII only as sent (whatever claim the provider is set to
+//!    read), must equal the invitation's address, with `email_verified` exactly
+//!    `true` unless the provider's "require verified email" is off, and the invitation must name the provider's issuer and client id
 //!    as read in this transaction. The person (role user, the invitation's
 //!    name) and the link are created in this transaction, within
 //!    `WEMAILIT_SSO_MAX_PEOPLE`, as a provisional person that claims the
@@ -97,7 +101,7 @@ use super::extract::{clear_cookie, cookie, set_cookie, ClientIp, CookieSpec};
 use super::two_step::{pending_cookie, FirstStepDone, Opened};
 use crate::crypto::{ct_eq, hash_token, Token};
 use crate::oidc::{jwt, Discovery, Flow, ProviderError, ProviderRef};
-use crate::settings::{is_ascii_email, normalize_email, NewPeoplePolicy};
+use crate::settings::{is_ascii_email, normalize_email, NewPeoplePolicy, GOOGLE_ISSUER};
 use crate::store::{
     self, NewAudit, Role, SessionKind, SsoCreateRefused, SsoIdentity, StoredProvider,
 };
@@ -267,7 +271,8 @@ pub async fn start(
 }
 
 /// Stores a new [`Flow`] with `p` (a self-link when `link` is set) and
-/// returns the provider's authorization URL and the flow cookie to set.
+/// returns the provider's authorization URL and the flow cookie to set. For a
+/// self-link the provider is asked to have the person sign in again.
 ///
 /// # Errors
 ///
@@ -302,6 +307,7 @@ async fn begin(
     ) else {
         return Err("internal");
     };
+    let linking = link.is_some();
     let flow = match link {
         Some(link) => flow.for_link(link),
         None => flow,
@@ -316,6 +322,17 @@ async fn begin(
         .append_pair("nonce", &flow.nonce)
         .append_pair("code_challenge", &flow.challenge())
         .append_pair("code_challenge_method", "S256");
+    if linking {
+        // A self-link takes the provider account the browser comes back with, so
+        // the provider asks who that is instead of using a session somebody else
+        // may have left there. Google knows no `login`: it asks for the account.
+        let prompt = if p.issuer == GOOGLE_ISSUER {
+            "select_account"
+        } else {
+            "login"
+        };
+        url.query_pairs_mut().append_pair("prompt", prompt);
+    }
     if !state.oidc().flows().put(token.hash, flow, now) {
         return Err("busy");
     }
@@ -400,10 +417,12 @@ struct Person {
     /// claim the provider is set to read and whatever its "require verified
     /// email" says.
     relink_email: Option<String>,
-    /// The address an invitation ("Add Person") may use: the standard `email`
-    /// claim, ASCII only exactly as sent, normalised, with `email_verified`
-    /// exactly the JSON value `true`, whatever claim the provider is set to read.
-    invitation_email: Option<String>,
+    /// The standard `email` claim, ASCII only exactly as sent, normalised,
+    /// verified or not, whatever claim the provider is set to read: for a
+    /// self-link and an invitation ("Add Person").
+    ascii_email: Option<String>,
+    /// `email_verified` is exactly the JSON value `true`.
+    email_verified_exactly: bool,
     name: String,
 }
 
@@ -416,10 +435,10 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
     let configured_email_verified =
         email_verified && email.is_some() && email.as_deref() == standard_email.as_deref();
     let relink_email = standard_email.filter(|e| email_verified_exactly && is_ascii_email(e));
-    let invitation_email = s("email")
+    let ascii_email = s("email")
         .filter(|e| e.is_ascii())
         .and_then(normalize_email)
-        .filter(|e| email_verified_exactly && is_ascii_email(e));
+        .filter(|e| is_ascii_email(e));
     let name: String = s("name")
         .unwrap_or_default()
         .chars()
@@ -443,9 +462,71 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
         email_verified,
         configured_email_verified,
         relink_email,
-        invitation_email,
+        ascii_email,
+        email_verified_exactly,
         name,
     }
+}
+
+/// The claim that lists the person's groups. Authentik sends it with the
+/// `profile` scope; for other providers an administrator adds it there.
+const GROUPS_CLAIM: &str = "groups";
+
+/// Whether the ID token says the person is in `group`: a list of names, or one
+/// name, compared exactly. A missing claim, or any other shape, says they are not.
+fn in_group(claims: &serde_json::Map<String, Value>, group: &str) -> bool {
+    match claims.get(GROUPS_CLAIM) {
+        Some(Value::Array(names)) => names.iter().any(|n| n.as_str() == Some(group)),
+        Some(Value::String(name)) => name == group,
+        _ => false,
+    }
+}
+
+/// The administrators group rule, at every sign-in through `prov` (in its
+/// transaction): someone in the group becomes an administrator, and someone who
+/// is one only through this provider's group and has left it is a person again.
+/// To let people keep the role after they leave the group, remove the second
+/// half. Returns the person as they are now.
+fn apply_admin_group(
+    tx: &wemailit_sql::Conn,
+    user: store::User,
+    prov: &StoredProvider,
+    claims: &serde_json::Map<String, Value>,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<store::User> {
+    let member = prov
+        .admin_group
+        .as_deref()
+        .is_some_and(|g| in_group(claims, g));
+    let through_group = user.sso_admin_provider.as_deref() == Some(prov.public_id.as_str());
+    let action = if member && user.role == Role::User {
+        if !store::give_group_administrator(tx, user.id, &prov.public_id, now)? {
+            return Ok(user);
+        }
+        "sso.administrator_given"
+    } else if through_group && !member {
+        store::take_group_administrators(tx, &prov.public_id, Some(user.id))?;
+        "sso.administrator_taken"
+    } else {
+        return Ok(user);
+    };
+    store::audit(
+        tx,
+        &NewAudit {
+            actor_user_id: Some(user.id),
+            actor: &user.email,
+            action,
+            client_ip: Some(ip),
+            details: serde_json::json!({
+                "provider": prov.slug,
+                "target": user.email,
+                "targetId": user.public_id,
+            }),
+        },
+        now,
+    )?;
+    store::user_by_id(tx, user.id)?.ok_or_else(|| anyhow::anyhow!("the person signing in is gone"))
 }
 
 /// Validates the ID token, refreshing the keys once for an unknown `kid`.
@@ -646,6 +727,7 @@ async fn finish(
     );
     let st = state.clone();
     let max_people = state.oidc().options().max_people;
+    let ip_for_tx = ip_text.clone();
     let outcome = state
         .db()
         .call(move |c| {
@@ -691,17 +773,21 @@ async fn finish(
                 (user, false, None)
             } else if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
                 // Only people an administrator added: their invitation, by the
-                // verified `email` claim only (whatever claim the provider is set
-                // to read), under the provider's issuer and client id as they are
+                // `email` claim only (whatever claim the provider is set to read),
+                // verified unless the provider's "require verified email" is off,
+                // under the provider's issuer and client id as they are
                 // now (read again above, in this transaction). The person and the
                 // link are created provisional and claim the invitation (compare
                 // and set: a second sign-in finds it claimed). Only the session
                 // makes them a person and uses the invitation up, now or after
                 // the second step (`store::finish_provisional`); an abandoned or
                 // refused sign-in leaves the invitation usable again.
-                let Some(email) = &who.invitation_email else {
+                let Some(email) = &who.ascii_email else {
                     return refused("not_added");
                 };
+                if prov.require_verified_email && !who.email_verified_exactly {
+                    return refused("not_added");
+                }
                 let Some(invitation) = store::find_sso_invitation(&tx, &id, email, now)? else {
                     return refused("not_added");
                 };
@@ -757,7 +843,19 @@ async fn finish(
             if user.disabled {
                 return refused("disabled");
             }
-            if user.role == Role::Administrator && !allow_admins {
+            // Not with a re-link that still waits for its second step: the
+            // link is not theirs yet. The next sign-in decides.
+            let user = if relink.is_none() {
+                apply_admin_group(&tx, user, &prov, &claims, &ip_for_tx, now)?
+            } else {
+                user
+            };
+            // An administrator through this provider's own group needs no
+            // "Allow Administrators"; every other administrator does.
+            if user.role == Role::Administrator
+                && !allow_admins
+                && user.sso_admin_provider.as_deref() != Some(prov.public_id.as_str())
+            {
                 return refused("administrator");
             }
             if relink.is_none() {
@@ -824,7 +922,8 @@ enum LinkOutcome {
 /// WeMailIt-password session of the same person; the provider must be
 /// unchanged; administrators only while the administrator setting allows
 /// single sign-on for them; the token's standard `email` claim, ASCII only,
-/// with `email_verified` exactly `true`, must be the person's WeMailIt address;
+/// must be the person's WeMailIt address (with `email_verified` exactly `true`
+/// only when an administrator removed their link before);
 /// the identity must not be anybody else's (nor removed from somebody else),
 /// and the person must have no other link to the provider. Never creates a
 /// person, never opens a session.
@@ -952,11 +1051,22 @@ fn decide_self_link(
     if who.subject.is_empty() {
         return refused("subject_missing", "failed");
     }
-    let Some(email) = who.relink_email.as_deref() else {
-        return refused("email_unverified", "mismatch");
+    // The address must be theirs, but the provider need not say it is verified
+    // (Authentik says `false` for everybody since 2025.10): they proved this
+    // account with its password and the other by signing in to it, so the address
+    // only catches a sign-in with the wrong provider account. Whoever may link
+    // again after an administrator removed their link still needs it verified,
+    // like every other re-link.
+    let Some(email) = who.ascii_email.as_deref() else {
+        return refused("email_missing", "mismatch");
     };
     if normalize_email(&user.email).as_deref() != Some(email) {
         return refused("email_mismatch", "mismatch");
+    }
+    if !who.email_verified_exactly
+        && store::links::removed_by_administrator(tx, user.id, &prov.public_id)?
+    {
+        return refused("email_unverified", "unverified");
     }
     let id = SsoIdentity {
         provider_id: &prov.public_id,

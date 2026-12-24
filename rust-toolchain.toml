@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# An exact version, so that a new Rust release cannot break the pipelines (new clippy
+# lints fail them). Raise it on purpose, in a change of its own.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

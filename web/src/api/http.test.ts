@@ -149,7 +149,7 @@ describe("HTTP setup client", () => {
     const { clients, fetchMock } = setup((path) =>
       path.endsWith("/setup/session")
         ? json(200, { csrfToken: "csrf-setup", expiresAt: 1 })
-        : apiError(501, "not_available_yet"),
+        : json(path.endsWith("/setup/sso/test") ? 200 : 501, { outcome: "connected" }),
     );
     await clients.setup.startSession("code");
     await clients.setup.testSso({ type: "google" });
@@ -159,17 +159,22 @@ describe("HTTP setup client", () => {
     expect(header(fetchMock.mock.calls[2]?.[1], "X-CSRF-Token")).toBeUndefined();
   });
 
-  it("reports checks the server cannot do yet, and refused input", async () => {
+  it("maps every Test Connection answer", async () => {
     const replies = [
-      apiError(501, "not_available_yet"),
+      json(200, { outcome: "no_signing_keys", publicUrlSet: false }),
       apiError(422, "validation_failed", {
         fields: [{ field: "issuer", code: "invalid", message: "Enter the issuer's address." }],
       }),
+      apiError(429, "rate_limited", { retryAfterSeconds: 5 }),
+      apiError(401, "setup_session_required"),
+      apiError(409, "setup_completed"),
+      json(200, { outcome: "something else" }),
     ];
     const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
     await expect(clients.setup.testSso({ type: "google" })).resolves.toEqual({
-      kind: "notAvailable",
-      message: "Message for not_available_yet.",
+      kind: "done",
+      outcome: "no_signing_keys",
+      publicUrlSet: false,
     });
     await expect(clients.setup.testSso({ type: "generic", issuer: "x" })).resolves.toEqual({
       kind: "invalid",
@@ -178,6 +183,18 @@ describe("HTTP setup client", () => {
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
       JSON.stringify({ type: "generic", issuer: "x" }),
     );
+    await expect(clients.setup.testSso({ type: "google" })).resolves.toEqual({
+      kind: "throttled",
+      retryAfterSeconds: 5,
+      message: "Message for rate_limited.",
+    });
+    await expect(clients.setup.testSso({ type: "google" })).resolves.toEqual({
+      kind: "sessionExpired",
+    });
+    await expect(clients.setup.testSso({ type: "google" })).resolves.toEqual({
+      kind: "alreadyComplete",
+    });
+    await expect(clients.setup.testSso({ type: "google" })).rejects.toThrow();
   });
 
   it("maps every Detect Settings answer", async () => {
@@ -544,7 +561,8 @@ describe("HTTP auth client", () => {
     );
     for (const [status, code, text] of [
       [401, "unauthenticated", /session has ended/],
-      [403, "forbidden", /recovery sign-in cannot open mail/],
+      [403, "forbidden", /No mailbox is connected to your account yet/],
+      [403, "csrf_rejected", /Reload the page/],
       [404, "not_found", /no longer available/],
       [413, "message_too_large", /too large/],
       [422, "mail_authentication_failed", /no longer accepts the saved password/],
@@ -554,6 +572,15 @@ describe("HTTP auth client", () => {
       reply = apiError(status, code);
       await expect(clients.mail.body("1")).rejects.toMatchObject({ status, message: text });
     }
+    // The server's words tell the recovery sign-in apart (`authorize` in api/mail.rs).
+    reply = json(403, {
+      code: "forbidden",
+      message: "The recovery sign-in cannot open mail. Sign in normally to read your mail.",
+    });
+    await expect(clients.mail.body("1")).rejects.toMatchObject({
+      status: 403,
+      message: /recovery sign-in cannot open mail/,
+    });
   });
 
   it("syncs with the session's CSRF token and reports every outcome", async () => {

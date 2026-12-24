@@ -8,6 +8,7 @@ import {
   FakeServer,
   type FakeSingleSignOn,
 } from "../api/fake.ts";
+import type { SsoTestOutcome } from "../api/types.ts";
 import { engineOk } from "../test/renderApp.tsx";
 
 const PROVIDER = FAKE_SSO_PROVIDER_ID;
@@ -16,11 +17,15 @@ const PROVIDER = FAKE_SSO_PROVIDER_ID;
 async function openSingleSignOn(
   singleSignOn: FakeSingleSignOn = {},
   setup?: (fake: FakeServer) => void,
+  ssoAvailable = true,
+  ssoTest: SsoTestOutcome = "connected",
 ) {
   // The page counts days with the real clock, so the fake runs on it too.
   const fake = new FakeServer({
     start: "signedIn",
     singleSignOn,
+    ssoAvailable,
+    ssoTest,
     clock: () => Date.now() / 1000,
   });
   setup?.(fake);
@@ -54,6 +59,42 @@ async function confirmWithPassword() {
 }
 
 describe("administration: single sign-on", () => {
+  it("says why nobody can sign in when the public address is not set", async () => {
+    await openSingleSignOn({}, undefined, false);
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).getByText("Nobody can sign in with this provider yet.")).toBeVisible();
+    expect(within(provider).getByText("WEMAILIT_PUBLIC_URL")).toBeVisible();
+  });
+
+  it("tests the saved provider and shows what was found", async () => {
+    const { fake } = await openSingleSignOn();
+    const provider = screen.getByRole("region", { name: "Provider" });
+    const result = within(provider).getByRole("status", { name: "Test Result" });
+    expect(result).toBeEmptyDOMElement();
+    const button = within(provider).getByRole("button", { name: "Test Connection" });
+    fireEvent.click(button);
+    expect(result).toHaveTextContent("Testing the connection to sso.example.test…");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    // A second press while it runs does nothing.
+    fireEvent.click(button);
+    expect(await within(result).findByText("Connected.")).toBeVisible();
+    expect(within(result).queryByText("This Server Needs Its Public Address.")).toBeNull();
+    expect(button).toHaveAttribute("aria-disabled", "false");
+    const test = `/admin/single-sign-on/providers/${PROVIDER}/test`;
+    expect(fake.exchanges.filter((e) => e.path === test)).toHaveLength(1);
+  });
+
+  it("says what is wrong with the provider, in words for this page", async () => {
+    await openSingleSignOn({}, undefined, false, "address_not_allowed");
+    const provider = screen.getByRole("region", { name: "Provider" });
+    fireEvent.click(within(provider).getByRole("button", { name: "Test Connection" }));
+    const result = within(provider).getByRole("status", { name: "Test Result" });
+    expect(await within(result).findByText("Address Not Allowed.")).toBeVisible();
+    expect(result).toHaveTextContent(/turn on This Provider Is On A Private Network/);
+    expect(result).not.toHaveTextContent(/finish setup/);
+    expect(within(result).getByText("This Server Needs Its Public Address.")).toBeVisible();
+  });
+
   it("shows the provider, never its secret, and opens Change Provider", async () => {
     const { fake, title, nav } = await openSingleSignOn({ people: "mixed" });
     await waitFor(() => {
@@ -70,7 +111,9 @@ describe("administration: single sign-on", () => {
     expect(within(provider).getByText("Never shown.")).toBeVisible();
     expect(within(provider).getByText("Create Automatically")).toBeVisible();
     expect(
-      within(provider).getByText("A server setting, the same for every provider."),
+      within(provider).getByText(
+        "For administrators who are not in the group. A server setting, the same for every provider.",
+      ),
     ).toBeVisible();
     expect(within(provider).getByText(/^Changed /)).toBeVisible();
     expect(within(provider).getByText("Private Network")).toBeVisible();
@@ -125,6 +168,7 @@ describe("administration: single sign-on", () => {
     });
     const provider = screen.getByRole("region", { name: "Provider" });
     expect(within(provider).queryByRole("button", { name: /Change Provider/ })).toBeNull();
+    expect(within(provider).queryByRole("button", { name: "Test Connection" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add Person" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Allow Re-Link For All/ })).toBeNull();
     expect(

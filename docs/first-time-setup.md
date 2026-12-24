@@ -226,14 +226,41 @@ administrator from step 2 can always sign in with their password through
   defaults, then enter the button name, issuer URL, client ID and client secret from
   your provider. The scopes must include `openid`. Copy the **Redirect URL**
   (`https://<your server>/auth/oidc/<button name as a slug>/callback`) into the
-  provider's allowed redirect URLs. **Test Connection** is not available yet; the
-  provider is first contacted when someone presses its button. Signing in this way needs
+  provider's allowed redirect URLs. **Test Connection** checks the issuer (see
+  [Test Connection](#test-connection)). Signing in this way needs
   `WEMAILIT_PUBLIC_URL` (the redirect URL is made from it). People are never linked to
   an existing account by email address, and administrators cannot use single sign-on
   unless allowed later in the sign-in settings. See
   [Sign-In: Single Sign-On](sign-in.md#single-sign-on).
 
 See [Sign-In](sign-in.md) for what each setting means.
+
+##### Test Connection
+
+**Test Connection** on a Single Sign-On provider reads the provider's OpenID Connect
+settings and signing keys from the issuer URL, with the same rules as a real sign-in. It
+does not send the client ID or client secret; those are checked when someone first signs
+in. Testing is optional: settings can be saved without it.
+
+| Answer | What to do |
+|---|---|
+| **Connected** | Nothing. |
+| **The Issuer Does Not Match** | Copy the issuer exactly as the provider shows it, including any `/` at the end. |
+| **No Provider Found There**, **Not An OpenID Connect Provider** | Check the issuer URL. |
+| **Could Not Connect**, **No Answer In Time** | Check the address, that this server can reach it, and its certificate. |
+| **Address Not Allowed** | The address is private or internal. Finish setup, then turn on **Private Network** for the provider on the [Single Sign-On page](sign-in.md#the-single-sign-on-page). |
+| **No Signing Key** | Choose a signing key at the provider. In Authentik this is **Signing Key** in the provider's settings. |
+| **Signing Keys Not Available** | The provider's settings were read, but its keys could not be. Check the provider. |
+| **Provider Not Supported** | Allow the authorization code flow, `S256` PKCE and a client secret at the provider. |
+
+**This Server Needs Its Public Address** can appear next to any answer: set
+`WEMAILIT_PUBLIC_URL` (see [Behind a Reverse Proxy](sign-in.md#behind-a-reverse-proxy))
+and restart. Until then the provider's button on the sign-in page stays greyed out.
+
+A test shares the limits of Detect Settings (one at a time, ten every 15 minutes) and is
+recorded in the audit log (`setup.sso_tested`, with the host and what was found).
+After setup, the same test is on the
+[Single Sign-On page](sign-in.md#the-single-sign-on-page) in Administration.
 
 #### 5. Review
 
@@ -458,7 +485,7 @@ WeMailIt never shows a saved password.
 | Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
 | Look Up from an email address (web setup, desktop Detect Settings) | Works against the test site; not yet tried against a real Mailcow's `autoconfig.<domain>` |
-| Single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
+| Single sign-on Test Connection (web setup and Administration) | Works: checks the issuer and its signing keys, not the client ID and secret. Not yet tried against a real Authentik |
 | Connecting to the mail server | Works: the server syncs and sends each person's own mail (see [Mail Sync](mail-sync.md)) |
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync and in the background |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |

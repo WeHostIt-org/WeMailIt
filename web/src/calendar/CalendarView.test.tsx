@@ -189,7 +189,7 @@ describe("Calendar window: problem states", () => {
     expect(
       await screen.findByRole("heading", { name: "Calendars Need Your Mail Account" }),
     ).toBeTruthy();
-    expect(screen.getByText(/Sign in with your mail account \(Mailbox Login\)/)).toBeTruthy();
+    expect(screen.getByText(/ask your administrator for help/)).toBeTruthy();
     // The status bar hears it from an effect, which React runs after the heading is
     // drawn, in a task of its own when the render was slow: wait for it, do not read
     // it in the same breath (a loaded run saw the earlier "" here).

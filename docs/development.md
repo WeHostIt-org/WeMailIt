@@ -2,8 +2,9 @@
 
 ## Requirements
 
-- Rust (stable). `rust-toolchain.toml` selects the channel and installs `rustfmt` and
-  `clippy` automatically through rustup.
+- Rust, through rustup. `rust-toolchain.toml` pins the exact version, for CI and the
+  Docker build too, and rustup installs it with `rustfmt` and `clippy` automatically. A
+  new Rust release changes nothing until that version is raised, in a change of its own.
 - Node.js 24 and pnpm 10 (`corepack enable` picks the version from `web/package.json`).
 - Desktop app only:
   - Windows: Microsoft Edge WebView2 (preinstalled on Windows 10/11).
@@ -95,7 +96,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `background.rs`        | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below)                                                                                                                                                                                                                                                                            |
 | `mail.rs`              | The engine inside the server: its PostgreSQL schema (`check_mail_schema`), `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions`                                                                                                                                                                                                          |
 | `api/admin.rs`         | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log                                                                                                                                                                                                                                                               |
-| `api/sso_admin.rs`     | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs)                                                                                                                                                          |
+| `api/sso_admin.rs`     | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Test Connection, Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs)                                                                                                                                                          |
 | `api/mailcow.rs`       | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs)                                                                                                                                                                                     |
 | `mailcow/`             | The Mailcow API client: `http.rs` (the vetted HTTPS transport), `client.rs` (fixed `get`/`add`/`edit` routes, **no delete**, writes decided by content), `guard.rs` (refused keys), `store.rs` (connection, confirmations, reset links), `people.rs` (what People calls, with a fake)                                                                                                                                           |
 | `api/extract.rs`       | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building                                                                                                                                                                                                                                                                             |
@@ -836,6 +837,13 @@ A password set with a link goes only through `/set-password/set`, which marks th
 link used in the same statement that checks it is live, so two requests at once
 set a password once. It is never confused with the own change: the route that ran
 tells them apart.
+
+**Administrators through a group** (Postgres migration 8, `SSO_ADMINISTRATORS`):
+`users.sso_admin_provider` names the provider whose administrators group gave the role.
+`apply_admin_group` in `src/api/oidc.rs` is the one rule that gives and takes it, and
+`store::out_of_group_reach` is what every route that blocks or recovers another
+administrator asks first (`409`; here `refused: administrator_out_of_reach`). A new
+route of that kind must ask it too.
 
 **Never reachable with a device token**: the routes are not in the device router,
 and `tests/password_links.rs` (`people_and_desktop_apps_cannot_use_the_routes`)
@@ -3579,6 +3587,22 @@ host and no other. An IP-address host allows exactly that address. A host name i
 still vetted like any other unless `private_network` is set, in which case it may
 resolve to non-public addresses other than cloud metadata (the administrator's
 explicit `privateNetwork` statement). There is no other switch.
+
+### Test Connection (single sign-on)
+
+`POST /setup/sso/test` (`api::setup::test_sso`) validates the issuer like First Time
+Setup does (`settings::provider_issuer`), then `Oidc::check` fetches the discovery
+document and the key set with the sign-in's own client and rules (`oidc::http`), past
+the caches and without filling them. The client id and secret are not part of the
+request. The answer is a fixed `outcome` (`CheckProblem`), never the provider's words.
+It shares the claim and the limits of Detect Settings below, and runs in a task of its
+own that holds the claim and writes the audit entry `setup.sso_tested` (host,
+`privateNetwork`, outcome) even when the client goes away.
+
+`POST /admin/single-sign-on/providers/{providerId}/test` (`api::sso_admin::test_provider`)
+does the same for a saved provider, by id, with no request body. It uses the same claim
+and limits, counted per administrator, and writes `sso.provider_tested`. It is refused
+to the recovery sign-in.
 
 ### Detect Settings (Mailcow)
 

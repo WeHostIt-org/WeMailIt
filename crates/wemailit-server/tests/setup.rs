@@ -663,21 +663,45 @@ async fn malformed_bodies_are_rejected_without_echoing_values() {
 }
 
 #[tokio::test]
-async fn sso_test_is_honestly_unavailable() {
-    // Detect Settings is real now: see tests/setup_detect.rs.
+async fn sso_test_refuses_bad_issuers_and_addresses() {
+    // What it finds at a provider: see tests/sso.rs.
+    const TEST: &str = "/api/v1/setup/sso/test";
     let s = TestServer::new();
     let mut c = s.client();
     c.start_setup(&s.code()).await;
+    for body in [
+        json!({ "type": "keycloak", "issuer": "http://kc" }),
+        json!({ "type": "keycloak" }),
+        json!({ "type": "generic", "issuer": "https://user:pw@sso.example.com/" }),
+        json!({ "type": "generic", "issuer": "https://sso.example.com/?a=b" }),
+        json!({ "type": "generic", "issuer": "https://169.254.169.254/", "privateNetwork": true }),
+        json!({ "type": "google", "issuer": "https://sso.example.com/" }),
+    ] {
+        let r = c.post(TEST, &body).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(r.field_errors(), ["issuer"], "{body}");
+    }
+    // Refused by the connection rules, so nothing is contacted. These count
+    // against the limits of Detect Settings: ten, then no more.
+    for i in 0..10 {
+        let issuer = [
+            "https://127.0.0.1/",
+            "https://10.0.0.5/x/",
+            "https://192.0.2.1/",
+        ][i % 3];
+        let r = c
+            .post(TEST, &json!({ "type": "generic", "issuer": issuer }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{issuer}: {}", r.body);
+        let expected = json!({ "outcome": "address_not_allowed", "publicUrlSet": false });
+        assert_eq!(r.json(), expected, "{issuer}");
+    }
     let r = c
         .post(
-            "/api/v1/setup/sso/test",
-            &json!({ "type": "keycloak", "issuer": "http://kc" }),
+            TEST,
+            &json!({ "type": "generic", "issuer": "https://192.0.2.1/" }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let r = c
-        .post("/api/v1/setup/sso/test", &json!({ "type": "google" }))
-        .await;
-    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(r.code(), "not_available_yet");
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.code(), "rate_limited");
 }

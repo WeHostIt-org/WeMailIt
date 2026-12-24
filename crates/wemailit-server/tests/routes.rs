@@ -546,6 +546,7 @@ const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
     ),
     ("PUT", "/admin/single-sign-on/providers/{providerId}"),
     ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
+    ("POST", "/admin/single-sign-on/providers/{providerId}/test"),
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/remove",
@@ -870,6 +871,7 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
         "/admin/single-sign-on/providers/{providerId}/invitations",
     ),
     ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    ("POST", "/admin/single-sign-on/providers/{providerId}/test"),
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/remove",

@@ -185,6 +185,7 @@ pub async fn authorize(
         return Err(Box::new(AppError::unauthenticated().into_response()));
     };
     if current.session.kind == SessionKind::Recovery {
+        // The web client tells this from "no mailbox" by the first words.
         return Err(Box::new(
             AppError::new(
                 StatusCode::FORBIDDEN,

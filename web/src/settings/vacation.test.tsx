@@ -637,14 +637,16 @@ describe("Settings → Vacation Reply", () => {
     expect(screen.getByLabelText("Script text, read-only").textContent).toContain(":days 5");
   });
 
-  it("a single sign-on session gets Sign In With Mail Account and Back To Mail", async () => {
+  it("a single sign-on session without a mailbox gets Sign Out and Back To Mail", async () => {
     const onSignInWithMail = vi.fn();
     const onBackToMail = vi.fn();
     const { c } = stub([new ApiError("No.", 403, "forbidden")]);
     renderPage(c, { session: "single_sign_on", onSignInWithMail, onBackToMail });
     await screen.findByRole("heading", { name: "Vacation Reply Needs Your Mail Account" });
-    expect(screen.getByText(/Mailbox Login/)).toBeInTheDocument();
-    const signIn = screen.getByRole("button", { name: "Sign In With Mail Account" });
+    expect(screen.getByText(/no mailbox is connected to your account/)).toBeInTheDocument();
+    // Mailbox Login refuses someone linked to single sign-on, so it is not suggested.
+    expect(screen.queryByText(/Mailbox Login/)).toBeNull();
+    const signIn = screen.getByRole("button", { name: "Sign Out" });
     expect(signIn).toHaveClass("btn-primary");
     fireEvent.click(signIn);
     expect(onSignInWithMail).toHaveBeenCalledTimes(1);
