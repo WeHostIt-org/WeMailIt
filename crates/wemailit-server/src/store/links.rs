@@ -631,6 +631,7 @@ fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<Result<Ma
 /// # Errors
 ///
 /// Database errors.
+#[allow(clippy::too_many_arguments)] // the columns of the row
 pub fn insert_app_password(
     conn: &Conn,
     user_id: i64,

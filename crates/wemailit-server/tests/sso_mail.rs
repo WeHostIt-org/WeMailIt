@@ -300,7 +300,7 @@ async fn automatically_the_person_gets_the_mailbox_with_their_address() {
     assert_eq!(mail["state"], "connected", "{mail}");
     assert_eq!(mail["by"], "automatic");
     assert_eq!(mail["addressVerified"], false);
-    assert!(mail_of(&mut a).await.is_empty());
+    assert_eq!(mail_of(&mut a).await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -428,7 +428,7 @@ async fn disconnected_it_stays_disconnected_until_asked() {
     assert_eq!(v["state"], "disconnected", "{v}");
     assert_eq!(v["disconnectedByYou"], true);
     assert_eq!(v["canConnect"], true);
-    assert!(mail_of(&mut lee).await.is_empty());
+    assert_eq!(mail_of(&mut lee).await, Vec::<String>::new());
     assert_eq!(rig.last_app_password()["active"], "0");
     let r = lee.post(&format!("{OWN}/disconnect"), &json!({})).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
@@ -468,7 +468,7 @@ async fn a_blocked_person_or_a_removed_account_ends_it() {
     // The link to the provider account is gone: hidden at once, ended and turned
     // off by the background.
     rig.sql("DELETE FROM sso_identities WHERE subject = 'sub-lee'");
-    assert!(mail_of(&mut lee).await.is_empty());
+    assert_eq!(mail_of(&mut lee).await, Vec::<String>::new());
     rig.sql(&format!(
         "UPDATE users SET disabled = TRUE WHERE email = '{SAM}'"
     ));

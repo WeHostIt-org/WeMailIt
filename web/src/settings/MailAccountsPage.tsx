@@ -10,7 +10,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
-import type { LinkedMailbox, MailboxLink, MailboxLinkResult } from "../api/peopleTypes.ts";
+import type {
+  LinkedMailbox,
+  MailboxLink,
+  MailboxLinkResult,
+  OwnSsoMailbox,
+} from "../api/peopleTypes.ts";
 import type { ConfirmKind } from "../api/types.ts";
 import { UnlinkFromMeDialog } from "../admin/mailcow/LinkToMe.tsx";
 import { firstName, linkedWhen, modeOf } from "../admin/mailcow/text.ts";
@@ -21,6 +26,7 @@ import { formatDay } from "../twostep/text.ts";
 import { useProof } from "../twostep/useProof.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { SsoMailboxCard } from "./SsoMailboxCard.tsx";
 
 interface MailAccountsPageProps {
   toast: (message: string) => void;
@@ -60,14 +66,17 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
   /** Unlink of a mailbox linked with Link To Me, and whether Mailcow can be changed now. */
   const [leaving, setLeaving] = useState<{ email: string; changesOn: boolean } | null>(null);
   const [state, setState] = useState<MailboxLink | null>(null);
+  const [sso, setSso] = useState<OwnSsoMailbox | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState<LinkedMailbox | null>(null);
   const [replacing, setReplacing] = useState<LinkedMailbox | null>(null);
 
   const load = useCallback(() => {
-    people.mailbox().then(
-      (next) => {
+    // The recovery sign-in has no mailbox to ask for.
+    Promise.all([people.mailbox(), people.ssoMailbox().catch(() => null)]).then(
+      ([next, connected]) => {
         setState(next);
+        setSso(connected?.state === "none" ? null : connected);
         setLoadError(null);
       },
       (err: unknown) => {
@@ -93,7 +102,9 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
       </p>
     );
 
-  const mailbox = state.mailboxes[0];
+  const mailbox = state.mailboxes.find((m) => !m.singleSignOn);
+  // Connected without its password: there is nothing to link.
+  const ssoHere = sso !== null && ["connected", "stopped", "connecting"].includes(sso.state);
   const leave = async (email: string) => {
     const status = await mailcow.status();
     const c = status.kind === "ok" ? status.value.connection : null;
@@ -106,6 +117,17 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
     <>
       <h1 className="page-title">Mail Accounts</h1>
       <p className="lede">The mailboxes you read and send from in WeMailIt.</p>
+      {sso && !mailbox && (
+        <SsoMailboxCard
+          box={sso}
+          onChanged={(next, message) => {
+            setSso(next);
+            if (message !== null) toast(message);
+            onMailChanged?.();
+            load();
+          }}
+        />
+      )}
       {mailbox ? (
         <LinkedCard
           mailbox={mailbox}
@@ -119,7 +141,7 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
             setUnlinking(mailbox);
           }}
         />
-      ) : (
+      ) : ssoHere || (sso && !state.canLink) ? null : (
         <LinkForm
           state={state}
           onLinked={(shownAgain) => {
@@ -149,7 +171,7 @@ export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps
           }}
         />
       )}
-      {mailbox && (
+      {(mailbox ?? ssoHere) && (
         <section className="set-card" aria-labelledby="ma-more-h">
           <header className="set-head">
             <span className="set-icon">

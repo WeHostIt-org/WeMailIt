@@ -694,7 +694,47 @@ export interface SsoPerson {
   relinkExpiresAt: number | null;
   lastSignInAt: number | null;
   relinkBlocked: RelinkBlock | null;
+  /** Their mailbox; null: not linked, or they linked it with its password. */
+  mail: SsoPersonMail | null;
 }
+
+/** Wire: `MailAccess`: how people of a provider get their mailbox. */
+export type MailAccess = "ask" | "automatic" | "off";
+
+/** Wire: `SsoMailState` (design/mockups/single-sign-on-mail.html). */
+export type SsoMailState =
+  | "none"
+  | "not_checked"
+  | "connecting"
+  | "connected"
+  | "stopped"
+  | "waiting"
+  | "off"
+  | "no_mailbox"
+  | "not_connected"
+  | "blocked"
+  | "unavailable"
+  | "disconnected";
+
+/** Wire: `SsoPersonMail`: the Mail column of the Single Sign-On page. */
+export interface SsoPersonMail {
+  state: SsoMailState;
+  /** Why it is not connected, as a reason class. */
+  reason: string | null;
+  mailbox: string;
+  /** When it was connected or disconnected. */
+  at: number | null;
+  /** `automatic`, `administrator`, `person` or `ended`. */
+  by: string | null;
+  byName: string | null;
+  /** The person whose mailbox it is instead. */
+  other: { id: string; name: string } | null;
+  addressVerified: boolean;
+  canConnect: boolean;
+}
+
+/** Wire: `SsoMailcow`: whether WeMailIt can connect mailboxes in Mailcow now. */
+export type SsoMailcow = "ready" | "not_mailcow" | "read_only_key" | "changes_off";
 
 /** Wire: `SsoProviderPeople`: one provider (never its client secret) and its people. */
 export interface SsoProviderPeople {
@@ -714,6 +754,7 @@ export interface SsoProviderPeople {
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
+  mailAccess: MailAccess;
   issuerChangedAt: number | null;
   clientIdChangedAt: number | null;
   people: SsoPerson[];
@@ -741,6 +782,7 @@ export interface SingleSignOnAdmin {
   enabled: boolean;
   allowAdministrators: boolean;
   relinkDays: number;
+  mailcow: SsoMailcow;
   providers: SsoProviderPeople[];
 }
 
@@ -760,6 +802,8 @@ export interface ProviderChange {
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
+  /** Left out: the stored one stays. */
+  mailAccess?: MailAccess;
   allowAdministrators: boolean;
   removeIdentityLinks?: boolean;
   /** The provider's `version` when the form was opened: a change saved meanwhile is refused. */
@@ -860,6 +904,10 @@ export interface AdminClient {
   ): Promise<RemoveProviderResult>;
   /** One person's link to one provider; needs a fresh proof. */
   removeLink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Connects the mailbox with the person's address to them; needs a fresh proof. */
+  connectMailbox(providerId: string, userId: string): Promise<RelinkResult>;
+  /** The person keeps their sign-in, but has no mail; needs a fresh proof. */
+  disconnectMailbox(providerId: string, userId: string): Promise<RelinkResult>;
   /** Only for providers set to "Only People An Administrator Has Added"; needs a fresh proof. */
   addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult>;
   /** Needs no proof: it only takes access away. */

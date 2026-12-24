@@ -899,6 +899,7 @@ impl Job {
     /// Steps 3 to 5 of the module docs. `made` is the row of an app password
     /// that may be on in Mailcow and must be turned off after a failure; `lock`
     /// takes the mailbox's lock.
+    #[allow(clippy::too_many_lines)] // the steps in the module docs, in order
     async fn link(
         &self,
         made: &mut Option<i64>,

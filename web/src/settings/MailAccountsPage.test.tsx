@@ -9,6 +9,10 @@ import { engineOk } from "../test/renderApp.tsx";
 /** Signed in as the administrator, on Settings → Mail Accounts. */
 async function openMailAccounts(options: FakeOptions = {}) {
   const fake = new FakeServer({ start: "signedIn", ...options });
+  return showMailAccounts(fake);
+}
+
+async function showMailAccounts(fake: FakeServer) {
   render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
   fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
   const menu = screen.getByRole("menu", { name: "Account" });
@@ -269,5 +273,29 @@ describe("settings: mail accounts", () => {
       await within(linkCard()).findByText(/This mailbox belongs to another WeMailIt account/),
     ).toBeVisible();
     expect(fake.linksState.mailboxes).toHaveLength(0);
+  });
+
+  it("shows a mailbox connected through single sign-on, disconnects and connects it", async () => {
+    const fake = new FakeServer({ start: "signedIn", singleSignOn: { allowAdministrators: true } });
+    await fake.auth.getSession();
+    const pid = (await fake.people.signInMethods()).providers[0]?.id ?? "";
+    await fake.people.linkSso(pid, { password: FAKE_ADMIN.password });
+    fake.ssoMail.connect(FAKE_ADMIN.email, "automatic");
+    await showMailAccounts(fake);
+    const card = await screen.findByRole("region", { name: "Your Mailbox" });
+    expect(within(card).getByText("Connected")).toBeVisible();
+    expect(within(card).getByText(/No password was typed/)).toBeVisible();
+    // There is nothing to link with a password.
+    expect(screen.queryByRole("region", { name: "Link Your Mailbox" })).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("dialog", { name: `Disconnect ${FAKE_ADMIN.email}?` });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect Mailbox" }));
+    expect(await screen.findByText(`${FAKE_ADMIN.email} Disconnected.`)).toBeVisible();
+    expect(await screen.findByText("Not Connected")).toBeVisible();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Mailbox" }));
+    expect(await screen.findByText(`${FAKE_ADMIN.email} Connected.`)).toBeVisible();
+    expect(await screen.findByText("Connected")).toBeVisible();
   });
 });

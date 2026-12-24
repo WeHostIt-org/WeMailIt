@@ -246,6 +246,7 @@ pub(super) fn refuse_new_group(
 /// # Errors
 ///
 /// Database or crypto failures.
+#[allow(clippy::too_many_lines)] // the settings, then one provider after the other
 pub fn apply_sign_in(
     conn: &Connection,
     keys: &Keyring,

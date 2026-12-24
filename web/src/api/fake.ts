@@ -23,6 +23,7 @@ import { FakeSignatures } from "./fakeSignatures.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
+import { FakeSsoMail } from "./fakeSsoMail.ts";
 import { FakePasswordLinks, type PasswordLinkCaller } from "./fakePasswordLinks.ts";
 import type { PasswordLinksClient } from "./passwordLinks.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
@@ -48,6 +49,7 @@ import type {
   MailClient,
   MailLimits,
   MailSettingsLookup,
+  MailAccess,
   NewPeoplePolicy,
   SecondStep,
   SessionMethod,
@@ -500,6 +502,7 @@ interface FakeSsoProvider {
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
+  mailAccess: MailAccess;
 }
 
 /** A person added for the first provider who has not signed in yet. */
@@ -1082,6 +1085,7 @@ export class FakeServer implements ApiClients {
   readonly peopleState: FakePeople;
   /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
   readonly linksState: FakeLinks = new FakeLinks(() => this.now);
+  readonly ssoMail: FakeSsoMail = new FakeSsoMail(() => this.now);
   readonly passwordLinks: PasswordLinksClient;
   /** Reset WeMailIt Password's links (tests read and change them directly). */
   readonly passwordLinkState: FakePasswordLinks;
@@ -2393,6 +2397,7 @@ export class FakeServer implements ApiClients {
           path === "/account/mailbox" ||
           path.startsWith("/account/mailbox/") ||
           path === "/account/sign-in-methods" ||
+          path.startsWith("/account/single-sign-on-mailbox") ||
           path.startsWith("/account/sso/")
         )
           return this.withSession(csrf, method !== "GET", (_token, session) =>
@@ -3310,6 +3315,21 @@ export class FakeServer implements ApiClients {
   private linksRoute(method: string, path: string, body: unknown, session: Session): Answer {
     const account = this.accounts.find((a) => a.email === session.email);
     if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    if (path.startsWith("/account/single-sign-on-mailbox")) {
+      const provider = this.signIn.sso[0];
+      return this.ssoMail.route(
+        method,
+        path,
+        account.email,
+        session.kind === "recovery",
+        provider &&
+          (session.method === "single_sign_on" ||
+            (this.linksState.ssoLinks.get(account.email)?.size ?? 0) > 0 ||
+            this.ssoLinks.get(account.id)?.status === "linked")
+          ? { name: provider.buttonName, mailAccess: this.ssoSettings().mailAccess }
+          : null,
+      );
+    }
     return this.linksState.route(method, path, body, {
       email: account.email,
       administrator: account.role === "administrator",
@@ -4531,6 +4551,7 @@ export class FakeServer implements ApiClients {
       newPeople: "create_automatically",
       requireVerifiedEmail: true,
       privateNetwork: false,
+      mailAccess: "ask",
     };
     return this.ssoProvider;
   }
@@ -4566,6 +4587,7 @@ export class FakeServer implements ApiClients {
             newPeople: "create_automatically",
             requireVerifiedEmail: true,
             privateNetwork: false,
+            mailAccess: "ask",
           };
       return {
         id: first ? FAKE_SSO_PROVIDER_ID : `p-${p.slug}`,
@@ -4586,6 +4608,7 @@ export class FakeServer implements ApiClients {
         newPeople: settings.newPeople,
         requireVerifiedEmail: settings.requireVerifiedEmail,
         privateNetwork: settings.privateNetwork,
+        mailAccess: settings.mailAccess,
         issuerChangedAt: first ? this.ssoIssuerChangedAt : null,
         clientIdChangedAt: first ? this.ssoClientIdChangedAt : null,
         people: first
@@ -4605,8 +4628,14 @@ export class FakeServer implements ApiClients {
       enabled: this.signIn.sso.length > 0,
       allowAdministrators: this.ssoAllowAdministrators,
       relinkDays: RELINK_DAYS,
+      mailcow: this.ssoMail.mailcow,
       providers,
     };
+  }
+
+  /** As if an administrator had saved another Connect Mailboxes choice. */
+  setMailAccess(mailAccess: MailAccess): void {
+    this.ssoSettings().mailAccess = mailAccess;
   }
 
   private ssoPerson(a: Account): unknown {
@@ -4642,6 +4671,7 @@ export class FakeServer implements ApiClients {
         status !== "linked" && a.role === "administrator" && !this.ssoAllowAdministrators
           ? "administrator"
           : null,
+      mail: status === "linked" ? this.ssoMail.person(a.email) : null,
     };
   }
 
@@ -4685,7 +4715,8 @@ export class FakeServer implements ApiClients {
         (method === "POST" &&
           ((parts.length === 3 &&
             (parts[2] === "remove" || parts[2] === "test" || parts[2] === "allow-relink-all")) ||
-            (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link"))));
+            (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link") ||
+            (parts.length === 6 && parts[4] === "mailbox"))));
     if (recoveryRefused)
       return err(
         403,
@@ -4732,6 +4763,29 @@ export class FakeServer implements ApiClients {
       return ok(this.ssoBody());
     }
     const action = parts.length === 5 && parts[2] === "people" ? parts[4] : parts[2];
+    if (parts.length === 6 && parts[2] === "people" && parts[4] === "mailbox") {
+      if (!this.proofOk(session)) return this.confirmRequired();
+      const target = this.accounts.find((a) => a.id === parts[3]);
+      if (!known || !target || !this.ssoLinks.has(target.id))
+        return err(404, "not_found", "This person or provider does not exist (any more).");
+      if (parts[5] === "connect") {
+        const mail = this.ssoMail.person(target.email);
+        if (!mail?.canConnect)
+          return err(
+            409,
+            "conflict",
+            "This address or mailbox belongs to another person in WeMailIt.",
+          );
+        if (this.ssoMail.mailcow !== "ready")
+          return err(409, "mailcow_changes_off", "Changes in Mailcow are off.");
+        this.ssoMail.connect(target.email, "administrator", you.name);
+        return ok(this.ssoBody());
+      }
+      if (parts[5] !== "disconnect") return err(404, "not_found", "No such API endpoint");
+      if (!this.ssoMail.disconnect(target.email, "administrator", you.name))
+        return err(404, "not_found", "No mailbox is connected through single sign-on.");
+      return ok(this.ssoBody());
+    }
     if (!(
       (parts.length === 5 &&
         (action === "allow-relink" || action === "cancel-relink" || action === "remove-link")) ||
@@ -4866,6 +4920,10 @@ export class FakeServer implements ApiClients {
           : "create_automatically",
       requireVerifiedEmail: body.requireVerifiedEmail !== false,
       privateNetwork: body.privateNetwork === true,
+      mailAccess:
+        body.mailAccess === "ask" || body.mailAccess === "automatic" || body.mailAccess === "off"
+          ? body.mailAccess
+          : old.mailAccess,
     };
     const allowAdministrators = body.allowAdministrators === true;
     const clientIdChanged = clientId !== old.clientId;
@@ -4874,7 +4932,8 @@ export class FakeServer implements ApiClients {
       next.emailClaim !== old.emailClaim ||
       next.adminGroup !== old.adminGroup ||
       next.requireVerifiedEmail !== old.requireVerifiedEmail ||
-      next.newPeople !== old.newPeople;
+      next.newPeople !== old.newPeople ||
+      (next.mailAccess === "automatic" && old.mailAccess !== "automatic");
     const needsProof =
       identityChanged ||
       rulesChanged ||

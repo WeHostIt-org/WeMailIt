@@ -362,6 +362,10 @@ describe("contract with api/openapi.json", () => {
       "/account/mailbox",
       "/account/mailbox/{accountId}/password",
       "/account/mailbox/{accountId}/unlink",
+      "/account/single-sign-on-mailbox",
+      "/account/single-sign-on-mailbox/check",
+      "/account/single-sign-on-mailbox/connect",
+      "/account/single-sign-on-mailbox/disconnect",
       "/account/sign-in-methods",
       "/account/sso/{providerId}/link",
       "/account/sso/{providerId}/unlink",
@@ -2604,6 +2608,52 @@ describe("contract with api/openapi.json", () => {
       .filter((e) => e.path.startsWith("/account/mailbox") || e.path.startsWith("/account/sso"))
       .map((e) => e.response);
     expect(JSON.stringify(answers)).not.toContain(FAKE_LINK_PASSWORD);
+    expectContract(fake);
+  });
+
+  it("the mailbox of people who sign in with single sign-on", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      singleSignOn: { people: "mixed", allowAdministrators: true },
+    });
+    const { admin, account, people } = fake;
+    await fake.auth.getSession();
+    expect(await people.ssoMailbox()).toMatchObject({ state: "none", canConnect: false });
+
+    const page = await admin.singleSignOn();
+    expect(page.mailcow).toBe("ready");
+    const provider = page.providers[0];
+    const lee = provider?.people.find((p) => p.name === "Lee Chen");
+    if (!provider || !lee) throw new Error("no provider or person");
+    fake.ssoMail.people.set(lee.email, { state: "waiting", reason: "ask_an_administrator" });
+    expect(await admin.connectMailbox(provider.id, lee.id)).toEqual({ kind: "confirmRequired" });
+    await account.confirm({ password: FAKE_ADMIN.password });
+    const mailOf = (r: Awaited<ReturnType<typeof admin.connectMailbox>>) =>
+      r.kind === "ok" ? r.page.providers[0]?.people.find((p) => p.id === lee.id)?.mail : undefined;
+    expect(mailOf(await admin.connectMailbox(provider.id, lee.id))).toMatchObject({
+      state: "connected",
+      by: "administrator",
+    });
+    expect(mailOf(await admin.disconnectMailbox(provider.id, lee.id))).toMatchObject({
+      state: "disconnected",
+      canConnect: true,
+    });
+    expect(await admin.disconnectMailbox(provider.id, lee.id)).toEqual({ kind: "notFound" });
+
+    // The administrator links single sign-on themself: their own mailbox.
+    const pid = (await people.signInMethods()).providers[0]?.id ?? "";
+    expect(await people.linkSso(pid, { password: FAKE_ADMIN.password })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await people.checkSsoMailbox()).toMatchObject({ state: "waiting" });
+    fake.setMailAccess("automatic");
+    expect(await people.checkSsoMailbox()).toMatchObject({ state: "connected" });
+    expect(await people.disconnectSsoMailbox()).toMatchObject({
+      state: "disconnected",
+      disconnectedByYou: true,
+      canConnect: true,
+    });
+    expect(await people.connectSsoMailbox()).toMatchObject({ state: "connected" });
     expectContract(fake);
   });
 

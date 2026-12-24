@@ -182,7 +182,7 @@ pub(super) fn mailcow_status(c: &wemailit_sql::Conn) -> anyhow::Result<SsoMailco
     let same = matches!(
         store::mail_server(c)?,
         Some(MailServer::Mailcow { host: h })
-            if Some(mailcow::mail_server_host(&h).to_string()) == host
+            if Some(mailcow::mail_server_host(&h).clone()) == host
     );
     Ok(if !same {
         SsoMailcow::NotMailcow
@@ -255,10 +255,7 @@ fn state_of(f: &Facts, link: LinkNow) -> (SsoMailState, Option<String>) {
     }
     let problem = f.sign_in.as_ref().and_then(|s| s.problem.clone());
     let looked = f.sign_in.as_ref().is_some_and(|s| s.checked_at.is_some());
-    let refused = match f.allowed(ConnectedBy::Automatic) {
-        Ok(()) => None,
-        Err(why) => Some(why),
-    };
+    let refused = f.allowed(ConnectedBy::Automatic).err();
     let state = match refused {
         Some(Refused::NotSignedIn) => S::NotChecked,
         Some(Refused::Off) => S::Off,
