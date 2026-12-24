@@ -109,6 +109,19 @@ impl FakeImap {
         });
     }
 
+    /// Accepts `user` with `password` too, beside the passwords that work now (an
+    /// app password).
+    pub fn add_password(&self, user: &str, password: &str) {
+        self.server
+            .with(|s| s.users.push((user.to_owned(), password.to_owned())));
+    }
+
+    /// Stops accepting `user` with `password`; other passwords go on working.
+    pub fn remove_password(&self, user: &str, password: &str) {
+        self.server
+            .with(|s| s.users.retain(|(u, p)| u != user || p != password));
+    }
+
     /// Stops accepting `user`.
     pub fn remove_user(&self, user: &str) {
         self.server.with(|s| s.users.retain(|(u, _)| u != user));

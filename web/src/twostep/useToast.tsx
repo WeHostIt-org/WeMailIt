@@ -6,11 +6,21 @@ import { Icon } from "../ui/Icon.tsx";
 export type ToastTone = "ok" | "alert";
 
 /** A short message at the bottom of the page; it goes away after 8 seconds. */
+/** A button in the toast ("Open Mail"). */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export function useToast(): {
-  show: (message: string, tone?: ToastTone) => void;
+  show: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   toast: ReactNode;
 } {
-  const [message, setMessage] = useState<{ text: string; tone: ToastTone } | null>(null);
+  const [message, setMessage] = useState<{
+    text: string;
+    tone: ToastTone;
+    action?: ToastAction | undefined;
+  } | null>(null);
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(
@@ -20,9 +30,9 @@ export function useToast(): {
     [],
   );
 
-  const show = useCallback((text: string, tone: ToastTone = "ok") => {
+  const show = useCallback((text: string, tone: ToastTone = "ok", action?: ToastAction) => {
     window.clearTimeout(timer.current);
-    setMessage({ text, tone });
+    setMessage({ text, tone, action });
     timer.current = window.setTimeout(() => {
       setMessage(null);
     }, 8000);
@@ -34,6 +44,19 @@ export function useToast(): {
         <>
           <Icon name={message.tone === "alert" ? "alert" : "checkCircle"} />
           <span>{message.text}</span>
+          {message.action && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                const run = message.action?.run;
+                setMessage(null);
+                run?.();
+              }}
+            >
+              {message.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"

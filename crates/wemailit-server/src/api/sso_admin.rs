@@ -103,9 +103,10 @@ use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{ApiJson, ClientIp};
 use super::setup::TestSsoResponse;
+use super::sso_mail::{SsoMailcow, SsoPersonMail};
 use crate::settings::{
-    is_ascii_email, normalize_email, FieldError, NewPeoplePolicy, SecretString, SignInMethodsInput,
-    SignInMethodsView, SingleSignOnInput, SsoProviderInput, SsoProviderType,
+    is_ascii_email, normalize_email, FieldError, MailAccess, NewPeoplePolicy, SecretString,
+    SignInMethodsInput, SignInMethodsView, SingleSignOnInput, SsoProviderInput, SsoProviderType,
 };
 use crate::store::{self, InvitationRefused, RelinkRefused, Role, StoredProvider};
 use crate::AppState;
@@ -170,6 +171,9 @@ pub struct SsoPerson {
     pub last_sign_in_at: Option<i64>,
     /// Why "Allow Re-Link" is not offered, for a person who is not linked.
     pub relink_blocked: Option<RelinkBlock>,
+    /// Their mailbox; `null` when single sign-on does not matter for it (they
+    /// linked it with its password), or they are not linked.
+    pub mail: Option<SsoPersonMail>,
 }
 
 /// A provider (read-only) and its people.
@@ -216,6 +220,8 @@ pub struct SsoProviderPeople {
     pub require_verified_email: bool,
     /// The administrator stated that the provider is on a private network.
     pub private_network: bool,
+    /// How its people get their mailbox.
+    pub mail_access: MailAccess,
     /// When an administrator last changed the issuer.
     pub issuer_changed_at: Option<i64>,
     /// When an administrator last changed the client id.
@@ -276,6 +282,8 @@ pub struct SingleSignOnAdminResponse {
     pub allow_administrators: bool,
     /// How many days a permission to re-link lasts.
     pub relink_days: u32,
+    /// Whether WeMailIt can connect mailboxes in Mailcow now.
+    pub mailcow: SsoMailcow,
     /// The providers in button order.
     pub providers: Vec<SsoProviderPeople>,
 }
@@ -335,6 +343,7 @@ fn person_view(row: store::SsoPersonRow, allow_admins: bool, now: i64) -> SsoPer
         relink_expires_at: row.allowance.as_ref().map(|a| a.expires_at),
         last_sign_in_at: row.last_sign_in_at,
         relink_blocked,
+        mail: None,
     }
 }
 
@@ -347,6 +356,7 @@ fn page(
 ) -> anyhow::Result<SingleSignOnAdminResponse> {
     let sign_in = store::sign_in(conn)?;
     let allow_admins = sign_in.as_ref().is_some_and(|s| s.sso_allow_administrators);
+    let mail = store::sso_mail::shared(conn)?;
     let providers = store::providers(conn)?
         .into_iter()
         .map(|p| {
@@ -354,8 +364,16 @@ fn page(
                 store::provider_identity_changes(conn, &p.public_id)?;
             let people = store::sso_people(conn, &p.public_id, now)?
                 .into_iter()
-                .map(|row| person_view(row, allow_admins, now))
-                .collect();
+                .map(|row| {
+                    let (user_id, linked) = (row.user.id, row.link.is_some());
+                    let mut view = person_view(row, allow_admins, now);
+                    if linked {
+                        view.mail =
+                            super::sso_mail::person_mail(conn, &mail, user_id, &p.public_id, now)?;
+                    }
+                    Ok(view)
+                })
+                .collect::<anyhow::Result<_>>()?;
             let invitations = store::sso_invitations(conn, &p.public_id, now)?
                 .into_iter()
                 .map(|i| SsoInvitationView {
@@ -394,6 +412,7 @@ fn page(
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
+                mail_access: p.mail_access,
                 issuer_changed_at,
                 client_id_changed_at,
                 people,
@@ -405,6 +424,7 @@ fn page(
         enabled: sign_in.is_some_and(|s| s.sso_enabled),
         allow_administrators: allow_admins,
         relink_days: u32::try_from(store::RELINK_SECONDS / 86_400)?,
+        mailcow: super::sso_mail::mailcow_status(conn)?,
         providers,
     })
 }
@@ -491,6 +511,18 @@ pub async fn get_single_sign_on(
                 page(c, &st, now, &current.session.method)
             })
             .await?,
+    ))
+}
+
+/// The page as it is now, after a change that was made elsewhere.
+pub(super) async fn read_page(
+    state: &AppState,
+    current: &CurrentSession,
+) -> ApiResult<Json<SingleSignOnAdminResponse>> {
+    let (st, now) = (state.clone(), state.clock().now());
+    let method = current.session.method.clone();
+    Ok(Json(
+        state.db().call(move |c| page(c, &st, now, &method)).await?,
     ))
 }
 
@@ -823,6 +855,15 @@ pub struct ProviderChangeInput {
     pub require_verified_email: bool,
     /// The provider is on a private network.
     pub private_network: bool,
+    /// How people who sign in with it get their mailbox; omit or `null` to keep
+    /// the stored value. Changing it ends no connection.
+    #[serde(default)]
+    pub mail_access: Option<MailAccess>,
+    /// People cannot change or choose their own email address at the provider.
+    /// Must be `true` when `mailAccess` becomes `automatic`, otherwise `422`
+    /// with the field code `required`. Ignored by the check. Default `false`.
+    #[serde(default)]
+    pub mail_addresses_trusted: bool,
     /// Let administrators sign in through single sign-on. A server setting, the
     /// same for every provider.
     pub allow_administrators: bool,
@@ -919,6 +960,8 @@ fn stored_input(
             new_people: p.new_people,
             require_verified_email: p.require_verified_email,
             private_network: p.private_network,
+            mail_access: Some(p.mail_access),
+            mail_addresses_trusted: false,
             version: None,
         })
         .collect();
@@ -966,6 +1009,10 @@ fn changed_input(
     p.new_people = body.new_people;
     p.require_verified_email = body.require_verified_email;
     p.private_network = body.private_network;
+    if body.mail_access.is_some() {
+        p.mail_access = body.mail_access;
+    }
+    p.mail_addresses_trusted = body.mail_addresses_trusted;
     Ok((input, index))
 }
 
@@ -1021,7 +1068,7 @@ fn provider_diff(
 /// with `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer
 /// needs the client secret again (`422 resend_required` on `clientSecret`).
 /// Changing the issuer or client id, the email claim, the administrators group,
-/// "require verified email", who gets in, or turning on "Allow Administrators" or "private
+/// "require verified email", who gets in, or turning on `mailAccess: automatic`, "Allow Administrators" or "private
 /// network" needs a fresh "Confirm It Is You" (checked after the `409`; the
 /// same rules as `PUT /admin/settings/sign-in`). With `version`, a provider
 /// changed by someone else since the form was opened is refused (`409`). A
@@ -1181,6 +1228,7 @@ pub async fn check_provider(
 ) -> ApiResult<Json<ProviderChangeEffects>> {
     let now = state.clock().now();
     body.client_secret = None;
+    body.mail_addresses_trusted = true;
     let effects = state
         .db()
         .call(move |c| {

@@ -777,3 +777,46 @@ async fn a_failed_password_store_removes_the_account_before_a_waiting_sync_goes_
     assert_eq!(h.engine.accounts().await.unwrap().len(), 0);
     assert_eq!(h.imap.with(|s| s.logins), 1, "only the add's check");
 }
+
+#[tokio::test]
+async fn the_host_records_a_new_account_before_it_is_there_or_it_is_not_added() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let f = setup().await;
+    let handle = || f.engine.for_owner(f.engine.owner().clone());
+    let mut config = f.account.config.clone();
+    config.display_name = "Second".into();
+
+    // The record cannot be written: no account, and no password.
+    let id = Arc::new(AtomicI64::new(0));
+    let seen = id.clone();
+    let refused = handle()
+        .before_account_added(move |a| {
+            seen.store(a.0, Ordering::SeqCst);
+            Err(crate::error::Error::Internal("no record".into()))
+        })
+        .add_account(config.clone(), Secret::from(PASSWORD))
+        .await;
+    assert!(refused.is_err());
+    let first = id.load(Ordering::SeqCst);
+    assert_ne!(first, 0, "called with the new id");
+    assert_eq!(handle().accounts().await.unwrap().len(), 1);
+    let key = SecretKey::new(
+        f.engine.owner().clone(),
+        crate::model::AccountId(first),
+        SecretKind::ImapPassword,
+    );
+    assert!(f.engine.secrets_for_tests().get(&key).unwrap().is_none());
+
+    let seen = id.clone();
+    let added = handle()
+        .before_account_added(move |a| {
+            seen.store(a.0, Ordering::SeqCst);
+            Ok(())
+        })
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(added.id.0, id.load(Ordering::SeqCst));
+    assert_eq!(handle().accounts().await.unwrap().len(), 2);
+}

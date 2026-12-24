@@ -3,23 +3,35 @@
  * and 4): Link Your Mailbox at the administrator's Mail Server, the linked mailbox with
  * Replace Password and Unlink. The password is checked by the mail server first and is
  * stored, encrypted, only when it is accepted; it lives in this page's state only while
- * typed and is never shown again.
+ * typed and is never shown again. Link To Me (design/mockups/link-to-me.html) adds the
+ * mailboxes you linked as an administrator, and who else can open yours.
  */
 
 import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
-import type { LinkedMailbox, MailboxLink, MailboxLinkResult } from "../api/peopleTypes.ts";
+import type {
+  LinkedMailbox,
+  MailboxLink,
+  MailboxLinkResult,
+  OwnSsoMailbox,
+} from "../api/peopleTypes.ts";
 import type { ConfirmKind } from "../api/types.ts";
+import { UnlinkFromMeDialog } from "../admin/mailcow/LinkToMe.tsx";
+import { firstName, linkedWhen, modeOf } from "../admin/mailcow/text.ts";
 import { failureMessage } from "../admin/ssoText.ts";
 import { ErrorLine } from "../twostep/parts.tsx";
 import { ConfirmDialog } from "../twostep/proof.tsx";
 import { formatDay } from "../twostep/text.ts";
+import { useProof } from "../twostep/useProof.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { SsoMailboxCard } from "./SsoMailboxCard.tsx";
 
 interface MailAccountsPageProps {
   toast: (message: string) => void;
+  /** Unlink took a mailbox out of your Mail. */
+  onMailChanged?: () => void;
 }
 
 /** What a failed link or password replacement says, by field. */
@@ -48,17 +60,23 @@ function problemsOf(result: MailboxLinkResult): Problems {
   }
 }
 
-export function MailAccountsPage({ toast }: MailAccountsPageProps) {
-  const { people } = useClients();
+export function MailAccountsPage({ toast, onMailChanged }: MailAccountsPageProps) {
+  const { people, mailcow, account } = useClients();
+  const proof = useProof(account);
+  /** Unlink of a mailbox linked with Link To Me, and whether Mailcow can be changed now. */
+  const [leaving, setLeaving] = useState<{ email: string; changesOn: boolean } | null>(null);
   const [state, setState] = useState<MailboxLink | null>(null);
+  const [sso, setSso] = useState<OwnSsoMailbox | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState<LinkedMailbox | null>(null);
   const [replacing, setReplacing] = useState<LinkedMailbox | null>(null);
 
   const load = useCallback(() => {
-    people.mailbox().then(
-      (next) => {
+    // The recovery sign-in has no mailbox to ask for.
+    Promise.all([people.mailbox(), people.ssoMailbox().catch(() => null)]).then(
+      ([next, connected]) => {
         setState(next);
+        setSso(connected?.state === "none" ? null : connected);
         setLoadError(null);
       },
       (err: unknown) => {
@@ -84,13 +102,36 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
       </p>
     );
 
-  const mailbox = state.mailboxes[0];
+  const mailbox = state.mailboxes.find((m) => !m.singleSignOn);
+  // Connected without its password: there is nothing to link.
+  const ssoHere = sso !== null && ["connected", "stopped", "connecting"].includes(sso.state);
+  const leave = async (email: string) => {
+    const status = await mailcow.status();
+    const c = status.kind === "ok" ? status.value.connection : null;
+    setLeaving({
+      email,
+      changesOn: c !== null && c.keyRefused === null && modeOf(c) === "rw",
+    });
+  };
   return (
     <>
       <h1 className="page-title">Mail Accounts</h1>
+      <p className="lede">The mailboxes you read and send from in WeMailIt.</p>
+      {sso && !mailbox && (
+        <SsoMailboxCard
+          box={sso}
+          onChanged={(next, message) => {
+            setSso(next);
+            if (message !== null) toast(message);
+            onMailChanged?.();
+            load();
+          }}
+        />
+      )}
       {mailbox ? (
         <LinkedCard
           mailbox={mailbox}
+          openedBy={state.openedBy}
           canReplace={state.canLink}
           mailboxLoginNote={!state.canLink}
           onReplace={() => {
@@ -100,7 +141,7 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
             setUnlinking(mailbox);
           }}
         />
-      ) : (
+      ) : ssoHere || (sso && !state.canLink) ? null : (
         <LinkForm
           state={state}
           onLinked={(shownAgain) => {
@@ -114,7 +155,23 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
           onFailed={load}
         />
       )}
-      {mailbox && (
+      {!mailbox && state.openedBy.length > 0 && (
+        <section className="set-card" aria-labelledby="ma-opened-h">
+          <h2 className="set-title" id="ma-opened-h">
+            Your Mailbox
+          </h2>
+          <OpenedBy list={state.openedBy} />
+        </section>
+      )}
+      {state.administratorMailboxes.length > 0 && (
+        <AdministratorCard
+          mailboxes={state.administratorMailboxes}
+          onUnlink={(email) => {
+            void leave(email);
+          }}
+        />
+      )}
+      {(mailbox ?? ssoHere) && (
         <section className="set-card" aria-labelledby="ma-more-h">
           <header className="set-head">
             <span className="set-icon">
@@ -162,7 +219,107 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
           onFailed={load}
         />
       )}
+      {leaving && (
+        <UnlinkFromMeDialog
+          address={leaving.email}
+          changesOn={leaving.changesOn}
+          unlink={() =>
+            proof.run(`unlink ${leaving.email} from you`, () => mailcow.unlinkFromMe(leaving.email))
+          }
+          onCancel={() => {
+            setLeaving(null);
+          }}
+          onDone={(message) => {
+            setLeaving(null);
+            toast(message);
+            onMailChanged?.();
+            load();
+          }}
+        />
+      )}
+      {proof.dialog}
     </>
+  );
+}
+
+/** Administrators who opened your mailbox with Link To Me (D6). */
+function OpenedBy({ list }: { list: MailboxLink["openedBy"] }) {
+  const [nowMs] = useState(() => Date.now());
+  return list.map((o) => (
+    <div className="ma-row" key={`${o.administrator} ${o.email} ${String(o.linkedAt)}`}>
+      <Icon name="eye" />
+      <div className="t">
+        <span className="nm">{o.administrator} Can Also Open This Mailbox</span>
+        <span className="s">
+          {firstName(o.administrator)} is an administrator of this WeMailIt server and linked{" "}
+          {o.email} {linkedWhen(o.linkedAt, nowMs)}. They can read this mailbox and send from it. If
+          you did not expect this, ask them.
+        </span>
+      </div>
+    </div>
+  ));
+}
+
+/** Mailboxes You Linked As Administrator (Link To Me). */
+function AdministratorCard({
+  mailboxes,
+  onUnlink,
+}: {
+  mailboxes: MailboxLink["administratorMailboxes"];
+  onUnlink: (email: string) => void;
+}) {
+  const [nowMs] = useState(() => Date.now());
+  return (
+    <section className="set-card" aria-labelledby="ma-admin-h">
+      <header className="set-head">
+        <span className="set-icon on">
+          <Icon name="link" />
+        </span>
+        <div>
+          <h2 className="set-title" id="ma-admin-h">
+            Mailboxes You Linked As Administrator
+          </h2>
+          <p className="set-desc">
+            Linked with Link To Me. Mailcow made an app password for each; no password was typed.
+          </p>
+        </div>
+      </header>
+      {mailboxes.map((m) => (
+        <div className="ma-row" key={m.accountId}>
+          <Icon name="mail" />
+          <div className="t">
+            <span className="nm">
+              {m.email}
+              {m.passwordSaved ? (
+                <span className="tag tag-on">Linked</span>
+              ) : (
+                <span className="tag tag-warn">Stopped Working</span>
+              )}
+            </span>
+            <span className="s">
+              {m.personName === null ? "Shared mailbox." : `${m.personName}’s mailbox.`} Linked{" "}
+              {linkedWhen(m.linkedAt, nowMs)}.
+              {m.personName !== null && ` ${firstName(m.personName)} can see that you have access.`}
+              {!m.passwordSaved &&
+                " The mail server no longer accepts its app password. Use Link Again in Administration, Mailcow, Mailboxes."}
+            </span>
+          </div>
+          <div className="row-acts">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              aria-label={`Unlink ${m.email}`}
+              onClick={() => {
+                onUnlink(m.email);
+              }}
+            >
+              Unlink
+            </button>
+          </div>
+        </div>
+      ))}
+      <p className="help">To link another, open Administration, Mailcow, Mailboxes.</p>
+    </section>
   );
 }
 
@@ -384,12 +541,14 @@ function LinkForm({
 
 function LinkedCard({
   mailbox,
+  openedBy,
   canReplace,
   mailboxLoginNote,
   onReplace,
   onUnlink,
 }: {
   mailbox: LinkedMailbox;
+  openedBy: MailboxLink["openedBy"];
   canReplace: boolean;
   /** This session was not signed in with the WeMailIt password. */
   mailboxLoginNote: boolean;
@@ -404,42 +563,49 @@ function LinkedCard({
         </span>
         <div>
           <h2 className="set-title" id="ma-linked-h">
-            {mailbox.email}
-            {mailbox.main && <span className="tag tag-accent">Main Mailbox</span>}
+            Your Mailbox
           </h2>
           <p className="set-desc">
-            Linked
-            {mailbox.linkedAt !== null ? ` ${formatDay(mailbox.linkedAt)}` : ""}. Your mail stays on
-            the mail server; WeMailIt keeps a copy to show it here.
+            {mailbox.main
+              ? "The mailbox with your WeMailIt address."
+              : "The mailbox you linked with its password."}{" "}
+            Your mail stays on the mail server; WeMailIt keeps a copy to show it here.
           </p>
         </div>
-        <span className="head-act">
-          <button type="button" className="btn btn-secondary" onClick={onUnlink}>
-            Unlink
-          </button>
-        </span>
       </header>
-      <div className="set-row">
-        <div>
-          <b>Password</b>
-          <p className="help">
+      <div className="ma-row">
+        <Icon name="mail" />
+        <div className="t">
+          <span className="nm">
+            {mailbox.email}
             {mailbox.passwordSaved ? (
-              <span className="tag tag-on">Password Saved</span>
+              <span className="tag tag-on">Linked</span>
             ) : (
               <span className="tag tag-warn">No Password Saved</span>
-            )}{" "}
-            Saved encrypted. Never shown again.
+            )}
+            {mailbox.main && <span className="tag tag-accent">Main Mailbox</span>}
+          </span>
+          <span className="s">
+            Linked with its password
+            {mailbox.linkedAt !== null ? ` on ${formatDay(mailbox.linkedAt)}` : ""}. The password is
+            saved encrypted and never shown again.
             {!mailbox.passwordSaved && mailboxLoginNote
               ? " To save it again, replace it while signed in with your WeMailIt password, or sign in with the mailbox password."
               : ""}
-          </p>
+          </span>
         </div>
-        {canReplace && (
-          <button type="button" className="btn btn-secondary" onClick={onReplace}>
-            Replace Password
+        <div className="row-acts">
+          {canReplace && (
+            <button type="button" className="btn btn-secondary" onClick={onReplace}>
+              Replace Password
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary" onClick={onUnlink}>
+            Unlink
           </button>
-        )}
+        </div>
       </div>
+      <OpenedBy list={openedBy} />
     </section>
   );
 }

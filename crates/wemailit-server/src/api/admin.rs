@@ -25,9 +25,9 @@ use super::extract::{ApiJson, ClientIp};
 use crate::crypto::{b64url, random_bytes, Keyring};
 use crate::settings::{
     slugify, validate_mail_server, validate_sign_in, Errors, FieldError, GeneralSettings,
-    LocalAccountsSettings, MailServer, MailServerInput, MailServerView, MailboxLoginSettings,
-    MailboxServerChoice, SecretChange, SignInConfig, SignInMethodsInput, SignInMethodsView,
-    SingleSignOnView, SsoProvider, SsoProviderView,
+    LocalAccountsSettings, MailAccess, MailServer, MailServerInput, MailServerView,
+    MailboxLoginSettings, MailboxServerChoice, SecretChange, SignInConfig, SignInMethodsInput,
+    SignInMethodsView, SingleSignOnView, SsoProvider, SsoProviderView,
 };
 use crate::store::{self, AuditEntry, NewAudit, StoredProvider, StoredSignIn};
 use crate::AppState;
@@ -99,20 +99,29 @@ pub(super) fn same_issuer(a: &str, b: &str) -> bool {
 
 /// Adds `resend_required` errors for existing providers whose issuer changes while
 /// no new client secret is sent: a stored secret is never sent to a new address
-/// unless the administrator enters it again.
-fn check_provider_secrets(
+/// unless the administrator enters it again. And `required` ones for those that
+/// start to connect mailboxes by themselves without the administrator's word for
+/// their addresses.
+fn check_existing_providers(
     conn: &Connection,
     errors: &mut Errors,
     cfg: &SignInConfig,
 ) -> anyhow::Result<()> {
     let stored = store::providers(conn)?;
     for (i, p) in cfg.providers.iter().enumerate() {
-        let (Some(id), None) = (&p.existing_id, &p.client_secret) else {
+        let Some(id) = &p.existing_id else {
             continue;
         };
         let Some(old) = stored.iter().find(|s| &s.public_id == id) else {
             continue;
         };
+        if mail_becomes_automatic(old, p) {
+            let field = format!("singleSignOn.providers[{i}]");
+            crate::settings::require_trusted_addresses(errors, &field, p.mail_addresses_trusted);
+        }
+        if p.client_secret.is_some() {
+            continue;
+        }
         if !same_issuer(&old.issuer, &p.issuer)
             && store::secret_exists(conn, &store::sso_secret_name(id))?
         {
@@ -150,8 +159,8 @@ fn identity_links_at_risk(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
 
 /// Whether saving `cfg` changes who an existing provider lets in or how it reads
 /// the address: its email claim, "require verified email" or who gets in, or whom
-/// it makes an administrator (the administrators group). Such a change needs a
-/// fresh "Confirm It Is You".
+/// it makes an administrator (the administrators group), or lets it connect
+/// mailboxes by itself. Such a change needs a fresh "Confirm It Is You".
 fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Result<bool> {
     let stored = store::providers(conn)?;
     Ok(cfg.providers.iter().any(|p| {
@@ -164,8 +173,15 @@ fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
                     || old.new_people != p.new_people
                     || old.admin_group != p.admin_group
                     || old.users_group != p.users_group
+                    || mail_becomes_automatic(old, p)
             })
     }))
+}
+
+/// Whether `p` lets `old` connect mailboxes by itself from now on: whoever the
+/// provider says has an address then opens its mail.
+fn mail_becomes_automatic(old: &StoredProvider, p: &SsoProvider) -> bool {
+    p.mail_access == Some(MailAccess::Automatic) && old.mail_access != MailAccess::Automatic
 }
 
 /// Takes the administrator role from everyone who has it through the
@@ -283,6 +299,7 @@ fn shorten_group_sessions(
 /// # Errors
 ///
 /// Database or crypto failures.
+#[allow(clippy::too_many_lines)] // the settings, then one provider after the other
 pub fn apply_sign_in(
     conn: &Connection,
     keys: &Keyring,
@@ -378,6 +395,16 @@ pub fn apply_sign_in(
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
+                mail_access: p
+                    .mail_access
+                    .or_else(|| {
+                        existing
+                            .iter()
+                            .find(|e| e.public_id == public_id)
+                            .map(|e| e.mail_access)
+                    })
+                    .unwrap_or_default(),
+                mail_automatic_since: None, // kept by the database
             },
             i64::try_from(position)?,
             now,
@@ -471,6 +498,7 @@ pub(super) fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsVie
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
+                mail_access: p.mail_access,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -976,6 +1004,7 @@ fn recovery_changes_single_sign_on(
                     && p.new_people == old.new_people
                     && p.require_verified_email == old.require_verified_email
                     && p.private_network == old.private_network
+                    && p.mail_access.is_none_or(|m| m == old.mail_access)
             })
     });
     cfg.sso_enabled != sso.enabled
@@ -1012,7 +1041,7 @@ pub(super) fn validate_save(
         .collect();
     let mut errors = Errors::default();
     let cfg = validate_sign_in(&mut errors, "", body, mail_configured, &existing);
-    check_provider_secrets(conn, &mut errors, &cfg)?;
+    check_existing_providers(conn, &mut errors, &cfg)?;
     if errors.is_empty() {
         return Ok(Ok(cfg));
     }
@@ -1224,7 +1253,39 @@ pub(super) fn save_sign_in(
         }),
         now,
     )?;
+    record_mail_access(conn, current, ip, before, &after, now)?;
     Ok((after, changes))
+}
+
+/// How people of a provider get their mailbox, for the Changes list of Mailcow:
+/// one entry for each provider where it changed.
+fn record_mail_access(
+    conn: &Connection,
+    current: &CurrentSession,
+    ip: &str,
+    before: &SignInMethodsView,
+    after: &SignInMethodsView,
+    now: i64,
+) -> anyhow::Result<()> {
+    for p in &after.single_sign_on.providers {
+        let old = before
+            .single_sign_on
+            .providers
+            .iter()
+            .find(|o| o.id == p.id)
+            .map_or(MailAccess::default(), |o| o.mail_access);
+        if p.mail_access != old {
+            let mut d = serde_json::json!({
+                "target": p.button_name, "from": old, "to": p.mail_access,
+            });
+            if p.mail_access == MailAccess::Automatic {
+                // Not saved without it (`validate_save`).
+                d["addressesTrusted"] = true.into();
+            }
+            audit_admin(conn, current, ip, "mailcow.mailbox_access.set", d, now)?;
+        }
+    }
+    Ok(())
 }
 
 /// Ends the sessions that were signed in with a method that is now off: Local

@@ -251,6 +251,8 @@ list as you left it.
   Mailcow**: if it was made, nobody has its password, and the page offers to turn it
   off. Name, quota, access and alias changes set the same values again, which changes
   nothing more.
+- **Link To Me** opens a mailbox in your own WeMailIt without its password: see
+  [Link To Me](#link-to-me).
 - **Quarantine** shows sender, recipient, subject, score and reasons, never the message.
   **Release** delivers it, teaches Mailcow's spam filter that it is not spam, and
   removes it from the quarantine.
@@ -262,6 +264,54 @@ for everyone). WeMailIt never retries a refused key: after a refusal it waits fo
 administrator to test or replace the key, and after 3 refusals in 10 minutes it sends
 nothing to Mailcow until they are 10 minutes old. Adding the WeMailIt address to
 Mailcow's netfilter whitelist (above) also protects against this.
+
+#### Link To Me
+
+An administrator can open a mailbox, for example a shared one such as `info@`, in their
+own WeMailIt without knowing its password. Open the mailbox under **Mailboxes** and press
+**Link To Me** in the section **Your Access**. WeMailIt then makes an app password for the
+mailbox in Mailcow, checks that the mail server accepts it and adds the mailbox to your
+mail. The app password is stored encrypted, like every mailbox password; nobody sees it,
+you included.
+
+- **Who.** Administrators only, for themselves, with a read-write key and changes allowed,
+  never from a recovery sign-in. Every link asks **Confirm It Is You** again: one
+  confirmation links one mailbox.
+- **A person's mailbox.** When the mailbox belongs to a WeMailIt person, you must tick
+  **I am allowed to open this mailbox**. That person sees your name and the date under
+  Settings → Mail Accounts for as long as you have access.
+- **What it allows.** Reading, sending, filters, calendars and contacts (IMAP, SMTP, Sieve
+  and DAV), not POP3 or ActiveSync. In Mailcow the app password is named "WeMailIt:", your
+  name and the date and time.
+- **Where you find them.** The mailbox list tags them **Linked To You** and has a filter for
+  them; Settings → Mail Accounts lists them apart from your own mailbox. You can link
+  several.
+- **Refused** for your own mailbox (link that with its password, see
+  [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)), for one whose sign-in is
+  blocked or that has IMAP off, and when the Mail Server set in WeMailIt is not this Mailcow.
+- **When it fails**, nothing is kept: WeMailIt turns the app password off again. If Mailcow's
+  answer was lost, WeMailIt looks for the app password by its name a few minutes later, or at
+  your next try, and turns it off. The link is made only if you are still signed in and an
+  administrator when it finishes. Should the server stop in the middle, the mailbox stays
+  hidden and its app password is turned off after the next start.
+- **Unlink** (in Your Access or in Mail Accounts) hides the mailbox, erases WeMailIt's copy
+  of the app password and turns it off in Mailcow. It works even with changes off or while
+  Mailcow does not answer; the app password then stays on in Mailcow, though nobody has it,
+  and WeMailIt turns it off by itself once changes are allowed and Mailcow answers. No mail
+  is deleted, and linking again shows the downloaded mail again. Turned-off app passwords
+  stay listed in Mailcow; delete them there if you like.
+- **The Link Stopped Working** appears when the mail server refused the app password at a
+  Sync you pressed, for example because somebody turned it off in Mailcow. **Link Again**
+  makes a new one.
+- **Links end with the role.** Blocking an administrator, or making them a user, takes their
+  linked mailboxes away at once and turns the app passwords off.
+- **Only WeMailIt's own app passwords.** WeMailIt turns an app password off only in the Mailcow
+  it was made in, and only while it still has the name WeMailIt gave it. If you rename one,
+  turn it off in Mailcow yourself.
+- Every link, refused or failed link and unlink is listed under **Changes** and in the audit log
+  (`mailcow.mailbox.linked_to_me`, `mailcow.mailbox.unlinked_from_me`; app passwords turned
+  off, or that could not be: `mailcow.app_password.turned_off`).
+- Web client only for now: linked desktop apps do not get these mailboxes.
 
 ### First Start
 

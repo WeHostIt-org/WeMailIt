@@ -47,14 +47,24 @@ function hostOf(address: string): string {
 }
 
 interface MailcowPageProps {
-  toast: (message: string) => void;
+  toast: Section["toast"];
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
   /** Opens Administration · People (with the person who has this address, if given). */
   onOpenPeople?: (address: string | null) => void;
+  /** Opens Mail (Link To Me). */
+  onOpenMail?: () => void;
+  /** Link To Me added a mailbox to your Mail, or Unlink took one out. */
+  onMailChanged?: () => void;
 }
 
-export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPageProps) {
+export function MailcowPage({
+  toast,
+  now = Date.now,
+  onOpenPeople,
+  onOpenMail,
+  onMailChanged,
+}: MailcowPageProps) {
   const { mailcow: client, account, people } = useClients();
   const proof = useProof(account);
   const [status, setStatus] = useState<MailcowStatus | null>(null);
@@ -141,6 +151,20 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
       return result;
     },
     [proofRun],
+  );
+
+  const proofForget = proof.forget;
+  const changeAsking = useCallback(
+    async <T,>(
+      action: string,
+      fn: () => Promise<MailcowResult<T>>,
+    ): Promise<MailcowResult<T> | null> => {
+      const result = await proofRun(action, fn, { fresh: true });
+      // The server used the confirmation up.
+      proofForget();
+      return result;
+    },
+    [proofRun, proofForget],
   );
 
   const open = useCallback((t: Tab, sel?: string) => {
@@ -247,6 +271,10 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
     revision,
     nowMs,
     change,
+    changeAsking,
+    asking: proof.asking,
+    openMail: onOpenMail,
+    mailChanged: () => onMailChanged?.(),
     toast,
     noteFailure,
     noteAnswer,

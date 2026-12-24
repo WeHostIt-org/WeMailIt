@@ -306,7 +306,9 @@ pub enum MailScope {
     CheckedBy(String),
     /// A single sign-on session of a person who linked a mailbox: only the
     /// accounts at the Mail Server (this IMAP fingerprint), whose passwords
-    /// the person gave themselves (Link Mailbox or Mailbox Login).
+    /// the person gave themselves (Link Mailbox or Mailbox Login), or an app
+    /// password WeMailIt made (Link To Me, or their own mailbox connected through
+    /// single sign-on).
     SingleSignOn(String),
 }
 

@@ -6171,3 +6171,63 @@ async fn administrators_test_a_saved_provider() {
     let r = a.post(&url, &json!({})).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
 }
+
+/// What the provider sent is remembered for the person's mailbox
+/// (`tests/sso_mail.rs`), also when it is not marked as verified: Authentik's
+/// default. Every sign-in brings it up to date.
+#[tokio::test]
+async fn a_sign_in_remembers_the_address_the_provider_sent() {
+    async fn sent(s: &TestServer) -> Vec<(String, Option<String>, bool)> {
+        s.state
+            .db()
+            .call(|c| {
+                Ok(c.query_map(
+                    "SELECT subject, address, email_verified FROM sso_mail_sign_ins",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+    let idp = FakeIdp::start().await;
+    let mut body = setup_body(&idp);
+    body["signInMethods"]["singleSignOn"]["providers"][0]["requireVerifiedEmail"] = json!(false);
+    let s = server_with(&idp, body).await;
+    let mut spec = Spec::person("sub-sam", "Sam@Example.net");
+    spec.email_verified = false;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(
+        sent(&s).await,
+        [(
+            "sub-sam".to_owned(),
+            Some("sam@example.net".to_owned()),
+            false
+        )]
+    );
+    // The provider set up at first connects nothing by itself.
+    session(&mut c).await;
+    let r = c
+        .post("/api/v1/account/single-sign-on-mailbox/check", &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_ne!(r.json()["state"], "connected", "{}", r.body);
+
+    // Another address at the provider later: the person keeps theirs.
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", "ceo@example.net")).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(
+        sent(&s).await,
+        [(
+            "sub-sam".to_owned(),
+            Some("ceo@example.net".to_owned()),
+            true
+        )]
+    );
+    let r = c.get("/api/v1/account/single-sign-on-mailbox").await;
+    assert_eq!(r.json()["address"], "sam@example.net", "{}", r.body);
+    assert_eq!(r.json()["state"], "no_mailbox", "{}", r.body);
+}

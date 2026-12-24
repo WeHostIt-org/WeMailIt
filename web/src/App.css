@@ -525,3 +525,19 @@
     display: none;
   }
 }
+
+.module-empty .icon.spin {
+  animation: module-spin var(--spin);
+}
+
+@keyframes module-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .module-empty .icon.spin {
+    animation: none;
+  }
+}

@@ -1113,6 +1113,31 @@ Tests: `people_can_block_and_allow_sign_in`, `people_block_in_mailcow_in_each_st
 `a_change_still_running_answers_running_and_records_later`,
 `a_mixed_case_mailbox_matches_its_person`.
 
+**Link To Me** (`api/link_to_me.rs`; its module docs give the order of the steps). An
+administrator's link is a `mail_account_links` row with `linked_by` set; the queries for a
+person's own mailbox leave those rows out, and `hidden_accounts` hides them as soon as the
+person is blocked or no longer an administrator. Every app password it asks Mailcow for has a
+row in `mailbox_app_passwords`, written **before** Mailcow is asked: `asked`, `in_use`,
+`ending` (to be turned off) and `ended`; it is only ever turned off in the Mailcow it was made
+in (`mailcow`) and under its own name. A new account gets its `mail_account_links` row, hidden,
+before the engine commits it (`OwnerHandle::before_account_added`), so a server that stops
+before the link is recorded leaves nothing that looks like the person's own mailbox.
+`link_to_me::tidy`, part of the housekeeping pass,
+ends the links of people who may not have them any more and turns off what is `ending` or was
+asked for more than 3 minutes ago, only while changes are allowed. Turning off is an edit to
+`active: 0`, never a delete. `tests/link_to_me.rs` runs it against the fake Mailcow together
+with the engine's fake IMAP server, which accepts exactly the app passwords made in the fake
+Mailcow (`FakeMailcow::server_with_imap`; `TestHooks::with_mailcow_ports` sends Mailcow's
+ports 993 and 587 to the fakes).
+
+**Mail For Single Sign-On People** (`api/sso_mail.rs`, `store/sso_mail.rs`) uses the same
+steps with `Kind::SingleSignOn` and `linked_by = 'single_sign_on'`. Whether a mailbox may be
+connected is decided in one place, `store::sso_mail::Facts::allowed`: before Mailcow is asked,
+and again in the transaction that records it. `sso_mail_sign_ins` holds the address each
+provider account sent at its last sign-in; `sso_mailboxes` binds the one connected mailbox of
+a person to the provider account (issuer, client id, subject) it was connected for.
+`tests/sso_mail.rs` covers it; the web fake is `web/src/api/fakeSsoMail.ts`.
+
 **Tests never contact a real Mailcow.** `tests/common/mailcowfake.rs` is a local HTTPS
 fake (127.0.0.1 with a test certificate trusted only through the engine's dev-only
 `test-support` hooks). The web tests (`web/src/admin/mailcow/MailcowPage.test.tsx`,

@@ -8,8 +8,8 @@ the sign-in page, see [Signing In](signing-in.md).
 > **What works today.** Local accounts with passwords, Mailbox Login, Single Sign-On
 > (OpenID Connect), sessions, the sign-in page, the recovery sign-in page, reading and
 > sending your own mail ([Sending Mail](sending.md)) and the administrator settings
-> API. People who sign in with Single Sign-On open mail once they have linked their
-> mailbox; see [Not Available Yet](#not-available-yet) for what is still missing.
+> API. People who sign in with Single Sign-On open mail once their mailbox is connected
+> or linked; see [Not Available Yet](#not-available-yet) for what is still missing.
 
 ## Sign-In Methods
 
@@ -20,7 +20,7 @@ one method must stay on.
 |---|---|---|
 | **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
 | **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
-| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way open mail only once they have linked a mailbox (see [Whose Mail a Session Opens](#whose-mail-a-session-opens)). |
+| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. With Mailcow, their mailbox can be connected without its password (see [Mail For Single Sign-On People](#mail-for-single-sign-on-people)); otherwise they open mail once they have linked a mailbox. |
 
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
@@ -162,7 +162,8 @@ its password:
   same answer as for a message that does not exist).
 - A session started with a WeMailIt password sees, and sends from, all of that
   person's accounts.
-- A single sign-on session opens mail only while the person has a linked (not hidden)
+- A single sign-on session opens mail only while the person has a connected mailbox
+  (see [Mail For Single Sign-On People](#mail-for-single-sign-on-people)) or a linked (not hidden)
   mailbox at the Mail Server's IMAP server with a saved password (see
   [Linking Your Own Mailbox](#linking-your-own-mailbox)); a saved password for any other
   account does not count. It then sees, and sends from, the accounts at the Mail
@@ -272,6 +273,12 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   does not wait for a link or unlink running in another window; if the two meet, the
   mailbox can end up shown without a saved password, which Replace Password (or the
   next Mailbox Login) mends.
+- **Mailboxes an administrator linked with Link To Me** (see
+  [Link To Me](install.md#link-to-me)) are separate: they do not count as the person's own
+  mailbox, are listed under `administratorMailboxes`, and Replace Password and Unlink above
+  answer `409` for them. They are unlinked with
+  `POST /api/v1/admin/mailcow/mailboxes/{address}/unlink-from-me`. The person whose mailbox
+  it is sees who can open it under `openedBy`.
 - Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
   `mail.mailbox_link_refused`.
 
@@ -428,8 +435,9 @@ other administrator is refused unless **Allow Administrators** is on
 **Second step.** After the provider, two-step verification applies as set in **Ask
 after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
 
-**Mail.** A single sign-on session opens mail only once the person has linked a mailbox
-with a saved password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
+**Mail.** A single sign-on session opens mail once the person's mailbox is connected (see
+[Mail For Single Sign-On People](#mail-for-single-sign-on-people)) or they have linked one
+with its password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
 otherwise every mail route answers `403`.
 
 ### Groups Decide Who Gets In
@@ -470,6 +478,75 @@ Linking your own account in Settings → Sign-In Methods needs one of the groups
 You". An administrator through the administrators group cannot change the choice to or
 from this one, the users group, or the issuer or client ID while groups decide. First
 Time Setup does not offer this choice.
+
+### Mail For Single Sign-On People
+
+With a connected Mailcow, a read-write key and changes allowed (see
+[Mailcow Control](install.md#mailcow-control)), WeMailIt can connect the mailbox of someone
+who signs in with a provider. Nobody types a mailbox password: Mailcow makes an app password
+that only WeMailIt knows, as for [Link To Me](install.md#link-to-me). It works with the
+default settings of Authentik.
+
+**Connect Mailboxes**, in the **Mail** card of [Change Provider](#change-provider), says who
+decides:
+
+| Choice | What happens |
+|---|---|
+| **Ask An Administrator** (default) | The person signs in and sees that their mail waits. An administrator presses **Connect Mailbox** in People on the Single Sign-On page. |
+| **Automatically** | The mailbox is connected when the person opens Mail after signing in. Only sign-ins from the moment you choose this count. |
+| **Off** | Nobody gets a mailbox by signing in. An administrator can still connect one. |
+
+**Think before choosing Automatically.** WeMailIt then trusts every address the provider
+sends, also when the provider does not mark it as verified (Authentik does not by default).
+Someone who can change their own email address at the provider could open a colleague's mail.
+Choose it only when people cannot change their own address there. The form asks you to tick
+that, and saving asks "Confirm It Is You".
+
+The administrator's word for that is recorded under Changes.
+
+People who signed in before you chose Automatically, or before you changed the **Email
+Claim**, have to sign in again first; Mail tells them so. What the provider sent under the
+old rule opens nothing.
+
+Which mailbox, always:
+
+- Only the mailbox whose address is exactly the person's WeMailIt address **and** the address
+  the provider sent at their last sign-in. An alias is not enough.
+- Never one that is another WeMailIt person's address or linked mailbox.
+- Never another one later: when the provider sends a new address, or another provider account
+  is linked to the person, the mailbox does not move by itself. An administrator can
+  connect it again, by the same rule for the address.
+- Never one whose sign-in is blocked, or that has IMAP off, in Mailcow.
+
+**Require A Verified Email Address** (under Who Gets In) is separate: it decides whether a
+new person gets an account. With Authentik's defaults it keeps new people out.
+
+**What the person sees.** Mail says how it stands: connecting, waiting for an administrator,
+no mailbox found, blocked, or that the mail server did not answer. It looks again once a
+minute and on **Check Again**. It never says whose an address is instead. Settings → Mail
+Accounts shows the mailbox with **Disconnect**.
+
+**Disconnecting.** The person (Settings → Mail Accounts) or an administrator (Single Sign-On
+page) can disconnect it. WeMailIt erases its app password and turns it off in Mailcow; no
+mail is deleted. It then does not connect by itself again. What the person disconnected they
+can connect again, unless an administrator presses **Keep Disconnected**; what an
+administrator disconnected only an administrator can. The
+connection also ends when the person is blocked, or their provider account is unlinked.
+Turning Single Sign-On off, or Connect Mailboxes to Off, ends no connection: an administrator
+can still disconnect each person.
+
+**When it does not work.** If Mailcow makes an app password that then does not work, WeMailIt
+turns it off and waits 15 minutes before it makes another by itself, each time longer, up to a
+day. **Connect Mailbox** on the Single Sign-On page does not wait.
+
+**Stopped working.** When the mail server no longer accepts the app password (turned off or
+deleted in Mailcow), Mail offers **Connect Again**, which makes a new one.
+
+Connecting, disconnecting, changing the setting, and an address that WeMailIt refused because
+it is somebody else's or not the one it should be, are listed under Changes in
+Administration → Mailcow. A recovery sign-in can do none of this.
+
+This has been tested against a stand-in for Mailcow, not yet against a real one.
 
 ### Administrators Group
 
@@ -595,14 +672,16 @@ Sign-On** in the side navigation (next to Two-Step Verification). It shows:
 - **People**: everyone who signs in with that provider, or whose link to it was
   removed and who has no link to any provider, with their status (**Linked**, with a
   **Re-Linked** tag for 7 days after a re-link; **Not Linked**; or **Re-Link Allowed**
-  with the days left) and their last single sign-on sign-in, then the people added who
+  with the days left), their **Mail** (connected or not, and why; see
+  [Mail For Single Sign-On People](#mail-for-single-sign-on-people)) and their last single
+  sign-on sign-in, then the people added who
   have not signed in yet (**Added · Not Signed In Yet**, with the days left and who
   added them). Disabled people are not listed. Each row has its action: **Remove
   Link**, **Allow Re-Link**, **Cancel Re-Link** or **Cancel** (an added person).
   **Add Person** is in the card's header while the provider is set to "Only People An
   Administrator Has Added".
 - A notice at the top while anyone is **Not Linked**, saying how many people cannot
-  sign in and why.
+  sign in and why, and one while people wait for their mail.
 
 ### Change Provider
 
@@ -612,7 +691,9 @@ Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; 
 never changes, also when the button name does), Scopes, This Provider Is On A Private
 Network, Email Claim, Who Gets In, Users Group, Administrators Group, Require A Verified Email
 Address and Allow Administrators To Sign In With Single Sign-On (a server setting, the
-same for every provider). Nothing changes until **Save**.
+same for every provider), and Connect Mailboxes (see
+[Mail For Single Sign-On People](#mail-for-single-sign-on-people)). Nothing changes until
+**Save**.
 
 - **The client secret** is never shown. It shows **Set** and **Replace Secret**; a new
   secret is sent only when one is typed there (**Show** and **Hide** reveal what was
@@ -631,8 +712,8 @@ same for every provider). Nothing changes until **Save**.
   had it through the old one, and the form says so first.
 - **Saving** (`PUT .../providers/{providerId}`) takes one of three paths. A change that
   touches nobody's access saves at once. A change of who can get in (email claim,
-  administrators group, require verified email, who gets in, turning Allow Administrators on) or turning
-  Private Network on asks "Confirm It Is You" first. A change that removes links (a new
+  administrators group, require verified email, who gets in, turning Allow Administrators on), turning
+  Private Network on or choosing Automatically under Connect Mailboxes asks "Confirm It Is You" first. A change that removes links (a new
   issuer or client id while people are linked) is answered `409` until it is
   acknowledged (`removeIdentityLinks: true`): the page shows the warning with the real
   count and the people who lose their link, the administrator ticks "I Understand…",
@@ -1770,10 +1851,10 @@ read-only.
   Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
   through the administrator settings API). It is not shown yet.
-- Mail for people signed in with Single Sign-On who have not linked a mailbox (their
-  sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
+- Mail for people signed in with Single Sign-On without their mailbox password when the mail
+  server is not a connected Mailcow (see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
 - More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
-  usable).
+  usable). Administrators can open more with [Link To Me](install.md#link-to-me).
 - An administrator linking another person to a single sign-on identity by hand (people
   link themselves, see [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself);
   administrators can re-link people whose link was removed, see

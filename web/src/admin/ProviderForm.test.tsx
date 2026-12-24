@@ -589,6 +589,27 @@ describe("administration: change provider", () => {
     // Stacked people rows keep their label.
     const table = screen.getByRole("table", { name: "People" });
     for (const cell of table.querySelectorAll("tbody td:nth-child(3)"))
+      expect(cell).toHaveAttribute("data-label", "Mail");
+    for (const cell of table.querySelectorAll("tbody td:nth-child(4)"))
       expect(cell).toHaveAttribute("data-label", "Last Sign-In");
+  });
+
+  it("connects mailboxes automatically only after the tick and Confirm It Is You", async () => {
+    const { fake } = await openForm();
+    const card = screen.getByRole("region", { name: "Mail" });
+    expect(within(card).getByRole("radio", { name: "Ask An Administrator" })).toBeChecked();
+    fireEvent.click(within(card).getByRole("radio", { name: "Automatically" }));
+    expect(within(card).getByText(/Whoever Has The Address Gets The Mailbox/)).toBeVisible();
+    const button = within(form()).getByRole("button", { name: "Save" });
+    expect(button).toBeDisabled();
+    fireEvent.click(within(card).getByRole("checkbox"));
+    expect(button).toBeEnabled();
+    save();
+    await confirmWithPassword();
+    await backOnPage();
+    expect(puts(fake).at(-1)?.request).toMatchObject({
+      mailAccess: "automatic",
+      mailAddressesTrusted: true,
+    });
   });
 });

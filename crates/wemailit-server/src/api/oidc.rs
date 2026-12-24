@@ -934,6 +934,11 @@ async fn finish(
                 tx.commit()?;
                 return refused("not_added");
             }
+            // Which mailbox is theirs is decided later, when they look at their
+            // mail (`sso_mail`): only for the account linked to them then.
+            let verified = who.email_verified && who.configured_email_verified;
+            let address = who.email.as_deref().filter(|e| is_ascii_email(e));
+            store::sso_mail::record_sign_in(&tx, user.id, &id, address, verified, now)?;
             let added = added || user.provisional;
             let relinked = relink.is_some();
             let opened = super::two_step::open_after_first_step(
