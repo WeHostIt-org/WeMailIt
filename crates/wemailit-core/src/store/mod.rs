@@ -764,19 +764,20 @@ impl Store {
         max: u32,
     ) -> Result<Option<AccountId>> {
         Ok(self
-            .insert_account_then(owner, config, max, |_| ())?
+            .insert_account_then(owner, config, max, |_| Ok(()))?
             .map(|(id, ())| id))
     }
 
     /// [`Self::insert_account`], calling `before_commit` with the new id while
     /// the account is not committed yet, so not visible to any other
-    /// connection; returns the id and what `before_commit` returned.
+    /// connection; returns the id and what `before_commit` returned. When it
+    /// fails, nothing is stored.
     pub fn insert_account_then<T>(
         &mut self,
         owner: &OwnerId,
         config: &AccountConfig,
         max: u32,
-        before_commit: impl FnOnce(AccountId) -> T,
+        before_commit: impl FnOnce(AccountId) -> Result<T>,
     ) -> Result<Option<(AccountId, T)>> {
         let tx = sql::write_tx(&self.conn)?;
         let count: i64 = tx.query_row(
@@ -793,7 +794,7 @@ impl Store {
             params![owner.as_str(), to_json(config)?, now()],
             |r| r.get(0),
         )?);
-        let before = before_commit(id);
+        let before = before_commit(id)?;
         tx.commit()?;
         Ok(Some((id, before)))
     }

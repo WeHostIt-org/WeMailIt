@@ -1110,7 +1110,11 @@ administrator's link is a `mail_account_links` row with `linked_by` set; the que
 person's own mailbox leave those rows out, and `hidden_accounts` hides them as soon as the
 person is blocked or no longer an administrator. Every app password it asks Mailcow for has a
 row in `mailbox_app_passwords`, written **before** Mailcow is asked: `asked`, `in_use`,
-`ending` (to be turned off) and `ended`. `link_to_me::tidy`, part of the housekeeping pass,
+`ending` (to be turned off) and `ended`; it is only ever turned off in the Mailcow it was made
+in (`mailcow`) and under its own name. A new account gets its `mail_account_links` row, hidden,
+before the engine commits it (`OwnerHandle::before_account_added`), so a server that stops
+before the link is recorded leaves nothing that looks like the person's own mailbox.
+`link_to_me::tidy`, part of the housekeeping pass,
 ends the links of people who may not have them any more and turns off what is `ending` or was
 asked for more than 3 minutes ago, only while changes are allowed. Turning off is an edit to
 `active: 0`, never a delete. `tests/link_to_me.rs` runs it against the fake Mailcow together

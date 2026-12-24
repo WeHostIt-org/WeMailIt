@@ -312,6 +312,21 @@ async fn refusals_ask_mailcow_for_no_app_password() {
     // Not a mailbox of this Mailcow.
     let r = link(&mut a, "nobody@example.com", false).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    // Each is recorded.
+    let audit = rig.audit("mailcow.mailbox.linked_to_me");
+    let said: Vec<_> = audit
+        .iter()
+        .map(|e| (e["result"].as_str().unwrap(), e["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("refused", "own_mailbox"),
+            ("refused", "sign_in_blocked"),
+            ("refused", "not_found")
+        ],
+        "{audit:?}"
+    );
     // The Mail Server is another server.
     rig.s.dir.sql(|c| {
         c.execute(
@@ -422,6 +437,7 @@ async fn unlink_hides_the_mailbox_and_turns_the_app_password_off() {
     assert_eq!(my_mail(&mut a).await, [SHARED]);
     assert_eq!(rig.asked(), 2);
     assert_eq!(rig.audit("mailcow.mailbox.unlinked_from_me").len(), 1);
+    assert_eq!(rig.audit("mailcow.app_password.turned_off").len(), 1);
     rig.assert_nothing_deleted();
 }
 
@@ -585,4 +601,163 @@ async fn links_end_with_the_administrators_role() {
     rig.s.state.housekeeping_pass().await;
     assert_eq!(rig.last_app_password()["active"], "0");
     rig.assert_nothing_deleted();
+}
+
+/// Runs `sql` in the server's database when an app password is about to be
+/// asked for: something that happens while a link runs.
+fn while_linking(rig: &Rig, sql: &str) {
+    let sql = format!(
+        "CREATE FUNCTION test_while_linking() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN {sql}; RETURN NEW; END $$;
+         CREATE TRIGGER test_while_linking AFTER INSERT ON mailbox_app_passwords
+             FOR EACH ROW EXECUTE FUNCTION test_while_linking()"
+    );
+    rig.s.dir.sql(move |c| c.batch(&sql).unwrap());
+}
+
+#[tokio::test]
+async fn a_link_cut_off_before_it_is_recorded_stays_hidden_and_is_tidied_up() {
+    let rig = Rig::start().await;
+    // What the database holds just before the link is recorded.
+    rig.s.dir.sql(|c| {
+        c.batch(
+            "CREATE TABLE test_seen (state TEXT, linked_by TEXT, passwords BIGINT);
+             CREATE FUNCTION test_see() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO test_seen
+                     SELECT l.state, l.linked_by,
+                            (SELECT count(*) FROM mail_secrets s
+                              WHERE s.owner = l.owner AND s.account = l.account_id)
+                       FROM mail_account_links l WHERE l.email = NEW.mailbox;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER test_see BEFORE UPDATE ON mailbox_app_passwords
+                 FOR EACH ROW WHEN (NEW.state = 'in_use') EXECUTE FUNCTION test_see()",
+        )
+        .unwrap();
+    });
+    let mut a = rig.admin().await;
+    linked(&mut a, SHARED, false).await;
+    let seen = rig.s.dir.sql(|c| {
+        c.query_map(
+            "SELECT state, linked_by, passwords FROM test_seen",
+            [],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(seen, [("unlinked".into(), "administrator".into(), 1)]);
+
+    // The server stopped there: exactly that is left.
+    rig.s.dir.sql(|c| {
+        c.batch(
+            "DROP TRIGGER test_see ON mailbox_app_passwords;
+             UPDATE mail_account_links SET state = 'unlinked', linked_at = NULL;
+             UPDATE mailbox_app_passwords SET state = 'asked', app_id = NULL",
+        )
+        .unwrap();
+    });
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
+    let mine = a.get("/api/v1/account/mailbox").await.json();
+    assert_eq!(mine["mailboxes"], json!([]), "{mine}");
+    assert_eq!(rig.last_app_password()["active"], 1);
+    rig.s.clock.advance(181);
+    rig.s.state.housekeeping_pass().await;
+    assert_eq!(rig.last_app_password()["active"], "0");
+    let left: i64 = rig.s.dir.sql(|c| {
+        c.query_row("SELECT count(*) FROM mail_secrets", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(left, 0, "the app password is erased here too");
+    assert_eq!(rig.audit("mailcow.app_password.turned_off").len(), 1);
+
+    // Linking again works, with the same account.
+    let mut a = rig.admin().await;
+    assert_eq!(access(&mut a, SHARED).await["state"], "none");
+    linked(&mut a, SHARED, false).await;
+    assert_eq!(my_mail(&mut a).await, [SHARED]);
+    rig.assert_nothing_deleted();
+}
+
+#[tokio::test]
+async fn nothing_is_linked_for_someone_signed_out_or_demoted_meanwhile() {
+    for (sql, reason) in [
+        ("DELETE FROM sessions", "signed_out"),
+        (
+            "UPDATE users SET role = 'user' WHERE role = 'administrator'",
+            "not_administrator",
+        ),
+    ] {
+        let rig = Rig::start().await;
+        let mut a = rig.admin().await;
+        a.confirm_password(ADMIN_PASSWORD).await;
+        while_linking(&rig, sql);
+        let r = link_unconfirmed(&mut a, SHARED, false).await;
+        assert_ne!(r.status, StatusCode::OK, "{reason}: {}", r.body);
+        let audit = rig.audit("mailcow.mailbox.linked_to_me");
+        assert_eq!(audit.len(), 1, "{audit:?}");
+        assert_eq!(audit[0]["result"], "refused", "{audit:?}");
+        assert_eq!(audit[0]["reason"], reason, "{audit:?}");
+        assert_eq!(audit[0]["appPassword"], "turned_off", "{audit:?}");
+        assert_eq!(rig.last_app_password()["active"], "0");
+        let mut a = rig.admin().await;
+        assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn an_app_password_is_never_turned_off_in_another_mailcow_or_under_another_name() {
+    let rig = Rig::start().await;
+    let mut a = rig.admin().await;
+    linked(&mut a, SHARED, false).await;
+    // Made in another Mailcow: this one's app password with that id is not it.
+    let set = |sql: &'static str| {
+        rig.s.dir.sql(move |c| {
+            c.execute(sql, wemailit_sql::params![]).unwrap();
+        });
+    };
+    set("UPDATE mailbox_app_passwords SET mailcow = 'https://other.example'");
+    let r = unlink(&mut a, SHARED).await;
+    assert_eq!(r.json(), json!({ "appPassword": "still_on" }), "{}", r.body);
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
+    rig.s.clock.advance(3600);
+    rig.s.state.housekeeping_pass().await;
+    assert_eq!(rig.last_app_password()["active"], 1);
+
+    // Another name than the one WeMailIt gave it.
+    let address = rig.mailcow.address();
+    rig.s.dir.sql(move |c| {
+        c.execute(
+            "UPDATE mailbox_app_passwords SET mailcow = ?1, app_name = 'WeMailIt: Other'",
+            wemailit_sql::params![address],
+        )
+        .unwrap();
+    });
+    rig.s.state.housekeeping_pass().await;
+    assert_eq!(rig.last_app_password()["active"], 1);
+    // Unlink said so, and recorded why.
+    let audit = rig.audit("mailcow.app_password.turned_off");
+    assert_eq!(audit[0]["result"], "refused", "{audit:?}");
+}
+
+#[tokio::test]
+async fn an_app_password_that_never_appears_is_given_up_and_recorded() {
+    let rig = Rig::start().await;
+    let mut a = rig.admin().await;
+    rig.mailcow.trouble(|t| t.lose_next_answer = true);
+    let r = link(&mut a, SHARED, false).await;
+    assert_eq!(r.code(), "mailcow_outcome_unknown", "{}", r.body);
+    rig.s.dir.sql(|c| {
+        c.execute(
+            "UPDATE mailbox_app_passwords SET app_name = 'WeMailIt: Never Made'",
+            wemailit_sql::params![],
+        )
+        .unwrap();
+    });
+    rig.s.clock.advance(181);
+    rig.s.state.housekeeping_pass().await;
+    let audit = rig.audit("mailcow.app_password.turned_off");
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0]["result"], "failed");
+    assert_eq!(audit[0]["reason"], "not_found");
 }

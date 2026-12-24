@@ -388,9 +388,14 @@ impl ServerHost {
         if !reaches {
             return false;
         }
-        secret_versions(&self.state, &started.owner)
+        // Unlinked, or its administrator is not one any more, meanwhile.
+        let shown = hidden_accounts(&self.state, &started.owner)
             .await
-            .is_ok_and(|v| v.contains(&(started.key.account.0, started.version)))
+            .is_ok_and(|h| !h.contains(&started.key.account.0));
+        shown
+            && secret_versions(&self.state, &started.owner)
+                .await
+                .is_ok_and(|v| v.contains(&(started.key.account.0, started.version)))
     }
 
     /// Ends when the sync that started as `started` is no longer allowed

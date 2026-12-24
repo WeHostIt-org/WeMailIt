@@ -303,7 +303,7 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
     notes.push(
       e.details.appPassword === "turned_off"
         ? "App password turned off in Mailcow"
-        : "App password still on in Mailcow; nobody has it",
+        : "Nobody has the app password; turning it off in Mailcow is listed separately",
     );
   }
   switch (result) {

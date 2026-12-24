@@ -291,7 +291,9 @@ you included.
   blocked or that has IMAP off, and when the Mail Server set in WeMailIt is not this Mailcow.
 - **When it fails**, nothing is kept: WeMailIt turns the app password off again. If Mailcow's
   answer was lost, WeMailIt looks for the app password by its name a few minutes later, or at
-  your next try, and turns it off.
+  your next try, and turns it off. The link is made only if you are still signed in and an
+  administrator when it finishes. Should the server stop in the middle, the mailbox stays
+  hidden and its app password is turned off after the next start.
 - **Unlink** (in Your Access or in Mail Accounts) hides the mailbox, erases WeMailIt's copy
   of the app password and turns it off in Mailcow. It works even with changes off or while
   Mailcow does not answer; the app password then stays on in Mailcow, though nobody has it,
@@ -303,9 +305,12 @@ you included.
   makes a new one.
 - **Links end with the role.** Blocking an administrator, or making them a user, takes their
   linked mailboxes away at once and turns the app passwords off.
-- Every link, failed link and unlink is listed under **Changes** and in the audit log
+- **Only WeMailIt's own app passwords.** WeMailIt turns an app password off only in the Mailcow
+  it was made in, and only while it still has the name WeMailIt gave it. If you rename one,
+  turn it off in Mailcow yourself.
+- Every link, refused or failed link and unlink is listed under **Changes** and in the audit log
   (`mailcow.mailbox.linked_to_me`, `mailcow.mailbox.unlinked_from_me`; app passwords turned
-  off in the background: `mailcow.app_password.turned_off`).
+  off, or that could not be: `mailcow.app_password.turned_off`).
 - Web client only for now: linked desktop apps do not get these mailboxes.
 
 ### First Start

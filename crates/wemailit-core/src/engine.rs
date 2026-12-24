@@ -2995,6 +2995,7 @@ impl Engine {
             owner,
             imap_only: None,
             hidden: None,
+            before_added: None,
         }
     }
 
@@ -3537,6 +3538,19 @@ pub(crate) struct Scope {
     /// When set, these accounts of the owner do not exist for this scope (see
     /// [`OwnerHandle::without_accounts`]).
     hidden: Option<Arc<[AccountId]>>,
+    /// Called with the id of an account [`Scope::add_account`] is about to
+    /// store (see [`OwnerHandle::before_account_added`]).
+    before_added: Option<BeforeAdded>,
+}
+
+/// The hook of [`OwnerHandle::before_account_added`].
+#[derive(Clone)]
+struct BeforeAdded(Arc<dyn Fn(AccountId) -> Result<()> + Send + Sync>);
+
+impl std::fmt::Debug for BeforeAdded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BeforeAdded")
+    }
 }
 
 /// Tests reach the engine's test accessors through a scope.
@@ -4354,6 +4368,7 @@ impl Scope {
     ) -> Result<Option<AccountId>> {
         let owner = self.owner.clone();
         let engine = self.engine.clone();
+        let before_added = self.before_added.clone();
         let inserted = self
             .db()
             .call(move |s| {
@@ -4366,9 +4381,13 @@ impl Scope {
                 // removal cannot leave the password behind. A fresh gate is
                 // always free; should one be held anyway, it is waited for below.
                 let Some((id, held)) = s.insert_account_then(&owner, &config, max, |id| {
-                    let gate = engine.gate(id).ok()?;
-                    let life = gate.gate.life.clone().try_write_owned().ok()?;
-                    Some((life, gate))
+                    if let Some(BeforeAdded(hook)) = &before_added {
+                        hook(id)?;
+                    }
+                    Ok(engine.gate(id).ok().and_then(|gate| {
+                        let life = gate.gate.life.clone().try_write_owned().ok()?;
+                        Some((life, gate))
+                    }))
                 })?
                 else {
                     return Ok(None);
@@ -6700,6 +6719,24 @@ impl OwnerHandle {
         if !hidden.is_empty() {
             self.scope.hidden = Some(Arc::from(hidden));
         }
+        self
+    }
+
+    /// This handle, calling `hook` with the new account's id whenever
+    /// [`OwnerHandle::add_account`] is about to store one: after its login was
+    /// checked, before the account is committed (visible to anyone) and before
+    /// its password is stored. When `hook` fails, nothing is stored. For a
+    /// host that keeps its own record of an account and must never have the
+    /// account without it, even when the process ends in between. `hook` may
+    /// have been called for an account that is then not stored. PostgreSQL never
+    /// uses that id again; SQLite may give it to the next account. It runs on
+    /// a blocking thread and must not call the engine.
+    #[must_use]
+    pub fn before_account_added(
+        mut self,
+        hook: impl Fn(AccountId) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.scope.before_added = Some(BeforeAdded(Arc::new(hook)));
         self
     }
 

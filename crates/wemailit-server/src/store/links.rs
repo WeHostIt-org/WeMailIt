@@ -102,7 +102,8 @@ pub fn account_link(conn: &Conn, owner: &str, account_id: i64) -> Result<Option<
 
 /// Records that `user` linked (or linked again) the account `account_id` of
 /// `owner` with the mailbox's password. Returns whether it was hidden before
-/// (shown again now).
+/// (shown again now). One linked with Link To Me until now is the person's own
+/// from here on: its app password waits to be turned off in Mailcow.
 ///
 /// # Errors
 ///
@@ -115,7 +116,64 @@ pub fn mark_linked(
     email: &str,
     now: i64,
 ) -> Result<bool> {
+    if account_link(conn, owner, account_id)?.is_some_and(|l| l.by_administrator) {
+        conn.execute(
+            "UPDATE mailbox_app_passwords
+                SET state = 'ending', changed_at = ?3, attempts = 0, next_try_at = ?3
+              WHERE user_id = ?1 AND lower(mailbox) = lower(?2)
+                AND state IN ('asked', 'in_use')",
+            params![user.id, email, now],
+        )?;
+    }
     mark_linked_by(conn, owner, account_id, user, email, "password", now)
+}
+
+/// Records, before the mail engine stores the new account `account_id` and its
+/// password, that Link To Me is adding it: hidden, and somebody else's mailbox,
+/// until [`mark_linked_to_administrator`] shows it together with its audit
+/// entry. A process that ends in between leaves a hidden account, never one
+/// that looks like the person's own.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn mark_being_linked_to_administrator(
+    conn: &Conn,
+    owner: &str,
+    account_id: i64,
+    user: &User,
+    email: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mail_account_links (owner, account_id, user_id, email, state, unlinked_at,
+                                         changed_at, linked_by)
+         VALUES (?1, ?2, ?3, ?4, 'unlinked', ?5, ?5, 'administrator')",
+        params![owner, account_id, user.id, email, now],
+    )?;
+    Ok(())
+}
+
+/// The hidden Link To Me accounts of `user_id` for `mailbox`, with their
+/// engine owner: a password still stored for one is left from a link that was
+/// cut off.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn hidden_administrator_accounts(
+    conn: &Conn,
+    user_id: i64,
+    mailbox: &str,
+) -> Result<Vec<(String, i64)>> {
+    Ok(conn.query_map(
+        "SELECT owner, account_id FROM mail_account_links
+          WHERE user_id = ?1 AND lower(email) = lower(?2)
+            AND linked_by = 'administrator' AND state = 'unlinked'
+          ORDER BY account_id",
+        params![user_id, mailbox],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 /// As [`mark_linked`], for Link To Me: linked by an administrator, through an
@@ -423,6 +481,8 @@ pub struct MailboxAppPassword {
     pub user_id: i64,
     /// The mailbox.
     pub mailbox: String,
+    /// The address of the Mailcow it was made in.
+    pub mailcow: String,
     /// Its name in Mailcow.
     pub app_name: String,
     /// Its id in Mailcow, once known.
@@ -442,10 +502,12 @@ fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<MailboxAp
         app_id: r.get(4)?,
         attempts: r.get(5)?,
         created_at: r.get(6)?,
+        mailcow: r.get(7)?,
     })
 }
 
-/// Remembers the app password `app_name` before Mailcow is asked for it.
+/// Remembers the app password `app_name` before the Mailcow at the address
+/// `mailcow` is asked for it.
 /// `retry_at`: from when the background may turn it off if it is still not
 /// known to be in use (the request that asked for it has long ended).
 ///
@@ -456,15 +518,16 @@ pub fn insert_app_password(
     conn: &Conn,
     user_id: i64,
     mailbox: &str,
+    mailcow: &str,
     app_name: &str,
     retry_at: i64,
     now: i64,
 ) -> Result<i64> {
     Ok(conn.query_row(
         "INSERT INTO mailbox_app_passwords
-             (user_id, mailbox, app_name, state, created_at, changed_at, next_try_at)
-         VALUES (?1, ?2, ?3, 'asked', ?4, ?4, ?5) RETURNING id",
-        params![user_id, mailbox, app_name, now, retry_at],
+             (user_id, mailbox, app_name, state, created_at, changed_at, next_try_at, mailcow)
+         VALUES (?1, ?2, ?3, 'asked', ?4, ?4, ?5, ?6) RETURNING id",
+        params![user_id, mailbox, app_name, now, retry_at, mailcow],
         |r| r.get(0),
     )?)
 }
@@ -495,7 +558,7 @@ pub fn open_app_passwords(
     mailbox: &str,
 ) -> Result<Vec<MailboxAppPassword>> {
     Ok(conn.query_map(
-        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at
+        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow
            FROM mailbox_app_passwords
           WHERE user_id = ?1 AND lower(mailbox) = lower(?2) AND state <> 'ended'
           ORDER BY id",
@@ -504,18 +567,24 @@ pub fn open_app_passwords(
     )?)
 }
 
-/// The app passwords the background may turn off now.
+/// The app passwords the background may turn off now in the Mailcow at the
+/// address `mailcow`. Those made in another one wait until it is set up again.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn app_passwords_to_end(conn: &Conn, now: i64, limit: i64) -> Result<Vec<MailboxAppPassword>> {
+pub fn app_passwords_to_end(
+    conn: &Conn,
+    mailcow: &str,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<MailboxAppPassword>> {
     Ok(conn.query_map(
-        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at
+        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow
            FROM mailbox_app_passwords
-          WHERE state IN ('asked', 'ending') AND next_try_at <= ?1
+          WHERE state IN ('asked', 'ending') AND next_try_at <= ?1 AND mailcow = ?3
           ORDER BY next_try_at, id LIMIT ?2",
-        params![now, limit],
+        params![now, limit, mailcow],
         app_password_row,
     )?)
 }

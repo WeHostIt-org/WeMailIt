@@ -18,9 +18,10 @@
 //!    lost is found and turned off later. It allows IMAP, SMTP, Sieve and DAV,
 //!    not POP3 or `ActiveSync` (D8).
 //! 4. The Mail Server must accept it (tried twice: Mailcow may need a moment).
-//!    Only then is the mailbox added, or the one linked earlier shown again.
+//!    Only then is the mailbox added, or the one linked earlier used again;
+//!    until step 5 it is hidden, also when the server stops in between.
 //! 5. The link and its audit entry are written in one transaction, only while
-//!    the actor is still an administrator. Any failure turns the app password
+//!    the actor is still signed in and an administrator. Any failure turns the app password
 //!    off again and keeps nothing.
 //!
 //! The work runs as its own task: closing the browser does not stop it. The
@@ -312,15 +313,39 @@ async fn list(
         .collect())
 }
 
+/// What [`turn_off`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// It was on, and is off now.
+    Now,
+    /// It was off already, or somebody deleted it in Mailcow.
+    Already,
+    /// Not there, but asked for a moment ago: Mailcow may still be making it.
+    /// Looked for again later.
+    Later,
+    /// Asked for, but it never appeared: not looked for any more.
+    NeverFound,
+}
+
+impl Off {
+    /// Whether it is certain that it does not work any more.
+    fn is_off(self) -> bool {
+        matches!(self, Self::Now | Self::Already)
+    }
+}
+
 /// Turns the app password of `row` off in Mailcow and records that in
-/// WeMailIt's table. `Ok(true)`: it was on and is off now. `Ok(false)`: it was
-/// off already, or Mailcow does not have it. The caller holds the mailbox's
-/// lock.
+/// WeMailIt's table. Refused for one made in another Mailcow, and for one that
+/// has another name now: it may not be the one WeMailIt made. The caller holds
+/// the mailbox's lock.
 async fn turn_off(
     state: &AppState,
     loaded: &Loaded,
     row: &MailboxAppPassword,
-) -> Result<bool, MailcowError> {
+) -> Result<Off, MailcowError> {
+    if row.mailcow != loaded.target.address().origin() {
+        return Err(MailcowError::Refused(client::not_accepted(409)));
+    }
     let found = list(state, loaded, &row.mailbox)
         .await?
         .into_iter()
@@ -332,10 +357,11 @@ async fn turn_off(
         .max_by_key(|a| (a.active, a.id));
     let now = state.clock().now();
     let id = row.id;
-    let turned_off = match found {
+    let outcome = match found {
         Some(app) if app.active => {
-            if !app.name_whole {
-                // The edit must send the name again; never one WeMailIt changed.
+            if !app.name_whole || app.name != row.app_name {
+                // The edit must send the name again; never one WeMailIt changed,
+                // and never one that is not WeMailIt's.
                 return Err(MailcowError::Refused(client::not_accepted(409)));
             }
             let body = json!({
@@ -348,26 +374,61 @@ async fn turn_off(
                 }
             });
             mailcow::write(state, loaded, Write::EditAppPassword, &body).await?;
-            true
+            Off::Now
         }
-        // Not there, but asked for a moment ago: Mailcow may still be making
-        // it. Looked for again later.
         None if row.app_id.is_none() && now < row.created_at + ASKED_SECONDS => {
             let next = row.created_at + ASKED_SECONDS;
             state
                 .db()
                 .call(move |c| slinks::app_password_ending(c, id, next, now))
                 .await?;
-            return Ok(false);
+            return Ok(Off::Later);
         }
-        // Off already, or not there.
-        Some(_) | None => false,
+        None if row.app_id.is_none() => Off::NeverFound,
+        Some(_) | None => Off::Already,
     };
     state
         .db()
         .call(move |c| slinks::app_password_ended(c, id, now))
         .await?;
-    Ok(turned_off)
+    Ok(outcome)
+}
+
+/// Records that the app password of `row` was turned off (`failed`: `None`), or
+/// why not. `who`: `None` for the background.
+async fn audit_turned_off(
+    state: &AppState,
+    who: Option<Actor>,
+    row: &MailboxAppPassword,
+    failed: Option<(&'static str, String)>,
+) -> anyhow::Result<()> {
+    let mut d = json!({ "target": row.mailbox, "name": row.app_name, "result": "done" });
+    if let Some((result, reason)) = failed {
+        d["result"] = result.into();
+        d["reason"] = reason.into();
+    }
+    let now = state.clock().now();
+    state
+        .db()
+        .call(move |c| {
+            store::audit(
+                c,
+                &NewAudit {
+                    actor_user_id: who.as_ref().map(|w| w.user_id),
+                    actor: who.as_ref().map_or(BACKGROUND_ACTOR, |w| w.email.as_str()),
+                    action: "mailcow.app_password.turned_off",
+                    client_ip: who.as_ref().map(|w| w.client_ip.as_str()),
+                    details: d,
+                },
+                now,
+            )
+        })
+        .await
+}
+
+/// The audit words for one that never appeared in Mailcow.
+fn never_found() -> (&'static str, String) {
+    ("failed", "not_found".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -402,7 +463,7 @@ async fn prepare(
     mailbox: String,
     input: &LinkToMeInput,
     loaded: Loaded,
-) -> ApiResult<Job> {
+) -> Result<Job, Failure> {
     let user = current.session.user.clone();
     let owner = mail::owner_of(&user.public_id)?;
     let guard = OwnerGuard::take(state, owner.as_str())?;
@@ -419,8 +480,11 @@ async fn prepare(
         })
         .await?;
     let own = || {
-        conflict(
-            "This is your own mailbox. Link it with its password under Settings, Mail Accounts.",
+        Failure::refused(
+            "own_mailbox",
+            conflict(
+                "This is your own mailbox. Link it with its password under Settings, Mail Accounts.",
+            ),
         )
     };
     if client::same_mailbox_any_form(&mailbox, &user.email) {
@@ -432,39 +496,50 @@ async fn prepare(
     if person.is_some_and(|p| p.user_id == user.id) {
         return Err(own());
     }
-    let server =
-        match server {
-            Some(MailServer::Mailcow { host })
-                if mailcow::mail_server_host(&host) == loaded.target.address().host() =>
-            {
-                MailServer::Mailcow { host }
-            }
-            _ => return Err(conflict(
-                "The Mail Server under Administration is not this Mailcow, so WeMailIt could not \
-                 open the mailbox.",
-            )),
-        };
+    let server = match server {
+        Some(MailServer::Mailcow { host })
+            if mailcow::mail_server_host(&host) == loaded.target.address().host() =>
+        {
+            MailServer::Mailcow { host }
+        }
+        _ => {
+            return Err(Failure::refused(
+                "another_mail_server",
+                conflict(
+                    "The Mail Server under Administration is not this Mailcow, so WeMailIt \
+                         could not open the mailbox.",
+                ),
+            ))
+        }
+    };
     if person.is_some() && !input.allowed {
-        return Err(field(
-            "allowed",
-            "required",
-            "Tick that you are allowed to open this mailbox.",
+        return Err(Failure::refused(
+            "not_ticked_as_allowed",
+            field(
+                "allowed",
+                "required",
+                "Tick that you are allowed to open this mailbox.",
+            ),
         ));
     }
     let person = person.map(|p| p.name.clone());
 
     let found = current_mailbox(state, &loaded, &mailbox)
         .await
-        .map_err(api_error)?;
+        .map_err(Failure::mailcow)?;
     if found.state != MailboxState::Allowed {
-        return Err(conflict(
-            "Sign-in is blocked for this mailbox, so WeMailIt could not open it. Allow sign-in \
-             first.",
+        return Err(Failure::refused(
+            "sign_in_blocked",
+            conflict(
+                "Sign-in is blocked for this mailbox, so WeMailIt could not open it. Allow \
+                 sign-in first.",
+            ),
         ));
     }
     if found.protocols.imap == Some(false) {
-        return Err(conflict(
-            "IMAP is off for this mailbox under Access By Protocol. Turn it on first.",
+        return Err(Failure::refused(
+            "imap_off",
+            conflict("IMAP is off for this mailbox under Access By Protocol. Turn it on first."),
         ));
     }
     // Mail sent from it carries the mailbox's name, not the administrator's.
@@ -480,7 +555,7 @@ async fn prepare(
         .for_owner(owner.clone())
         .accounts()
         .await
-        .map_err(|e| super::mail::mail_error(&e))?
+        .map_err(|e| Failure::from(super::mail::mail_error(&e)))?
         .into_iter()
         .find(|a| {
             client::same_mailbox_any_form(&a.config.email, &mailbox)
@@ -498,7 +573,10 @@ async fn prepare(
                 return Err(own());
             }
             if passwords.iter().any(|(p, _)| *p == id) {
-                return Err(conflict("This mailbox is already linked to you."));
+                return Err(Failure::refused(
+                    "already_linked",
+                    conflict("This mailbox is already linked to you."),
+                ));
             }
         }
     }
@@ -525,7 +603,41 @@ struct Failure {
     reason: String,
 }
 
+impl From<AppError> for Failure {
+    fn from(error: AppError) -> Self {
+        let (result, reason) = match &error {
+            AppError::Api { body, .. } => (
+                "refused",
+                serde_json::to_value(body.code)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            ),
+            AppError::Internal(_) => ("failed", "database".into()),
+        };
+        Self {
+            error,
+            result,
+            reason,
+        }
+    }
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Self::internal(e)
+    }
+}
+
 impl Failure {
+    fn refused(reason: &str, error: AppError) -> Self {
+        Self {
+            error,
+            result: "refused",
+            reason: reason.into(),
+        }
+    }
+
     fn mailcow(e: MailcowError) -> Self {
         let (result, reason) = e.audit();
         Self {
@@ -583,7 +695,9 @@ impl Job {
     /// Links, or records why not.
     async fn run(self) -> ApiResult<()> {
         let mut made = None;
-        let result = self.link(&mut made).await;
+        // Kept until a failed link's app password is off again.
+        let mut lock = None;
+        let result = self.link(&mut made, &mut lock).await;
         // The new mailbox is read, or its accounts are looked at again.
         self.state.stop_background_sync_of(&self.user.public_id);
         let Err(f) = result else {
@@ -593,6 +707,7 @@ impl Job {
             Some(row) => self.undo(row).await,
             None => None,
         };
+        drop(lock);
         let mut d = self.details();
         d["result"] = f.result.into();
         d["reason"] = f.reason.into();
@@ -628,7 +743,7 @@ impl Job {
             .await;
         match row {
             Ok(Some(row)) => match turn_off(&self.state, &self.loaded, &row).await {
-                Ok(_) => Some(true),
+                Ok(off) => Some(off.is_off()),
                 Err(e) => {
                     tracing::warn!(
                         reason = e.audit().1,
@@ -646,21 +761,25 @@ impl Job {
     }
 
     /// Steps 3 to 5 of the module docs. `made` is the row of an app password
-    /// that may be on in Mailcow and must be turned off after a failure.
-    async fn link(&self, made: &mut Option<i64>) -> Result<(), Failure> {
+    /// that may be on in Mailcow and must be turned off after a failure; `lock`
+    /// takes the mailbox's lock.
+    async fn link(
+        &self,
+        made: &mut Option<i64>,
+        lock: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), Failure> {
         let state = &self.state;
         let until = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
-        let Some(_lock) = state
+        *lock = state
             .mailcow()
             .lock_mailbox_until(&self.mailbox, until)
-            .await
-        else {
-            return Err(Failure {
-                error: conflict("This mailbox is being changed right now. Try again in a moment."),
-                result: "refused",
-                reason: "busy".into(),
-            });
-        };
+            .await;
+        if lock.is_none() {
+            return Err(Failure::refused(
+                "busy",
+                conflict("This mailbox is being changed right now. Try again in a moment."),
+            ));
+        }
 
         // What an earlier try or link left on.
         let (uid, mailbox) = (self.user.id, self.mailbox.clone());
@@ -689,10 +808,11 @@ impl Job {
         let now = state.clock().now();
         let name = app_name(&self.user, now);
         let (mailbox, n) = (self.mailbox.clone(), name.clone());
+        let at = self.loaded.target.address().origin();
         let row = state
             .db()
             .call(move |c| {
-                slinks::insert_app_password(c, uid, &mailbox, &n, now + ASKED_SECONDS, now)
+                slinks::insert_app_password(c, uid, &mailbox, &at, &n, now + ASKED_SECONDS, now)
             })
             .await
             .map_err(Failure::internal)?;
@@ -799,10 +919,28 @@ impl Job {
                 .await
                 .map_err(|_| Failure::mail_server());
         }
+        // Hidden from before it is there until `record` shows it, so a server
+        // that stops in between leaves nothing that looks like the
+        // administrator's own mailbox.
+        let (db, clock) = (state.db().clone(), state.clock().clone());
+        let (owner, user) = (self.owner.as_str().to_owned(), self.user.clone());
+        let mailbox = self.mailbox.clone();
         state
             .engine()
             .for_owner(self.owner.clone())
             .restricted_to_imap(&config.imap.fingerprint())
+            .before_account_added(move |id| {
+                let now = clock.now();
+                db.call_sync(|c| {
+                    slinks::mark_being_linked_to_administrator(
+                        c, &owner, id.0, &user, &mailbox, now,
+                    )
+                })
+                .map_err(|e| {
+                    tracing::error!(error = %e, "a mailbox being linked could not be recorded");
+                    wemailit_core::Error::Internal("the link could not be recorded".into())
+                })
+            })
             .add_account(config, secret)
             .await
             .map(|a| a.id)
@@ -812,8 +950,8 @@ impl Job {
             })
     }
 
-    /// The link and its audit entry, only while the actor is still an
-    /// administrator and the app password was not given up meanwhile.
+    /// The link and its audit entry, only while the actor is still signed in and
+    /// an administrator, and the app password was not given up meanwhile.
     async fn record(
         &self,
         row: i64,
@@ -825,32 +963,33 @@ impl Job {
         let (owner, mailbox) = (self.owner.as_str().to_owned(), self.mailbox.clone());
         let mut details = self.details();
         details["result"] = "done".into();
-        let linked = self
+        let refused = self
             .state
             .db()
             .call(move |c| {
                 let tx = store::write_tx(c)?;
+                if store::live_session_passive(&tx, &current.token_hash, now)?.is_none() {
+                    return Ok(Some(Failure::refused(
+                        "signed_out",
+                        AppError::unauthenticated(),
+                    )));
+                }
                 if !super::people::actor_still_administrator(&tx, &current)?
                     || !slinks::app_password_in_use(&tx, row, app_id, now)?
                 {
-                    return Ok(false);
+                    return Ok(Some(Failure::refused(
+                        "not_administrator",
+                        super::people::no_longer_administrator(),
+                    )));
                 }
                 slinks::mark_linked_to_administrator(&tx, &owner, account.0, &user, &mailbox, now)?;
                 audit_detail(&tx, &who, LINKED, details, now)?;
                 tx.commit()?;
-                Ok(true)
+                Ok(None)
             })
             .await
             .map_err(Failure::internal)?;
-        if linked {
-            Ok(())
-        } else {
-            Err(Failure {
-                error: super::people::no_longer_administrator(),
-                result: "refused",
-                reason: "not_administrator".into(),
-            })
-        }
+        refused.map_or(Ok(()), Err)
     }
 }
 
@@ -890,7 +1029,24 @@ pub async fn link_to_me(
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     throttle_hit(&state, Scope::MailboxLinkRequests, &current.session.user)?;
-    let job = prepare(&state, &current, ip, mailbox, &input, loaded).await?;
+    let job = match prepare(&state, &current, ip, mailbox.clone(), &input, loaded).await {
+        Ok(job) => job,
+        // Refused links are recorded too.
+        Err(f) => {
+            let who = actor(&current, ip);
+            let d = json!({
+                "target": mailbox,
+                "administrator": current.session.user.name,
+                "result": f.result,
+                "reason": f.reason,
+            });
+            state
+                .db()
+                .call(move |c| audit_detail(c, &who, LINKED, d, now))
+                .await?;
+            return Err(f.error);
+        }
+    };
     // One confirmation, one link (D3): requests sent together cannot share it.
     let hash = current.token_hash;
     if !state
@@ -925,6 +1081,39 @@ async fn may_change(state: &AppState) -> Option<Loaded> {
     let loaded = mailcow::load(state, false).await.ok()?;
     (loaded.control.changes_allowed && loaded.control.key_access == KeyAccess::ReadWrite)
         .then_some(loaded)
+}
+
+/// Unlink's second half: turns the app passwords `rows` of `mailbox` off in
+/// Mailcow, if it may, and records each. Returns whether all are off now.
+async fn turn_off_unlinked(
+    state: AppState,
+    who: Actor,
+    mailbox: String,
+    rows: Vec<MailboxAppPassword>,
+) -> anyhow::Result<bool> {
+    let Some(loaded) = may_change(&state).await else {
+        return Ok(false);
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let Some(_lock) = state.mailcow().lock_mailbox_until(&mailbox, until).await else {
+        return Ok(false);
+    };
+    let mut off = true;
+    for row in &rows {
+        let failed = match turn_off(&state, &loaded, row).await {
+            Ok(Off::Now) => None,
+            Ok(Off::Already) => continue,
+            Ok(Off::Later) => {
+                off = false;
+                continue;
+            }
+            Ok(Off::NeverFound) => Some(never_found()),
+            Err(e) => Some(e.audit()),
+        };
+        off &= failed.is_none();
+        audit_turned_off(&state, Some(who.clone()), row, failed).await?;
+    }
+    Ok(off)
 }
 
 /// Unlink: takes a mailbox linked with Link To Me out of your Mail. Always
@@ -962,7 +1151,10 @@ pub async fn unlink_from_me(
     let owner = mail::owner_of(&user.public_id)?;
     let _guard = OwnerGuard::take(&state, owner.as_str())?;
 
-    // Here first: hidden and erased in one transaction.
+    // Here first: hidden, erased and recorded in one transaction. What happens
+    // in Mailcow afterwards is recorded by itself.
+    let who = actor(&current, ip);
+    let by = who.clone();
     let (u, o, m) = (user.clone(), owner.as_str().to_owned(), mailbox.clone());
     let done = state
         .db()
@@ -984,11 +1176,23 @@ pub async fn unlink_from_me(
                 .into_iter()
                 .find(|p| client::same_mailbox(&p.mailbox, &m))
                 .map(|p| p.name);
+            if !mine.is_empty() {
+                let mut d = json!({
+                    "target": m,
+                    "result": "done",
+                    "administrator": u.name,
+                    "appPassword": "still_on",
+                });
+                if let Some(p) = person {
+                    d["person"] = p.into();
+                }
+                audit_detail(&tx, &by, UNLINKED, d, now)?;
+            }
             tx.commit()?;
-            Ok((!mine.is_empty()).then_some((mine, rows, person)))
+            Ok((!mine.is_empty()).then_some((mine, rows)))
         })
         .await?;
-    let Some((mine, rows, person)) = done else {
+    let Some((mine, rows)) = done else {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             ErrorCode::NotFound,
@@ -1003,37 +1207,10 @@ pub async fn unlink_from_me(
     }
 
     // Then in Mailcow, in a task: recorded whatever happens to the request.
-    let who = actor(&current, ip);
-    let st = state.clone();
-    let task = state.mailcow_change_tasks().spawn(async move {
-        let mut off = false;
-        if let Some(loaded) = may_change(&st).await {
-            let until = tokio::time::Instant::now() + Duration::from_secs(5);
-            if let Some(_lock) = st.mailcow().lock_mailbox_until(&mailbox, until).await {
-                off = true;
-                for row in &rows {
-                    if let Err(e) = turn_off(&st, &loaded, row).await {
-                        tracing::warn!(reason = e.audit().1, "Unlink left an app password on");
-                        off = false;
-                    }
-                }
-            }
-        }
-        let mut d = json!({
-            "target": mailbox,
-            "result": "done",
-            "administrator": user.name,
-            "appPassword": if off { "turned_off" } else { "still_on" },
-        });
-        if let Some(p) = person {
-            d["person"] = p.into();
-        }
-        let now = st.clock().now();
-        st.db()
-            .call(move |c| audit_detail(c, &who, UNLINKED, d, now))
-            .await?;
-        anyhow::Ok(off)
-    });
+    let task =
+        state
+            .mailcow_change_tasks()
+            .spawn(turn_off_unlinked(state.clone(), who, mailbox, rows));
     let off = match tokio::time::timeout_at(answer_by, task).await {
         Ok(Ok(off)) => off?,
         Ok(Err(e)) => {
@@ -1115,16 +1292,15 @@ pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
         state.stop_background_sync_of(&public_id);
     }
 
-    let rows = state
-        .db()
-        .call(move |c| slinks::app_passwords_to_end(c, now, TIDY_LIMIT))
-        .await?;
-    if rows.is_empty() {
-        return Ok(());
-    }
     let Some(loaded) = may_change(state).await else {
         return Ok(());
     };
+    let at = loaded.target.address().origin();
+    let a = at.clone();
+    let rows = state
+        .db()
+        .call(move |c| slinks::app_passwords_to_end(c, &a, now, TIDY_LIMIT))
+        .await?;
     for row in rows {
         let until = tokio::time::Instant::now() + Duration::from_secs(2);
         let Some(_lock) = state
@@ -1137,19 +1313,36 @@ pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
         // Again, now that nothing else changes this mailbox: a link that ran
         // may have put it to use, or turned it off.
         let (uid, mailbox, id) = (row.user_id, row.mailbox.clone(), row.id);
+        let a = at.clone();
         let still = state
             .db()
             .call(move |c| {
-                let due = slinks::app_passwords_to_end(c, now, i64::MAX)?;
-                Ok(due
+                let tx = store::write_tx(c)?;
+                let row = slinks::app_passwords_to_end(&tx, &a, now, i64::MAX)?
                     .into_iter()
-                    .find(|r| r.id == id && r.user_id == uid && r.mailbox == mailbox))
+                    .find(|r| r.id == id);
+                // Never put to use: its link was cut off, maybe after the
+                // hidden mailbox got the password.
+                if row.as_ref().is_some_and(|r| r.app_id.is_none()) {
+                    for (owner, account) in
+                        slinks::hidden_administrator_accounts(&tx, uid, &mailbox)?
+                    {
+                        store::delete_mail_account_secrets(&tx, &owner, account)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(row)
             })
             .await?;
         let Some(row) = still else { continue };
-        let (outcome, stop) = match turn_off(state, &loaded, &row).await {
-            Ok(false) => continue,
-            Ok(true) => (("done", None), false),
+        let (failed, stop) = match turn_off(state, &loaded, &row).await {
+            Ok(Off::Already | Off::Later) => continue,
+            Ok(Off::Now) => (None, false),
+            // Given up: always recorded.
+            Ok(Off::NeverFound) => {
+                audit_turned_off(state, None, &row, Some(never_found())).await?;
+                continue;
+            }
             Err(e) => {
                 let wait = 60_i64 << row.attempts.clamp(0, 8);
                 state
@@ -1157,34 +1350,12 @@ pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
                     .call(move |c| slinks::app_password_ending(c, id, now + wait, now))
                     .await?;
                 let stop = !matches!(e, MailcowError::Refused(_) | MailcowError::NotFound);
-                let (result, reason) = e.audit();
-                ((result, Some(reason)), stop)
+                (Some(e.audit()), stop)
             }
         };
         // The first failure is recorded, not every repeat.
-        if outcome.1.is_none() || row.attempts == 0 {
-            let mut d = json!({
-                "target": row.mailbox, "name": row.app_name, "result": outcome.0
-            });
-            if let Some(r) = outcome.1 {
-                d["reason"] = r.into();
-            }
-            state
-                .db()
-                .call(move |c| {
-                    store::audit(
-                        c,
-                        &NewAudit {
-                            actor_user_id: None,
-                            actor: BACKGROUND_ACTOR,
-                            action: "mailcow.app_password.turned_off",
-                            client_ip: None,
-                            details: d,
-                        },
-                        now,
-                    )
-                })
-                .await?;
+        if failed.is_none() || row.attempts == 0 {
+            audit_turned_off(state, None, &row, failed).await?;
         }
         if stop {
             break;
