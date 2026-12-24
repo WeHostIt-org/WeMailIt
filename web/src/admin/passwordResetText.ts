@@ -17,6 +17,8 @@ export function refusalText(status: PasswordLinkStatus): string {
       return `${status.name} is blocked. Unblock ${firstName(status.name)} first.`;
     case "administrator_from_recovery":
       return `${status.name} is an administrator. Not from the recovery sign-in: sign in normally, or use the server command make-password-link.`;
+    case "administrator_out_of_reach":
+      return `You are an administrator through a single sign-on group, and ${status.name} is an administrator who is not, so you cannot do this for them.`;
     case null:
       return "";
   }

@@ -41,6 +41,10 @@
 //!    only for the standard `email` claim, a configured claim other than `email`
 //!    must hold the same address as `email` (`email_claim_unverified`).
 //!
+//!    **Administrators group.** When the provider has one, the token's `groups`
+//!    claim gives the person the administrator role, or takes away a role it gave
+//!    ([`apply_admin_group`]), before the second step is decided.
+//!
 //!    **Re-link.** Before that, when no link matches and the token's standard
 //!    `email` claim (whatever claim the provider is set to read) is ASCII only,
 //!    with `email_verified` exactly `true` (whatever "require verified email"
@@ -464,6 +468,67 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
     }
 }
 
+/// The claim that lists the person's groups. Authentik sends it with the
+/// `profile` scope; for other providers an administrator adds it there.
+const GROUPS_CLAIM: &str = "groups";
+
+/// Whether the ID token says the person is in `group`: a list of names, or one
+/// name, compared exactly. A missing claim, or any other shape, says they are not.
+fn in_group(claims: &serde_json::Map<String, Value>, group: &str) -> bool {
+    match claims.get(GROUPS_CLAIM) {
+        Some(Value::Array(names)) => names.iter().any(|n| n.as_str() == Some(group)),
+        Some(Value::String(name)) => name == group,
+        _ => false,
+    }
+}
+
+/// The administrators group rule, at every sign-in through `prov` (in its
+/// transaction): someone in the group becomes an administrator, and someone who
+/// is one only through this provider's group and has left it is a person again.
+/// To let people keep the role after they leave the group, remove the second
+/// half. Returns the person as they are now.
+fn apply_admin_group(
+    tx: &wemailit_sql::Conn,
+    user: store::User,
+    prov: &StoredProvider,
+    claims: &serde_json::Map<String, Value>,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<store::User> {
+    let member = prov
+        .admin_group
+        .as_deref()
+        .is_some_and(|g| in_group(claims, g));
+    let through_group = user.sso_admin_provider.as_deref() == Some(prov.public_id.as_str());
+    let action = if member && user.role == Role::User {
+        if !store::give_group_administrator(tx, user.id, &prov.public_id, now)? {
+            return Ok(user);
+        }
+        "sso.administrator_given"
+    } else if through_group && !member {
+        store::take_group_administrators(tx, &prov.public_id, Some(user.id))?;
+        "sso.administrator_taken"
+    } else {
+        return Ok(user);
+    };
+    store::audit(
+        tx,
+        &NewAudit {
+            actor_user_id: Some(user.id),
+            actor: &user.email,
+            action,
+            client_ip: Some(ip),
+            details: serde_json::json!({
+                "provider": prov.slug,
+                "target": user.email,
+                "targetId": user.public_id,
+            }),
+        },
+        now,
+    )?;
+    store::user_by_id(tx, user.id)?.ok_or_else(|| anyhow::anyhow!("the person signing in is gone"))
+}
+
 /// Validates the ID token, refreshing the keys once for an unknown `kid`.
 async fn validate(
     state: &AppState,
@@ -662,6 +727,7 @@ async fn finish(
     );
     let st = state.clone();
     let max_people = state.oidc().options().max_people;
+    let ip_for_tx = ip_text.clone();
     let outcome = state
         .db()
         .call(move |c| {
@@ -777,7 +843,19 @@ async fn finish(
             if user.disabled {
                 return refused("disabled");
             }
-            if user.role == Role::Administrator && !allow_admins {
+            // Not with a re-link that still waits for its second step: the
+            // link is not theirs yet. The next sign-in decides.
+            let user = if relink.is_none() {
+                apply_admin_group(&tx, user, &prov, &claims, &ip_for_tx, now)?
+            } else {
+                user
+            };
+            // An administrator through this provider's own group needs no
+            // "Allow Administrators"; every other administrator does.
+            if user.role == Role::Administrator
+                && !allow_admins
+                && user.sso_admin_provider.as_deref() != Some(prov.public_id.as_str())
+            {
                 return refused("administrator");
             }
             if relink.is_none() {

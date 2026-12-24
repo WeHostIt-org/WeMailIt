@@ -44,6 +44,14 @@
 //! invitations cancelled, whether "Confirm It Is You" is needed), so the page
 //! never guesses.
 //!
+//! # Test Connection
+//!
+//! [`test_provider`] fetches a saved provider's discovery document and signing
+//! keys as First Time Setup does (`super::setup::test_issuer`) and answers with
+//! the same fixed outcome. The client id and secret are not sent and nothing is
+//! stored, so it needs no "Confirm It Is You"; the recovery sign-in is refused.
+//! Recorded as `sso.provider_tested`.
+//!
 //! # Remove Link
 //!
 //! [`remove_link`] removes one person's link to one provider, keeps it in the
@@ -94,6 +102,7 @@ use super::admin::{audit_admin, same_issuer, sign_in_view, SaveContext};
 use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{ApiJson, ClientIp};
+use super::setup::TestSsoResponse;
 use crate::settings::{
     is_ascii_email, normalize_email, FieldError, NewPeoplePolicy, SecretString, SignInMethodsInput,
     SignInMethodsView, SingleSignOnInput, SsoProviderInput, SsoProviderType,
@@ -192,6 +201,9 @@ pub struct SsoProviderPeople {
     pub scopes: Vec<String>,
     /// The claim that holds the person's email address.
     pub email_claim: String,
+    /// The group at the provider whose members are administrators; `null` when
+    /// none is set.
+    pub admin_group: Option<String>,
     /// Who gets in.
     pub new_people: NewPeoplePolicy,
     /// Require a verified email address (re-link always does).
@@ -366,6 +378,7 @@ fn page(
                 client_id: p.client_id,
                 scopes: p.scopes,
                 email_claim: p.email_claim,
+                admin_group: p.admin_group,
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -535,6 +548,9 @@ pub async fn allow_relink(
                     ErrorCode::Conflict,
                     "You cannot allow yourself to re-link. Ask another administrator.",
                 )));
+            }
+            if store::out_of_group_reach(&tx, current.session.user.id, &target)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
             }
             // From the recovery sign-in, never an administrator (owner's
             // decision, security review H1): re-linking an administrator to
@@ -751,8 +767,8 @@ pub async fn cancel_relink(
 // Change Provider, Remove Provider
 // ---------------------------------------------------------------------------
 
-/// One provider's settings as the Change Provider form sends them. The
-/// Administrators group and the button order are kept as they are.
+/// One provider's settings as the Change Provider form sends them. The button
+/// order is kept as it is.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // the form's checkboxes, as sent
@@ -777,6 +793,11 @@ pub struct ProviderChangeInput {
     pub scopes: Vec<String>,
     /// The claim that holds the email address.
     pub email_claim: String,
+    /// The group at the provider whose members are administrators. An empty
+    /// string removes it; omit or `null` to keep the stored one. Any change
+    /// takes the role at once from everyone who had it through the old group.
+    #[serde(default)]
+    pub admin_group: Option<String>,
     /// Who gets in.
     pub new_people: NewPeoplePolicy,
     /// Require a verified email address to create a person (also one an
@@ -917,6 +938,9 @@ fn changed_input(
     p.client_secret = body.client_secret;
     p.scopes = body.scopes;
     p.email_claim = Some(body.email_claim);
+    if body.admin_group.is_some() {
+        p.admin_group = body.admin_group;
+    }
     p.new_people = body.new_people;
     p.require_verified_email = body.require_verified_email;
     p.private_network = body.private_network;
@@ -974,16 +998,16 @@ fn provider_diff(
 /// provider's identity links and ends every single sign-on session: refused
 /// with `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer
 /// needs the client secret again (`422 resend_required` on `clientSecret`).
-/// Changing the issuer or client id, the email claim, "require verified
-/// email", who gets in, or turning on "Allow Administrators" or "private
+/// Changing the issuer or client id, the email claim, the administrators group,
+/// "require verified email", who gets in, or turning on "Allow Administrators" or "private
 /// network" needs a fresh "Confirm It Is You" (checked after the `409`; the
 /// same rules as `PUT /admin/settings/sign-in`). With `version`, a provider
 /// changed by someone else since the form was opened is refused (`409`). A
 /// change of the issuer, client id, email claim or who gets in cancels the
 /// provider's invitations; of the issuer, client id or email claim, its
 /// permissions to re-link. Field errors name the form's fields (`buttonName`,
-/// `issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as
-/// `sso.provider_changed` (never the secret).
+/// `issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,
+/// `adminGroup`). Recorded as `sso.provider_changed` (never the secret).
 #[utoipa::path(
     put,
     path = "/admin/single-sign-on/providers/{providerId}",
@@ -997,7 +1021,7 @@ fn provider_diff(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
-        (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
+        (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`, or you are an administrator through a provider's group and the change sets or changes such a group, or the issuer or client id of a provider with one; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -1017,6 +1041,9 @@ pub async fn change_provider(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(old) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1038,6 +1065,11 @@ pub async fn change_provider(
                 Ok(cfg) => cfg,
                 Err(fields) => return Ok(Err(AppError::validation(form_fields(fields, index)))),
             };
+            if let Some(refused) =
+                super::admin::refuse_new_group(&tx, current.session.user.id, &cfg)?
+            {
+                return Ok(Err(refused));
+            }
             let checks = super::admin::save_checks(&tx, &before, &cfg)?;
             let diff = provider_diff(&old, &cfg.providers[index], &checks);
             if checks.links_at_risk > 0 && !acknowledged {
@@ -1187,6 +1219,87 @@ pub async fn check_provider(
     Ok(Json(effects))
 }
 
+/// Test a saved provider: its discovery document and signing keys.
+///
+/// Fetches both with the same rules as a sign-in and answers with the same
+/// outcomes as `POST /setup/sso/test`. The client id and secret are not sent and
+/// nothing is stored. One test at a time per administrator, two server-wide; ten
+/// per administrator, ten per client address and a hundred server-wide per 15
+/// minutes. Recorded as `sso.provider_tested`, also when the client goes away
+/// before the answer.
+#[utoipa::path(
+    post,
+    path = "/admin/single-sign-on/providers/{providerId}/test",
+    tag = "admin",
+    security(("session" = [], "csrf" = [])),
+    params(("providerId" = String, Path, description = "Provider id from `GET /admin/single-sign-on`")),
+    responses(
+        (status = 200, description = "What was found (also when the provider cannot be used)", body = TestSsoResponse),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such provider", body = ApiError),
+        (status = 429, description = "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)", body = ApiError),
+    )
+)]
+pub async fn test_provider(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    current: CurrentSession,
+    Path(provider_id): Path<String>,
+) -> ApiResult<Json<TestSsoResponse>> {
+    super::admin::refuse_from_recovery(&current, "single sign-on providers")?;
+    let Some(p) = state.db().call(move |c| provider(c, &provider_id)).await? else {
+        return Err(not_found("provider"));
+    };
+    // The claim and limits of the setup checks, which end with setup: here per
+    // administrator, so signing in again does not start a new count.
+    let user = current.session.user.id;
+    let mut key = [0_u8; 32];
+    key[..8].copy_from_slice(&user.to_be_bytes());
+    let Some(claim) = state.claim_setup_detection(key) else {
+        return Err(super::setup::check_busy());
+    };
+    super::setup::hit_detection_limits(&state, &format!("user:{user}"), ip)?;
+
+    let public_url_set = state.public_origin().is_some();
+    // A task of its own (at most about 30 seconds): the audit row is written and
+    // the claim held to the end even when the client goes away.
+    let outcome = tokio::spawn(async move {
+        let _claim = claim;
+        let (outcome, host) = super::setup::test_issuer(&state, &p.issuer, p.private_network).await;
+        let now = state.clock().now();
+        let ip = ip.to_string();
+        state
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                audit_admin(
+                    &tx,
+                    &current,
+                    &ip,
+                    "sso.provider_tested",
+                    serde_json::json!({
+                        "provider": p.slug,
+                        "host": host,
+                        "privateNetwork": p.private_network,
+                        "outcome": outcome,
+                    }),
+                    now,
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok::<_, AppError>(outcome)
+    })
+    .await
+    .map_err(|_| AppError::Internal(anyhow::anyhow!("the test ended without an answer")))??;
+    Ok(Json(TestSsoResponse {
+        outcome,
+        public_url_set,
+    }))
+}
+
 /// Remove a provider: its button leaves the sign-in page, its identity links,
 /// permissions to re-link and invitations are deleted, and everyone signed in
 /// with it is signed out, the administrator making the change too when their own
@@ -1229,6 +1342,9 @@ pub async fn remove_provider(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(old) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1330,7 +1446,7 @@ pub async fn remove_provider(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
-        (status = 409, description = "`conflict`: this person is not linked to this provider, or it is your own link", body = ApiError),
+        (status = 409, description = "`conflict`: this person is not linked to this provider, it is your own link, or, as an administrator through a provider's group, that of an administrator who is not", body = ApiError),
     )
 )]
 pub async fn remove_link(
@@ -1350,6 +1466,9 @@ pub async fn remove_link(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(p) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1362,6 +1481,9 @@ pub async fn remove_link(
                     ErrorCode::Conflict,
                     "You cannot remove your own link. Ask another administrator.",
                 )));
+            }
+            if store::out_of_group_reach(&tx, current.session.user.id, &target)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
             }
             let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)?
             else {
@@ -1381,6 +1503,8 @@ pub async fn remove_link(
                     "target": target.email,
                     "targetId": target.public_id,
                     "sessionsEnded": ended,
+                    "administratorTaken":
+                        target.sso_admin_provider.as_deref() == Some(p.public_id.as_str()),
                 }),
                 now,
             )?;

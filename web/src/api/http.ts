@@ -46,7 +46,6 @@ import {
   type ApiClients,
   type AuthClient,
   type ChangePasswordResult,
-  type CheckResult,
   type CodeProblem,
   type DetectedService,
   type DetectFinding,
@@ -242,7 +241,10 @@ import {
   type SetupSessionResult,
   type SetupStatus,
   type SignInMethods,
+  type SsoTestOutcome,
   type SsoTestRequest,
+  type SsoTestResult,
+  type TestProviderResult,
 } from "./types.ts";
 import type {
   BlockOutcome,
@@ -1002,14 +1004,35 @@ function parseDetection(body: unknown): MailDetection | null {
   return { host, outcome, imap, smtp, sieve, dav };
 }
 
-/** 501 → not available yet; 422 → the server's message for the field. */
-function checkResult(reply: Reply, what: string): CheckResult {
-  if (reply.status === 501) return { kind: "notAvailable", message: errorMessage(reply.body) };
-  if (reply.status === 422) {
-    const field = errorFields(reply.body)[0];
-    return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+const SSO_TEST_OUTCOMES: readonly SsoTestOutcome[] = [
+  "connected",
+  "address_not_allowed",
+  "unreachable",
+  "timed_out",
+  "not_found",
+  "not_a_provider",
+  "issuer_differs",
+  "not_supported",
+  "keys_unavailable",
+  "no_signing_keys",
+];
+
+/** A 200 `TestSsoResponse` or a 429 `rate_limited`; null for any other answer. */
+function ssoTestAnswer(
+  reply: Reply,
+): Extract<SsoTestResult, { kind: "done" | "throttled" }> | null {
+  if (reply.status === 200 && isObject(reply.body)) {
+    const found = reply.body.outcome;
+    const outcome = SSO_TEST_OUTCOMES.find((o) => o === found);
+    if (outcome) return { kind: "done", outcome, publicUrlSet: reply.body.publicUrlSet !== false };
   }
-  throw unexpected(reply, what);
+  if (reply.status === 429)
+    return {
+      kind: "throttled",
+      retryAfterSeconds: retryAfter(reply),
+      message: errorMessage(reply.body),
+    };
+  return null;
 }
 
 class HttpSetupClient implements SetupClient {
@@ -1125,10 +1148,25 @@ class HttpSetupClient implements SetupClient {
     throw unexpected(reply, "Looking up the mail settings");
   }
 
-  /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */
-  async testSso(request: SsoTestRequest): Promise<CheckResult> {
+  /**
+   * POST /setup/sso/test { type, issuer? } → 200 `TestSsoResponse`; 422 (`issuer`); 429
+   * `rate_limited` (busy or too many); 401 / 403 (enter the code again); 409
+   * `setup_completed`.
+   */
+  async testSso(request: SsoTestRequest): Promise<SsoTestResult> {
     const reply = await this.http.request("POST", "/setup/sso/test", "setup", request);
-    return checkResult(reply, "Testing the provider");
+    const answer = ssoTestAnswer(reply);
+    if (answer) return answer;
+    if (reply.status === 422) {
+      const field = errorFields(reply.body)[0];
+      return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+    }
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    throw unexpected(reply, "Testing the provider");
   }
 
   /**
@@ -1766,6 +1804,19 @@ class HttpAdminClient implements AdminClient {
     throw accountFailure(reply, "Checking the provider");
   }
 
+  /** POST …/providers/{p}/test → 200 `TestSsoResponse`; 429 busy or too many; 404. */
+  async testProvider(providerId: string): Promise<TestProviderResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/test`,
+      "session",
+    );
+    const answer = ssoTestAnswer(reply);
+    if (answer) return answer;
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Testing the provider");
+  }
+
   /**
    * POST …/providers/{p}/remove { removeIdentityLinks, expectedLinkedPeople? } → 200 the
    * page [needs proof]; 409 `links_at_risk` it has links and they were not agreed to, or
@@ -2165,6 +2216,7 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
     privateNetwork: change.privateNetwork,
     allowAdministrators: change.allowAdministrators,
   };
+  if (change.adminGroup !== undefined) body.adminGroup = change.adminGroup;
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
   if (withSecret && change.version !== undefined) body.version = change.version;

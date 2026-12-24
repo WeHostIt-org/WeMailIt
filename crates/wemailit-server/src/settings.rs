@@ -793,8 +793,12 @@ pub struct SsoProviderInput {
     /// It Is You" and withdraws its permissions to re-link.
     #[serde(default)]
     pub email_claim: Option<String>,
-    /// Administrators group. Optional. Stored only: single sign-on never makes
-    /// anyone an administrator, whatever groups the provider reports.
+    /// Administrators group. Optional. Whoever the provider says is in it (the
+    /// ID token's `groups` claim, compared exactly) becomes an administrator when
+    /// they sign in with it, and stops being one at their next sign-in after they
+    /// leave it. Not somebody with a WeMailIt password. Changing it on an existing
+    /// provider needs a fresh "Confirm It Is You" and takes the role from
+    /// everyone who had it through the old group.
     #[serde(default)]
     pub admin_group: Option<String>,
     /// Default `create_automatically`. Changing it on an existing provider needs
@@ -833,9 +837,9 @@ pub struct SingleSignOnInput {
     #[serde(default)]
     pub providers: Vec<SsoProviderInput>,
     /// Let administrators sign in through single sign-on. Default `false`: a
-    /// single sign-on identity linked to an administrator is refused. Single
-    /// sign-on never makes anyone an administrator. Turning it on needs a fresh
-    /// "Confirm It Is You".
+    /// single sign-on identity linked to an administrator is refused, except one
+    /// who is an administrator through that provider's administrators group.
+    /// Turning it on needs a fresh "Confirm It Is You".
     #[serde(default)]
     pub allow_administrators: bool,
     /// Accept that this change deletes single sign-on identity links. Changing
@@ -1048,14 +1052,19 @@ fn validate_providers(
 
 /// The issuer URL: fixed for Google, otherwise an `https` URL without a query and
 /// without the discovery-document suffix.
-fn provider_issuer(errors: &mut Errors, pf: &str, p: &SsoProviderInput) -> String {
-    if p.provider_type == SsoProviderType::Google {
-        match p.issuer.as_deref().map(str::trim) {
+pub(crate) fn provider_issuer(
+    errors: &mut Errors,
+    field: &str,
+    provider_type: SsoProviderType,
+    issuer: Option<&str>,
+) -> String {
+    if provider_type == SsoProviderType::Google {
+        match issuer.map(str::trim) {
             None | Some("") => GOOGLE_ISSUER.to_owned(),
             Some(s) if s.trim_end_matches('/') == GOOGLE_ISSUER => GOOGLE_ISSUER.to_owned(),
             Some(_) => {
                 errors.add(
-                    format!("{pf}.issuer"),
+                    field,
                     "fixed",
                     "Google uses a fixed issuer; leave this empty.",
                 );
@@ -1063,11 +1072,10 @@ fn provider_issuer(errors: &mut Errors, pf: &str, p: &SsoProviderInput) -> Strin
             }
         }
     } else {
-        let raw = p.issuer.as_deref().unwrap_or("");
-        match https_url(errors, &format!("{pf}.issuer"), raw) {
+        match https_url(errors, field, issuer.unwrap_or("")) {
             Some(u) if u.query().is_some() => {
                 errors.add(
-                    format!("{pf}.issuer"),
+                    field,
                     "invalid",
                     "The issuer address must not contain a ? query.",
                 );
@@ -1136,7 +1144,12 @@ fn validate_provider(
         );
     }
 
-    let issuer = provider_issuer(errors, pf, p);
+    let issuer = provider_issuer(
+        errors,
+        &format!("{pf}.issuer"),
+        p.provider_type,
+        p.issuer.as_deref(),
+    );
 
     let client_id = p.client_id.trim().to_owned();
     if client_id.is_empty() {
@@ -1245,7 +1258,7 @@ pub struct SsoProviderView {
     pub scopes: Vec<String>,
     /// Email claim.
     pub email_claim: String,
-    /// Administrators group. Stored only; never grants the administrator role.
+    /// Administrators group: whoever is in it is an administrator.
     pub admin_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,

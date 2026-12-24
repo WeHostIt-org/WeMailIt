@@ -7,6 +7,7 @@ import { describedBy } from "../aria.ts";
 import { FieldError, Result, SecretInput } from "../controls.tsx";
 import { FIELD, type FieldErrors, type ProviderDraft } from "./model.ts";
 import { PRESET_ORDER, PRESETS, slugify } from "./presets.ts";
+import { SSO_TEST_TEXTS } from "./ssoTestTexts.ts";
 
 interface ProviderCardProps {
   provider: ProviderDraft;
@@ -15,6 +16,8 @@ interface ProviderCardProps {
   errors: FieldErrors;
   onChange: (change: (p: ProviderDraft) => ProviderDraft) => void;
   onRemove: () => void;
+  /** The setup session ended: the Setup Code is needed again. */
+  onSessionExpired: () => void;
 }
 
 function TestOutcome({ provider }: { provider: ProviderDraft }) {
@@ -32,18 +35,54 @@ function TestOutcome({ provider }: { provider: ProviderDraft }) {
       );
     case "done": {
       const r = test.result;
-      if (r.kind === "notAvailable")
-        return (
-          <Result tone="info">
-            <strong>Testing Is Not Available Yet.</strong> This server cannot test providers yet.
-            The settings are saved as entered.
-          </Result>
-        );
-      return (
-        <Result tone="bad">
-          <strong>Check The Issuer.</strong> {r.message}
-        </Result>
-      );
+      switch (r.kind) {
+        case "done": {
+          const [title, text] = SSO_TEST_TEXTS[r.outcome];
+          return (
+            <>
+              <Result tone={r.outcome === "connected" ? "ok" : "bad"}>
+                <strong>{title}</strong> {text}
+              </Result>
+              {!r.publicUrlSet && (
+                <Result tone="bad">
+                  <strong>This Server Needs Its Public Address.</strong> Nobody can sign in through
+                  a provider until <code>WEMAILIT_PUBLIC_URL</code> is set to the address people use
+                  and the server is restarted.
+                </Result>
+              )}
+            </>
+          );
+        }
+        case "invalid":
+          return (
+            <Result tone="bad">
+              <strong>Check The Issuer.</strong> {r.message}
+            </Result>
+          );
+        case "throttled":
+          return (
+            <Result tone="info">
+              <strong>
+                {r.retryAfterSeconds < 60 ? "Try Again Shortly." : "Try Again Later."}
+              </strong>{" "}
+              {r.message} Your settings can still be saved.
+            </Result>
+          );
+        case "sessionExpired":
+          return (
+            <Result tone="bad">
+              <strong>The Setup Session Has Ended.</strong> Go back to Welcome and enter the Setup
+              Code again; your other choices are kept.
+            </Result>
+          );
+        case "alreadyComplete":
+          return (
+            <Result tone="info">
+              <strong>Setup Is Already Complete.</strong> Someone finished setting up this server.
+              Reload this page to sign in.
+            </Result>
+          );
+      }
     }
   }
 }
@@ -56,6 +95,7 @@ export function ProviderCard({
   errors,
   onChange,
   onRemove,
+  onSessionExpired,
 }: ProviderCardProps) {
   const setup = useSetupClient();
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
@@ -118,6 +158,7 @@ export function ProviderCard({
       onChange((current) =>
         current.test.kind === "busy" ? { ...current, test: { kind: "done", result } } : current,
       );
+      if (result.kind === "sessionExpired") onSessionExpired();
     } catch {
       onChange((current) =>
         current.test.kind === "busy"
@@ -300,7 +341,7 @@ export function ProviderCard({
             </div>
             <p className="help" id={`${ids.redirect}-h`}>
               Add this address to the allowed redirect URLs in your provider. It is fixed when setup
-              is saved, so you can register it now, before single sign-on is available.
+              is saved.
             </p>
           </div>
 
@@ -368,7 +409,8 @@ export function ProviderCard({
               />
               <FieldError id={`${ids.admins}-err`} message={errors[ids.admins]} />
               <p className="help" id={`${ids.admins}-h`}>
-                Members of this group in the groups claim become WeMailIt administrators.
+                People in this group at your provider become administrators when they sign in, and
+                stop being one at their next sign-in after they leave it.
               </p>
             </div>
           </div>
@@ -442,7 +484,7 @@ export function ProviderCard({
               Test Connection
             </button>
             <span className="help">
-              Will check discovery and signing keys. Not available yet in this version.
+              Checks the issuer and its signing keys, not the client ID and secret.
             </span>
           </div>
           <div role="status" aria-live="polite">

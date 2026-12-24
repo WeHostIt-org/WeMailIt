@@ -1713,7 +1713,7 @@ describe("contract with api/openapi.json", () => {
     expect(await fake.twoStep.getPending()).toBeNull();
     expectContract(fake);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
-      200, 200, 401, 401, 200, 200, 200, 200, 200, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204,
+      200, 200, 401, 401, 200, 200, 200, 200, 200, 422, 200, 200, 422, 422, 202, 409, 401, 200, 204,
       401,
     ]);
   });
@@ -2607,6 +2607,17 @@ describe("contract with api/openapi.json", () => {
       privateNetwork: provider.privateNetwork,
       allowAdministrators: page.allowAdministrators,
     };
+    expect(provider.adminGroup).toBeNull();
+    expect(await admin.testProvider(pid)).toEqual({
+      kind: "done",
+      outcome: "connected",
+      publicUrlSet: true,
+    });
+    expect(await admin.testProvider("no-such-provider")).toEqual({ kind: "notFound" });
+    expect(await admin.checkProvider(pid, { ...base, adminGroup: "admins" })).toMatchObject({
+      kind: "ok",
+      effects: { confirmRequired: true },
+    });
     // The dry run: nothing saved, never a secret.
     const moved = { ...base, issuer: "https://sso.example.test/realms/new" };
     expect(await admin.checkProvider(pid, moved)).toMatchObject({

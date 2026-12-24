@@ -11,7 +11,6 @@
  */
 
 import type {
-  CheckResult,
   DetectResult,
   Endpoint,
   FieldProblem,
@@ -20,6 +19,7 @@ import type {
   SetupCompleteRequest,
   SignInMethods,
   SsoProviderType,
+  SsoTestResult,
   Theme,
   TransportSecurity,
   TwoStepPolicy,
@@ -76,7 +76,7 @@ export interface ProviderDraft {
   adminGroup: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
-  test: AsyncCheck<CheckResult>;
+  test: AsyncCheck<SsoTestResult>;
 }
 
 export type TwoStepRule = TwoStepPolicy;
@@ -720,21 +720,17 @@ export function buildCompleteRequest(state: WebSetupState, theme: Theme): SetupC
   };
 }
 
-/**
- * The sign-in page these choices produce, for the live preview. It shows what this
- * version of the server offers: Mailbox Login and single sign-on are saved but not
- * available yet, so they appear as they will on the real page.
- */
+/** The sign-in page these choices produce, for the live preview. */
 export function previewMethods(state: WebSetupState): SignInMethods {
   return {
     local: state.local.on ? "on" : "off",
-    mailbox: state.mailbox.on ? "notAvailable" : "off",
+    mailbox: state.mailbox.on ? "on" : "off",
     mailboxDomains: state.mailbox.domains,
     sso: state.sso.on
       ? state.sso.providers.map((p) => ({
           id: String(p.key),
           name: providerLabel(p),
-          available: false,
+          available: true,
         }))
       : [],
   };

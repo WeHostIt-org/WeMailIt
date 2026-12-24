@@ -17,7 +17,9 @@ export type PasswordLinkRefusal =
   | "no_password"
   | "blocked"
   /** An administrator, from the recovery sign-in (security review H1). */
-  | "administrator_from_recovery";
+  | "administrator_from_recovery"
+  /** You are an administrator through a single sign-on group, they are not. */
+  | "administrator_out_of_reach";
 
 /** Wire: `OpenPasswordLink`. */
 export interface OpenPasswordLink {

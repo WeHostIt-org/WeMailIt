@@ -3159,6 +3159,9 @@ pub async fn admin_remove(
                     "You cannot remove your own keys from the recovery sign-in. Sign in normally to do this.",
                 )));
             }
+            if store::out_of_group_reach(&tx, admin.id, &user)? {
+                return Ok(Err(super::admin::group_administrator_refused()));
+            }
             let Some(key) =
                 pk::by_public_id(&tx, user.id, &key_id)?.filter(|k| k.removed_at.is_none())
             else {
