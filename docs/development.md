@@ -2461,7 +2461,7 @@ To try the real thing, build the UI and run `wemailit-server` (see
 ### Installable Web App
 
 `web/public/` holds the manifest (`manifest.webmanifest`), the icons (`icons/`, made by
-`node scripts/gen-placeholder-icons.mjs`), the service worker (`sw.js`) and its offline
+`node scripts/gen-icons.mjs` from the artwork in `assets/brand`), the service worker (`sw.js`) and its offline
 page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
 `web/public/fonts/press-start-2p/` holds the sign-in wordmark's font (Press Start 2P,
 WOFF2, converted from the upstream TTF without changing its tables) and its licence
@@ -2562,8 +2562,8 @@ cargo tauri dev     # runs `pnpm dev` in web/ and opens the app
 cargo tauri build   # NSIS on Windows; .deb and AppImage on Linux
 ```
 
-The icons in `apps/desktop/src-tauri/icons` are generated placeholders
-(`node scripts/gen-placeholder-icons.mjs`); replace them with real artwork.
+The icons in `apps/desktop/src-tauri/icons` and `web/public/icons` are written by
+`node scripts/gen-icons.mjs` from the artwork in `assets/brand`.
 
 **Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
