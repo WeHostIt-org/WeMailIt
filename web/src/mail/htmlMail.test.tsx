@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
@@ -58,6 +58,26 @@ describe("HTML mail (server mail)", () => {
     const fetched = fake.exchanges.map((e) => e.path);
     expect(fetched).toContain("/mail/messages/m2/body");
     expect(fetched.some((p) => p.endsWith("/html") || p.endsWith("/images"))).toBe(false);
+  });
+
+  it("asks for the dark page in the dark theme, and follows a change of theme", async () => {
+    // Set in Appearance on this device, as the app keeps it.
+    window.localStorage.setItem("wemailit.theme", "dark");
+    try {
+      await open(/Welcome to the Test Mailbox/);
+      const shown = () => within(reader()).findByTitle("Message From Test Sender");
+      expect(await shown()).toHaveAttribute("src", "/api/v1/mail/messages/m2/html?dark=true");
+      expect(await shown()).toHaveAttribute("sandbox", HTML_FRAME_SANDBOX);
+      act(() => {
+        document.documentElement.setAttribute("data-theme", "light");
+      });
+      await waitFor(async () => {
+        expect(await shown()).toHaveAttribute("src", "/api/v1/mail/messages/m2/html");
+      });
+    } finally {
+      window.localStorage.removeItem("wemailit.theme");
+      document.documentElement.removeAttribute("data-theme");
+    }
   });
 
   it("shows the plain text with a notice when the HTML cannot be shown safely", async () => {

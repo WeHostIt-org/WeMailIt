@@ -827,6 +827,9 @@ describe("pictures in mail: the desktop app", () => {
     expect(mailFrameUrl("12", convert, false, { inside: true })).toBe(
       "wemailit-mail://localhost/12-inside",
     );
+    expect(mailFrameUrl("12", convert, true, { inside: true, dark: true })).toBe(
+      "wemailit-mail://localhost/12-images-inside-dark",
+    );
     expect(mailFrameUrl("../12", convert, false, { large: true })).toBeNull();
   });
 
