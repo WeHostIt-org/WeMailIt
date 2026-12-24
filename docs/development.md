@@ -276,7 +276,12 @@ sync_in_progress`; a Sync of another account or of a folder waits for it (presse
   returns, so no sync outlives the server. Candidates are the accounts of people with
   a live standard session (`local_accounts` or `mailbox_login`; recovery and SSO
   sessions never) whose `last_seen_at` is within `ACTIVE_WINDOW_SECONDS` (30 minutes;
-  `store::recent_mail_sessions`), limited to what those sessions' `MailScope` opens,
+  `store::recent_mail_sessions`), or that have a mail window in view: `sync_status`
+  notes the session in `AppState::open_windows` (`background::OpenWindows`, in memory,
+  by token hash, `OPEN_WINDOW_SECONDS` 3 minutes) without touching `last_seen_at`, and a
+  window that was not open before makes the loop read its candidates at once. A first
+  sync is spread over `FIRST_SYNC_SPREAD` (10 seconds). Candidates are limited to what
+  those sessions' `MailScope` opens,
   with the stored password's version as the credential token (no stored password: not
   ready); a database error while listing the active people is `CandidatesUnavailable`
   (the schedule is kept as it was), while one person whose stored passwords or
@@ -393,7 +398,7 @@ folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
 
   **Search On The Mail Server** (`api/mail_search.rs`, `POST /mail/search/server`, body
   `ServerSearchRequest { accountId, folderId?, includeJunkAndTrash?, q?, from?, sentTo?,
-  subject?, since?, before?, unread?, flagged?, limit? }`, days as `YYYY-MM-DD`). Only
+subject?, since?, before?, unread?, flagged?, limit? }`, days as `YYYY-MM-DD`). Only
   when the person presses the button, one account per request (D22). Checks in order:
   the person's `Policies::mail_server_search` window (20 per 10 minutes, before the
   body is read; `429 rate_limited`), the account and folder are the person's (else the
@@ -411,7 +416,7 @@ folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
 
   **Opening a hit that is not downloaded** (`POST /mail/search/server/open`, body
   `OpenServerHitRequest { folderId, uidvalidity, uid }`, answer `OpenedServerHitView {
-  messageId, conversationId }`; desktop `mail_search_server_open`): counted against
+messageId, conversationId }`; desktop `mail_search_server_open`): counted against
   `Policies::mail_action`; the folder must be the person's (else the same `404`, before
   any connection); a `uidvalidity` that is not the stored one is refused (`refused`,
   "search again after the next sync"); a message stored already is answered without a
@@ -430,8 +435,8 @@ folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
   `store/saved_searches.rs`, SQLite migration 35 / PostgreSQL 14 `saved_searches`):
   `GET /mail/saved-searches` (`items` listed by name, `removed` the latest removal
   first, `max` 20), `POST /mail/saved-searches` (`{ name, query }`), `PUT
-  /mail/saved-searches/{savedSearchId}` (`{ name?, query? }`), `POST
-  .../{savedSearchId}/remove` and `.../restore`. Every statement has `owner = ?`; ids of
+/mail/saved-searches/{savedSearchId}` (`{ name?, query? }`), `POST
+.../{savedSearchId}/remove` and `.../restore`. Every statement has `owner = ?`; ids of
   another person are `404`. A name is 1 to 60 characters; a query is words, scope and
   filters only (at most 4 KiB as JSON, its folders at most `SEARCH_MAX_FILTER_FOLDERS`
   and each the person's), never results or counts. At most 20 listed (`name`
@@ -2001,12 +2006,26 @@ http://wemailit-mail.localhost wemailit-mail://localhost` and nothing else.
 
 **Layout and accessibility.** No script measures the document, so the frame has a
 fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
-(`resize: vertical`). The document is always light (mail is designed for a light page);
-in the dark theme the frame is a light panel with a border. The frame's `title` is
+(`resize: vertical`). In the dark theme the frame asks for a dark document (below). The frame's `title` is
 "Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
 the message header.
 
-**Not built**: a switch between the formatted and the plain-text version. "Always Load
+**Dark theme** (`wemailit-core/src/frame_dark.rs`). With `?dark=true` (desktop: the
+`-dark` suffix) the document is `Page::Dark`: the class `wm-dark` on `<html>` turns the
+one fixed style sheet dark (so the policy keeps its single hash), and `darken` changes the
+colours in the sanitiser's output. It runs after the sanitiser and does not replace any of
+it: it reads only the shape the sanitiser writes, copies everything but colours, and writes
+only `#rrggbb` values it computed. Light backgrounds are turned over (white becomes the
+page) and kept dark enough for the page's text; dark ones stay. Text keeps its colour when
+its contrast with the background it is on is at least 4.5, else it is made lighter until it
+is. Text the sender hid in its background's colour stays hidden, borders are turned over,
+and pictures are not changed (a dark logo on a see-through background can be hard to see).
+A body it cannot read is shown on the light page. Nothing about the sandbox, the policy or
+the outcome cache differs, and the theme is never sent to the sender. The page picks it with
+`useDarkTheme` (`preferences/useDarkTheme.ts`); a change of theme loads the document again.
+
+**Not built**: a switch between the formatted and the plain-text version, or back to the
+sender's own colours in the dark theme. "Always Load
 From This Sender" and the pictures sent inside a message: see [Pictures In
 Mail](#pictures-in-mail).
 
@@ -2214,7 +2233,7 @@ anything else; the list takes a `PictureListSlot` (2 per person, 4 on the server
 mail_busy` beyond); like every mail read, a `GET` whose `Sec-Fetch-Site` is not
 `same-origin` is `403` (`mail::is_own_read`); another person's ids answer exactly like
 missing ones. The frame
-routes take `?large=true` and `?inside=true`. Additions and removals are audited without
+routes take `?large=true`, `?inside=true` and `?dark=true` (the dark theme). Additions and removals are audited without
 the address.
 
 **Desktop** (`commands/pictures.rs`): `mail_pictures`, `mail_trust_sender`,
@@ -2225,7 +2244,7 @@ asks for a folder (`rfd`) and writes each picture with `write_new_file`: a tempo
 in that folder, marked as from the internet, then `persist_noclobber`, so an existing
 file is never replaced (` (2)`… up to 100 tries) and nothing is written outside the
 folder (the target's parent must be the folder). The frame scheme takes the suffixes
-`-images`, `-large`, `-inside` in that order only (`mail_frame.rs`).
+`-images`, `-large`, `-inside`, `-dark` in that order only (`mail_frame.rs`).
 
 **Web** (`mail/pictures.ts`, `mail/PicturesView.tsx`, `ReadingPane.tsx` `PicturedContent`,
 `settings/TrustedSendersCard.tsx`): the strips (large, could not be shown, Junk, trusted
@@ -2464,7 +2483,7 @@ To try the real thing, build the UI and run `wemailit-server` (see
 ### Installable Web App
 
 `web/public/` holds the manifest (`manifest.webmanifest`), the icons (`icons/`, made by
-`node scripts/gen-placeholder-icons.mjs`), the service worker (`sw.js`) and its offline
+`node scripts/gen-icons.mjs` from the artwork in `assets/brand`), the service worker (`sw.js`) and its offline
 page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
 `web/public/fonts/press-start-2p/` holds the sign-in wordmark's font (Press Start 2P,
 WOFF2, converted from the upstream TTF without changing its tables) and its licence
@@ -2565,8 +2584,8 @@ cargo tauri dev     # runs `pnpm dev` in web/ and opens the app
 cargo tauri build   # NSIS on Windows; .deb and AppImage on Linux
 ```
 
-The icons in `apps/desktop/src-tauri/icons` are generated placeholders
-(`node scripts/gen-placeholder-icons.mjs`); replace them with real artwork.
+The icons in `apps/desktop/src-tauri/icons` and `web/public/icons` are written by
+`node scripts/gen-icons.mjs` from the artwork in `assets/brand`.
 
 **Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
@@ -2913,8 +2932,8 @@ for one route of the server and returns that route's result shape:
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
 pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
-[Load Images](#load-images)), followed by `-large` (Show Large Pictures) and `-inside`
-(Show Pictures Sent Inside) in that order (see [Pictures In Mail](#pictures-in-mail)).
+[Load Images](#load-images)), followed by `-large` (Show Large Pictures), `-inside`
+(Show Pictures Sent Inside) and `-dark` (the dark theme) in that order (see [Pictures In Mail](#pictures-in-mail)).
 
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a
@@ -4748,7 +4767,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_accounts_per_owner`                                                             | 20                                                                                                                                                    | `add_account` beyond it is `busy`, before any connection.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `max_messages_per_account`                                                           | 250 000                                                                                                                                               | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored.                                        |
 | `max_connections` / `max_connections_per_owner`                                      | 64 / 4                                                                                                                                                | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `max_watchers` / `max_watchers_per_owner`                                            | 64 / 8 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`)                                      | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this).                                                                                                   |
+| `max_watchers` / `max_watchers_per_owner`                                            | 256 / 32 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`)                                      | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this).                                                                                                   |
 | `max_verify_connections`                                                             | 8                                                                                                                                                     | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other.                                                                                                                                                                                                                                                                                                                     |
 | `connection_wait`                                                                    | 10 s                                                                                                                                                  | How long an operation waits for a connection slot before `busy`.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `account_checks_per_owner` / `account_check_interval`                                | 5 / 1 min                                                                                                                                             | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything.                                                                                                                                                                                                                                                                                                   |
@@ -4909,7 +4928,7 @@ Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
   (`Watches<K>`, pure like `Schedule`) starts a watcher only once a sync of the
   account (background, or pressed: `ManualSyncs::synced`) worked with the credential
   token the watcher would start with (`Watches::synced`), at most
-  `BackgroundSyncConfig::max_watchers` (default `MAX_WATCHERS`, 64; 0 turns watching
+  `BackgroundSyncConfig::max_watchers` (default `MAX_WATCHERS`, 256; 0 turns watching
   off), and stops those whose account left, was parked, turned not ready or got
   another credential, by its `WatchStopper` (dropping it stops too). The hosts'
   `watch` runs `OwnerHandle::watch_inbox(account, control)` after the same checks as
@@ -4958,7 +4977,7 @@ Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
   `2 × max_watchers` is never full and one account's flood cannot push out
   another's) and `Schedule::changed(key, now, own)` notes the change (`Entry::change`,
   the latest) and makes the account due after `watch_debounce` (2 s), never sooner
-  than `watch_min_gap` (30 s) after its last sync (background, or pressed:
+  than `watch_min_gap` (10 s) after its last sync (background, or pressed:
   `manual_synced` sets `last_end` too) or after `own`; a parked, not-ready or failing
   account keeps its wait. The noted change is cleared only by a background sync that
   started after it and worked; until then every background sync that ends `Synced` or

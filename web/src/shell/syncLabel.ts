@@ -1,11 +1,24 @@
 import { clock } from "../mail/format.ts";
 import type { SourceStatus } from "../mail/model.ts";
 import type { IconName } from "../ui/Icon.tsx";
-import type { SyncState } from "./SyncChip.tsx";
+import type { SyncControl, SyncState } from "./SyncChip.tsx";
 import type { BackgroundSync } from "./useSyncStatus.ts";
 
+/** The button that syncs every account now (top bar and phone). */
+export const SEND_AND_RECEIVE = "Send And Receive";
+
+/** Its tooltip: the key where there is one, and that new mail also comes by itself. */
+export function sendReceiveTip(
+  sync: Pick<SyncControl, "online" | "background">,
+  key?: string,
+): string {
+  const name = key ? `${SEND_AND_RECEIVE} (${key})` : SEND_AND_RECEIVE;
+  if (sync.online === false) return `${name}. Offline. Press to try once.`;
+  return sync.background?.intervalMinutes ? `${name}. New mail also arrives by itself.` : name;
+}
+
 /**
- * The Sync button's tooltip: "Sync Now", and when mail syncs by itself how often and
+ * The sync chip's tooltip: "Sync Now", and when mail syncs by itself how often and
  * when next ("Sync Now. Syncs every 15 minutes; next at 10:35.").
  */
 export function backgroundTip(background: BackgroundSync | null | undefined): string {

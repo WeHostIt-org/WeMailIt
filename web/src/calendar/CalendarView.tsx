@@ -691,7 +691,7 @@ export function CalendarView({
           if (now.state !== "running") break;
           if (Date.now() - began >= giveUpMs) {
             setSyncError(
-              `The calendar sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The events here are as of the last sync; press Sync to ask again.`,
+              `The calendar sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The events here are as of the last sync; press Send And Receive to ask again.`,
             );
             setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
             setSyncsEnded((n) => n + 1);
@@ -3386,7 +3386,7 @@ function wholeWindow({
         icon="cloudOff"
         tone="warn"
         title="You Are Offline"
-        text="Calendars sync together with your mail once the connection is back, or when you press Sync."
+        text="Calendars sync together with your mail once the connection is back, or when you press Send And Receive."
       />
     );
   return (

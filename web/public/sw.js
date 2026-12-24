@@ -27,7 +27,7 @@
 "use strict";
 
 const CACHE_PREFIX = "wemailit-shell-";
-const CACHE_VERSION = "1";
+const CACHE_VERSION = "2";
 const CACHE = CACHE_PREFIX + CACHE_VERSION;
 const OFFLINE_PAGE = "/offline.html";
 const OFFLINE_FILES = [OFFLINE_PAGE, "/offline.css"];

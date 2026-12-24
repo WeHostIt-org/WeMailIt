@@ -119,8 +119,8 @@ function AccountCard({
                 <strong>
                   Could not reach {a.imap.host} on {syncWhen(state.at, now)}.
                 </strong>{" "}
-                It may be a short outage: press Sync again later. If it keeps happening, check the
-                Server Settings.
+                It may be a short outage: press Send And Receive again later. If it keeps happening,
+                check the Server Settings.
               </p>
             </div>
           </div>
@@ -274,8 +274,8 @@ export function AccountsPage({
             Accounts
           </h1>
           <p className="lede">
-            The mail accounts on this computer. WeMailIt syncs them when you press Sync in the mail
-            window.
+            The mail accounts on this computer. WeMailIt syncs them when you press Send And Receive
+            in the mail window.
           </p>
         </div>
         {list.length > 0 && (
@@ -298,7 +298,7 @@ export function AccountsPage({
             setDialog(null);
             askFocus(`acct-${saved.id}-pw`);
             toast(
-              `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+              `Password saved for ${saved.email}. Press Send And Receive in the mail window to download new mail.`,
             );
             onChanged();
           }}
@@ -316,7 +316,7 @@ export function AccountsPage({
             askFocus(`acct-${saved.id}-srv`);
             toast(
               mailRemoved
-                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it from ${saved.imap.host}.`
+                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Send And Receive to download it from ${saved.imap.host}.`
                 : `Server settings saved for ${saved.email}. The downloaded mail was kept.`,
             );
             onChanged();

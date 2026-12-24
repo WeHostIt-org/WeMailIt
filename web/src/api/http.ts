@@ -618,6 +618,7 @@ export function frameQuery(options: FrameOptions | undefined): string {
   const params: string[] = [];
   if (options?.large === true) params.push("large=true");
   if (options?.inside === true) params.push("inside=true");
+  if (options?.dark === true) params.push("dark=true");
   return params.length > 0 ? `?${params.join("&")}` : "";
 }
 

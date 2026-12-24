@@ -13,7 +13,7 @@ import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import type { PasswordNeeded, SyncControl } from "./SyncChip.tsx";
-import { backgroundTip, serverLabel } from "./syncLabel.ts";
+import { SEND_AND_RECEIVE, sendReceiveTip, serverLabel } from "./syncLabel.ts";
 import type { DrawerButton, SearchBox } from "./TopBar.tsx";
 
 /**
@@ -80,11 +80,11 @@ export function PhoneAppBar({
   );
 }
 
-/** Sync as an icon: it turns while a sync runs; the words are in the status line. */
+/** Send And Receive as an icon: it turns while a sync runs; the words are in the status line. */
 function SyncButton({ status, sync }: { status: SourceStatus; sync: SyncControl | undefined }) {
   if (status.state === "sample")
     return (
-      <InertButton label="Sync" className="icon-btn tap">
+      <InertButton label={SEND_AND_RECEIVE} className="icon-btn tap">
         <Icon name="refresh" size="lg" />
       </InertButton>
     );
@@ -93,8 +93,8 @@ function SyncButton({ status, sync }: { status: SourceStatus; sync: SyncControl 
       <button
         type="button"
         className="icon-btn tap"
-        aria-label="Sync Now"
-        title={status.state === "offline" ? "Offline: Sync Is Not Possible Now" : "Sync Now"}
+        aria-label={SEND_AND_RECEIVE}
+        title={status.state === "offline" ? "Offline: Sync Is Not Possible Now" : SEND_AND_RECEIVE}
         disabled
       >
         <Icon name="refresh" size="lg" />
@@ -108,12 +108,8 @@ function SyncButton({ status, sync }: { status: SourceStatus; sync: SyncControl 
     <button
       type="button"
       className="icon-btn tap sync-btn"
-      aria-label={turning ? "Sync Now. Syncing by itself now" : "Sync Now"}
-      title={
-        sync.online === false
-          ? "Offline. Press to try to sync once."
-          : backgroundTip(sync.background)
-      }
+      aria-label={turning ? `${SEND_AND_RECEIVE}. Syncing by itself now` : SEND_AND_RECEIVE}
+      title={sendReceiveTip(sync)}
       aria-busy={busy ? true : undefined}
       disabled={busy}
       onClick={sync.onSync}

@@ -303,6 +303,50 @@ async fn an_html_message_is_sanitised_into_an_isolated_frame_document() {
 }
 
 #[tokio::test]
+async fn the_dark_document_changes_colours_and_nothing_else() {
+    let (fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
+    fake.add_raw_message(
+        "INBOX",
+        &html_message(
+            "html-dark@example.net",
+            "Dark Page",
+            "<div style=\"background-color:#ffffff;color:#000000\" onclick=\"alert(1)\">Hi\
+             <script>alert(1)</script></div>",
+            "",
+        ),
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = id_of(&mut ada, "Dark Page").await;
+    let light = frame(&mut ada, &id).await;
+    assert!(light
+        .body
+        .contains("background-color:#ffffff;color:#000000"));
+    for path in [html_path(&id), format!("{}/with-images", html_path(&id))] {
+        let dark = ada
+            .send(Method::GET, &format!("{path}?dark=true"), None, FRAME_LOAD)
+            .await;
+        assert_eq!(dark.status, StatusCode::OK);
+        assert_frame_headers(&dark);
+        assert_eq!(
+            header_of(&dark, "content-security-policy"),
+            header_of(&light, "content-security-policy")
+        );
+        assert!(
+            dark.body.contains("<html class=\"wm-dark\">"),
+            "{}",
+            dark.body
+        );
+        assert!(
+            dark.body
+                .contains("<div style=\"background-color:#171b1f;color:#"),
+            "{}",
+            dark.body
+        );
+        assert!(!dark.body.contains("script") && !dark.body.contains("onclick"));
+    }
+}
+
+#[tokio::test]
 async fn only_get_from_a_same_origin_frame_is_answered() {
     let (fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
     fake.add_raw_message(

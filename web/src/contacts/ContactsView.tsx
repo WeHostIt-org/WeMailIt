@@ -516,7 +516,7 @@ export function ContactsView({
           if (now.state !== "running") break;
           if (polls <= 0) {
             setSyncError(
-              `The contacts sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The contacts here are as of the last sync; press Sync to ask again.`,
+              `The contacts sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The contacts here are as of the last sync; press Send And Receive to ask again.`,
             );
             setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
             return;
@@ -3838,7 +3838,7 @@ function WholeWindow({
         icon="cloudOff"
         tone="warn"
         title="You Are Offline"
-        text="Contacts sync together with your mail once the connection is back, or when you press Sync."
+        text="Contacts sync together with your mail once the connection is back, or when you press Send And Receive."
       />
     );
   const neverSynced = accounts.every(

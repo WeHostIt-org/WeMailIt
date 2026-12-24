@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Send And Receive Mockup</title>
+<meta name="claude:search" content="Mockup of a Send And Receive button in the top bar of an email client, beside New Message. Shows the button at rest, working and finished, a narrow window and a phone, with the decisions to approve.">
+<style>
+/* Tokens copied from background-sync.html (same names as web/src/styles/tokens.css). */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+  --menu-min-w: 176px;
+  --z-sticky: 1;
+  --z-menu: 10;
+
+
+  /* Background sync (new) */
+  --new-pill-top: 6px;                   /* "New Messages" hint: distance from the top of the list */
+  --popover-w: 320px;
+  --toast-w: 460px;
+  --settings-nav-w: 184px;
+  --content-max: 720px;
+  --spin-duration: 900ms;
+  --keys-col-w: 210px;                   /* review tables: first column (as mail-actions.html) */
+
+  /* Mockup-only */
+  --strip-h: 40px;                       /* review control strip */
+  --notes-w: 340px;                      /* review notes column */
+  --mock-folders-w: 200px;               /* folder pane, narrowed so the notes fit beside it */
+  --mock-list-w: 340px;                  /* message list, narrowed likewise */
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--color-bg-app); color: var(--color-text); font: var(--font-size-md)/var(--line-height-body) var(--font-sans); }
+main { max-width: 1240px; margin: 0 auto; padding: var(--space-9) var(--space-7) var(--space-10); }
+h1 { margin: 0 0 var(--space-3); font-size: 28px; line-height: var(--line-height-tight); }
+h2 { margin: var(--space-10) 0 var(--space-2); font-size: var(--font-size-xl); line-height: var(--line-height-tight); }
+p { margin: 0 0 var(--space-6); max-width: 70ch; font-size: var(--font-size-lg); color: var(--color-text-muted); }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+.icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.win { border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; background: var(--color-surface); }
+.topbar { display: flex; align-items: center; gap: var(--space-6); height: var(--topbar-h); padding: 0 var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: 0 var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; flex: none; }
+.pri { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.new-msg { width: 184px; }
+.sec { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.sec:hover { background: var(--color-surface-hover); }
+.sec:disabled { cursor: progress; color: var(--color-text-faint); border-color: var(--color-border); }
+.search { flex: 0 1 380px; display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: 0 var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text-faint); font-size: var(--font-size-sm); white-space: nowrap; overflow: hidden; }
+.sp { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; flex: none; }
+.chip .icon { color: var(--color-success); }
+.chip.busy .icon { color: var(--color-accent-text); }
+.chip.warn { background: var(--color-warning-soft); color: var(--color-warning-text); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); font-weight: var(--font-weight-medium); }
+.chip.warn .icon { color: inherit; }
+.ib { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); flex: none; }
+.ib:hover { background: var(--color-surface-hover); }
+.row { display: grid; grid-template-columns: 180px minmax(0,1fr) auto; gap: var(--space-6); padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); }
+.row b, .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.new { background: var(--color-accent-soft); }
+.row time { color: var(--color-text-faint); font-size: var(--font-size-xs); }
+.states { display: grid; gap: var(--space-6); }
+.states figcaption { margin-bottom: var(--space-3); font-size: var(--font-size-md); color: var(--color-text); font-weight: var(--font-weight-semibold); }
+figure { margin: 0; }
+.pair { display: flex; flex-wrap: wrap; gap: var(--space-9); align-items: flex-start; }
+.pair > :first-child { flex: 1 1 520px; } .phone { width: 340px; max-width: 100%; }
+.phone .topbar { gap: var(--space-2); } .phone strong { flex: 1; font-size: var(--font-size-lg); }
+.phone .row { grid-template-columns: minmax(0,1fr) auto; } .phone .row span { grid-column: 1 / -1; color: var(--color-text-muted); }
+ol { margin: var(--space-6) 0 0; padding-left: 1.4em; font-size: var(--font-size-lg); max-width: 75ch; } li { margin-bottom: var(--space-5); }
+.spin { animation: spin var(--spin-duration) linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 900px) { #live .txt, .states .txt { display: none; } #live .search, .states .search { flex: 1; } .new-msg { width: auto; } .chip span { display: none; } }
+@media (max-width: 560px) { .topbar { gap: var(--space-3); } .row { grid-template-columns: minmax(0,1fr) auto; } .row span { grid-column: 1 / -1; } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 1.2-2.4M10.5 5.3A6 6 0 0 1 18 11a3.75 3.75 0 0 1 1.8 6.4M16 18.5H7"/><path d="m4 4 16 16"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+</defs></svg>
+<main>
+<h1>Send And Receive</h1>
+<p>A labelled button beside New Message that checks every account for new mail at once. Press it below to try it.</p>
+<div class="win" id="live"></div>
+
+<h2>What It Looks Like While It Works</h2>
+<p>The button turns and waits, and the status on the right says how it went.</p>
+<div class="states" id="states"></div>
+
+<h2>Smaller Windows</h2>
+<p>When there is no room for the words, the button keeps its icon, its name on pointing and its place. The phone keeps the button it has, under the new name.</p>
+<div class="pair" id="small"></div>
+
+<h2>Decisions</h2>
+<ol>
+<li><b>D1. Name.</b> Send And Receive, close to Outlook's Send/Receive. Messages already leave the moment you press Send, so in practice the button fetches mail. Recommended: keep the name people know.</li>
+<li><b>D2. Place.</b> Directly right of New Message, in Mail, Contacts and Calendar. Recommended.</li>
+<li><b>D3. The status on the right.</b> It stays, with the last sync time and any problem, and can still be pressed. Recommended.</li>
+<li><b>D4. Shortcut.</b> F9, as in Outlook. It is shown when you point at the button. Recommended.</li>
+</ol>
+</main>
+<script>
+{
+  const icon = (n, c = "") => `<svg class="icon ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const tip = "Send And Receive (F9). New mail also arrives by itself.";
+  const sr = (busy, words = true) => `<button class="btn sec" ${busy ? 'disabled aria-busy="true"' : ""} title="${tip}" aria-label="Send And Receive">${icon("refresh", busy ? "spin" : "")}${words ? '<span class="txt">Send And Receive</span>' : ""}</button>`;
+  const chips = {
+    idle: ["check-circle", "Synced · 10:31", ""], busy: ["loader", "Syncing…", "busy"],
+    done: ["check-circle", "Synced · 10:34", ""], failed: ["alert", "Sync Failed · 10:31", "warn"],
+  };
+  const chip = (s) => { const [i, t, c] = chips[s]; return `<div class="chip ${c}" role="status">${icon(i, s === "busy" ? "spin" : "")}<span>${t}</span></div>`; };
+  const bar = (s, words = true) => `<div class="topbar"><button class="btn pri new-msg">${icon("pen")}New Message</button>${sr(s === "busy", words)}<div class="search">${icon("search")}Search Mail</div><div class="sp"></div>${words ? chip(s) : chip(s).replace("<span>", "<span hidden>")}</div>`;
+  const mail = [["Priya Nair", "Site visit moved to Thursday", "10:12"], ["Harbour Print Co.", "Your proof is ready", "09:47"], ["Tom Alder", "Re: Q1 budget draft", "09:03"]];
+  const row = ([a, b, t], n) => `<div class="row ${n ? "new" : ""}"><b>${a}</b><time>${t}</time><span>${b}</span></div>`.replace(/(<time>.*?<\/time>)(<span>.*?<\/span>)/, "$2$1");
+  const live = document.getElementById("live");
+  let state = "idle", got = false;
+  const draw = () => {
+    live.innerHTML = bar(state) + (got ? row(["Lena Fischer", "Contract signed, thank you", "10:34"], true) : "") + mail.map((m) => row(m)).join("");
+    live.querySelector(".sec").onclick = run;
+  };
+  const run = () => { if (state === "busy") return; state = "busy"; got = false; draw(); setTimeout(() => { state = "done"; got = true; draw(); live.querySelector(".sec").focus(); }, 1400); };
+  addEventListener("keydown", (e) => { if (e.key === "F9") { e.preventDefault(); run(); } });
+  draw();
+  document.getElementById("states").innerHTML = [["At rest", "idle"], ["Working", "busy"], ["Finished", "done"], ["Could not reach the mail server", "failed"]]
+    .map(([t, s]) => `<figure><figcaption>${t}</figcaption><div class="win">${bar(s)}</div></figure>`).join("");
+  document.getElementById("small").innerHTML = `<figure><figcaption>Narrow window</figcaption><div class="win">${bar("idle", false)}${mail.map((m) => row(m)).join("")}</div></figure>
+    <figure class="phone"><figcaption>Phone</figcaption><div class="win"><div class="topbar"><button class="ib" aria-label="Folders">${icon("menu", "lg")}</button><strong>Inbox</strong><button class="ib" aria-label="Search">${icon("search", "lg")}</button><button class="ib" aria-label="Send And Receive" title="Send And Receive">${icon("refresh", "lg")}</button></div>${mail.map(([a, b, t]) => `<div class="row"><b>${a}</b><time>${t}</time><span>${b}</span></div>`).join("")}</div></figure>`;
+}
+</script>
+</body>
+</html>
