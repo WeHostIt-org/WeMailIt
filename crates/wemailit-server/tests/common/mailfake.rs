@@ -64,6 +64,8 @@ pub fn process_worker(mut o: MailOptions) -> MailOptions {
         ["html-worker"],
     ));
     o.limits.html_time_budget += worker_start_up() * 4;
+    // Nor is a slow computer a search that is too broad.
+    o.limits.search_timeout = std::time::Duration::from_secs(20);
     o
 }
 
