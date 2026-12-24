@@ -163,7 +163,9 @@ describe("Settings → Mail", () => {
     render(<MailSettingsPage client={c} app="web" />);
     fireEvent.click(await screen.findByRole("radio", { name: "Only When I Press Sync" }));
     expect(
-      await screen.findByText(/^Mail is synced only when you press Sync in the top bar\./),
+      await screen.findByText(
+        /^Mail is synced only when you press Send And Receive in the top bar\./,
+      ),
     ).toBeInTheDocument();
   });
 

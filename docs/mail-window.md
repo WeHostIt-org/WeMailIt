@@ -50,18 +50,22 @@ you sign in with your Mail Account, if the administrator allows that (see
 [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)).
 You only ever see your own mailboxes; administrators too see only their own.
 
-**Sync.** The sync chip in the top bar says when your mail was last synced ("Synced ·
-10:32", or "Not Synced Yet"). Press it to sync every mailbox now; it says "Syncing…"
-meanwhile, and the folders and lists reload afterwards. While you use WeMailIt your
+**Send And Receive.** Press **Send And Receive** beside New Message, or **F9**, to check
+every mailbox for new mail now. It is there in Mail, Calendar and Contacts; a narrow
+window shows only its icon, and on a phone it is the icon at the top right of the list.
+Messages you send leave at once and do not wait for it. The sync chip on the right says
+when your mail was last synced ("Synced · 10:32", or "Not Synced Yet") and can be pressed
+for the same thing; it says "Syncing…" meanwhile, and the folders and lists reload
+afterwards. New mail in the Inbox also arrives by itself, usually within seconds. While you use WeMailIt your
 mailboxes are also synced in the background every few minutes (see
 [Background Sync](mail-sync.md#background-sync)), as often as you choose in
 **Settings → Mail** (or only when you press Sync); the default follows the server's own
 interval, is named by it ("Every 5 Minutes" on a default server) and is marked
 Recommended. The chip's icon turns while such a sync runs (its words and tooltip stay).
 
-**When the window loads again.** The window asks about once a minute whether a
-background sync changed your mail. That ask does not count as using WeMailIt, so a tab
-left open does not keep your session or background sync going. Only when a sync
+**When the window loads again.** The window asks every 10 seconds whether a
+background sync changed your mail. That ask keeps background sync going while the window
+is in view, but not your session: left alone, it is still signed out after 12 hours. Only when a sync
 changed your stored mail (not when it found nothing new, and not after your own
 actions) do the folder counts and the list load again, once that sync has ended; the
 open conversation and a reply you are typing are left alone, also the focus and the
@@ -1119,6 +1123,7 @@ storage (for example in a private window), the choice applies until you close th
 | Escape in the tag list                   | Close it; the focus goes back to the Tag button or the row                                                                                                                          |
 | Z, Ctrl+Z                                | Undo the last change (also a tag change) while its note (or the red strip's Undo) shows; not in a text field                                                                        |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
+| F9                                       | Send And Receive: check every mailbox for new mail now                                                                                                                              |
 | Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
 | Enter in the search box                  | Search now, without waiting                                                                                                                                                         |
 | Ctrl+Enter                               | Send (in the composer)                                                                                                                                                              |

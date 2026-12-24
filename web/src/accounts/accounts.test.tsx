@@ -309,7 +309,7 @@ describe("desktop settings: accounts", () => {
     click("Save And Check");
     expect(
       await screen.findByText(
-        "Password saved for dana@example.org. Press Sync in the mail window to download new mail.",
+        "Password saved for dana@example.org. Press Send And Receive in the mail window to download new mail.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -435,7 +435,7 @@ describe("desktop settings: add account", () => {
     click("Add Account");
     expect(
       await screen.findByText(
-        "dana@example.com was added. Press Sync in the mail window to download its mail.",
+        "dana@example.com was added. Press Send And Receive in the mail window to download its mail.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -1467,7 +1467,7 @@ describe("server settings", () => {
     click("Change Server And Check");
     expect(
       await screen.findByText(
-        "Server settings saved for dana@example.org. Its downloaded mail was removed; press Sync to download it from imap.example.com.",
+        "Server settings saved for dana@example.org. Its downloaded mail was removed; press Send And Receive to download it from imap.example.com.",
       ),
     ).toBeInTheDocument();
   });

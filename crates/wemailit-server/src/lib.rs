@@ -190,6 +190,8 @@ struct Inner {
     /// Background sync while it runs: where Syncs that worked are reported,
     /// what it publishes for the mail window, and its interval.
     background: Mutex<Option<background::Running>>,
+    /// The sessions with a mail window open now ([`background::OpenWindows`]).
+    open_windows: Mutex<background::OpenWindows>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
     /// Mail owners whose own mailbox link is being changed (see `api::links`).
@@ -395,6 +397,7 @@ impl AppState {
                 mail_options: options.mail,
                 sync_slots: wemailit_core::background::SyncSlots::new(),
                 background: Mutex::new(None),
+                open_windows: Mutex::new(background::OpenWindows::default()),
                 sending: Mutex::new(HashSet::new()),
                 linking_mailbox: Arc::default(),
                 downloading: Mutex::new(std::collections::HashMap::new()),
@@ -565,6 +568,33 @@ impl AppState {
             .as_ref()
             .filter(|r| !r.manual.is_closed())
             .cloned()
+    }
+
+    /// The session `hash` has a mail window open and visible (it asked the
+    /// sync status). When it had none a moment ago, background sync reads its
+    /// people again at once, so their mail syncs and is watched from now on
+    /// rather than from the next refresh.
+    pub(crate) fn note_open_window(&self, hash: [u8; 32]) {
+        let opened = self
+            .inner
+            .open_windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(hash, self.inner.clock.now());
+        if opened {
+            if let Some(running) = self.background_status() {
+                running.manual.refresh();
+            }
+        }
+    }
+
+    /// The sessions with a mail window open now.
+    pub(crate) fn open_windows(&self) -> HashSet<[u8; 32]> {
+        self.inner
+            .open_windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .open(self.inner.clock.now())
     }
 
     /// Drops the pictures Load Images keeps for the person with public id

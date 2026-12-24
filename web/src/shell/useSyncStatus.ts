@@ -1,13 +1,13 @@
 /**
  * Mail that syncs by itself (design/mockups/background-sync.html): the server (web) or the
- * app's engine (desktop) syncs on its own schedule, so the window asks about once a
- * minute whether a sync runs, when the next one is due, which accounts cannot sync, and
+ * app's engine (desktop) syncs on its own schedule, so the window asks every few
+ * seconds whether a sync runs, when the next one is due, which accounts cannot sync, and
  * whether a sync changed the mail since it last asked (the change marker). When one did,
  * `onNewMail` loads the lists again; when none did, nothing is loaded.
  *
- * On the web the ask is passive on the server: it does not keep the session alive nor
- * count as the person using WeMailIt, so an unattended tab does not keep background sync
- * going.
+ * On the web the ask is passive on the server: it does not keep the session alive. It does
+ * keep background sync and the watch of the Inbox going while the window is visible; a
+ * hidden window asks nothing.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,9 +15,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SyncProblemCode, SyncStatusWire } from "../api/types.ts";
 
 /** How often the window asks (a small request). */
-export const STATUS_POLL_MS = 60_000;
+export const STATUS_POLL_MS = 10_000;
 /** How often it asks while a sync by itself runs, to see it end soon after. */
-export const STATUS_POLL_BUSY_MS = 10_000;
+export const STATUS_POLL_BUSY_MS = 2_000;
 
 /** The longest delay a browser timer holds (2^31 - 1 ms, about 24.8 days). */
 export const MAX_TIMER_MS = 0x7fffffff;

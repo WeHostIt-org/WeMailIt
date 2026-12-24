@@ -12,6 +12,7 @@ import { useCompose } from "../compose/composeApi.ts";
 import { AccountMenu, type AccountPage } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 import { SyncChip, type PasswordNeeded, type SyncControl } from "./SyncChip.tsx";
+import { SEND_AND_RECEIVE, sendReceiveTip } from "./syncLabel.ts";
 
 interface TopBarProps {
   overview: MailboxOverview | undefined;
@@ -135,6 +136,8 @@ export function TopBar({
         </InertButton>
       )}
 
+      <SendAndReceive sync={sync} />
+
       <div className="search-wrap">
         <div className="search" role="search">
           <Icon name="search" />
@@ -192,6 +195,40 @@ export function TopBar({
 
       {!drawer && <TopBarSettings prefs={prefs} account={account} overview={overview} />}
     </header>
+  );
+}
+
+/**
+ * Send And Receive (design/mockups/send-and-receive.html): syncs every account now, as
+ * pressing the sync chip does. How it went is said by the chip. F9 is the app shell's.
+ */
+function SendAndReceive({ sync }: Pick<TopBarProps, "sync">) {
+  const words = (
+    <>
+      <Icon name="refresh" className={sync?.state.kind === "syncing" ? "spin" : ""} />
+      <span className="send-receive__label">{SEND_AND_RECEIVE}</span>
+    </>
+  );
+  if (!sync)
+    return (
+      <InertButton label={SEND_AND_RECEIVE} className="btn btn-secondary send-receive">
+        {words}
+      </InertButton>
+    );
+  const busy = sync.state.kind === "syncing";
+  return (
+    <button
+      type="button"
+      className="btn btn-secondary send-receive"
+      aria-label={SEND_AND_RECEIVE}
+      aria-keyshortcuts="F9"
+      title={sendReceiveTip(sync, "F9")}
+      aria-busy={busy ? true : undefined}
+      disabled={busy}
+      onClick={sync.onSync}
+    >
+      {words}
+    </button>
   );
 }
 

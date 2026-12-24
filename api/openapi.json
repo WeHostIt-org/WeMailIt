@@ -23923,7 +23923,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Whether your mail syncs by itself now, when next, when it last synced, and\nwhich accounts it cannot sync. Cheap, and **passive**: an open mail window\nasks about once a minute by itself, so this request neither extends the\nsession's idle time nor counts as you using WeMailIt (for the 30 minutes\nof background sync after you last did). The window loads its lists again\nonly when `changeMarker` differs from the last one it saw.",
+        "summary": "Whether your mail syncs by itself now, when next, when it last synced, and\nwhich accounts it cannot sync. Cheap, and **passive**: a visible mail window\nasks every few seconds by itself, so this request does not extend the\nsession's idle time. It does keep your accounts in background sync, also\nmore than 30 minutes after you last used WeMailIt, until the window has not\nasked for 3 minutes or the session ends. The window loads its lists again\nonly when `changeMarker` differs from the last one it saw.",
         "operationId": "sync_status",
         "responses": {
           "200": {

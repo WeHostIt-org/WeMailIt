@@ -114,6 +114,11 @@
   justify-content: center;
 }
 
+.topbar .send-receive {
+  flex: none;
+  white-space: nowrap;
+}
+
 .search-wrap {
   position: relative;
   flex: 0 1 var(--search-w);

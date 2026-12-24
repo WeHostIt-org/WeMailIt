@@ -5,9 +5,12 @@
 //! - **Who**: people with a live session that can open mail (a WeMailIt
 //!   password or a Mailbox Login sign-in, never a recovery or single sign-on
 //!   session) that was seen within [`ACTIVE_WINDOW_SECONDS`] (30 minutes; the
-//!   session store refreshes `last_seen_at` at most once a minute). Idle
-//!   people's accounts are left alone, so a server with many idle people holds
-//!   no connections for them.
+//!   session store refreshes `last_seen_at` at most once a minute), or that has
+//!   a mail window open and visible now ([`OpenWindows`]: it asked the sync
+//!   status within [`OPEN_WINDOW_SECONDS`]). The status poll never refreshes
+//!   the session, so one left alone still idles out (12 hours), which ends its
+//!   background sync too. Other people's accounts are left alone, so a server
+//!   with many idle people holds no connections for them.
 //! - **Which accounts**: those the person's active sessions can open (all of
 //!   them for a WeMailIt password session, only those at the checking IMAP
 //!   server for a Mailbox Login session), and only with a stored mailbox
@@ -77,7 +80,7 @@
 //!
 //! [`EngineLimits::max_connections`]: wemailit_core::EngineLimits::max_connections
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -97,6 +100,44 @@ use crate::AppState;
 /// How recently a session must have been seen for its person's accounts to
 /// sync in the background: 30 minutes.
 pub const ACTIVE_WINDOW_SECONDS: i64 = 30 * 60;
+
+/// How long after its last sync status request a session counts as having a
+/// mail window open: 3 minutes. A visible window asks every few seconds, a
+/// hidden or closed one not at all.
+pub const OPEN_WINDOW_SECONDS: i64 = 3 * 60;
+
+/// A person's first sync comes within this long after they sign in or open
+/// the mail window: their Inbox is watched only after it.
+const FIRST_SYNC_SPREAD: Duration = Duration::from_secs(10);
+
+/// The sessions with a mail window open now, by session token hash, with when
+/// each last asked the sync status. In memory only, and only ever an extra
+/// reason to sync: whether a session is live, and what it may open, is always
+/// read from the store.
+#[derive(Debug, Default)]
+pub(crate) struct OpenWindows(HashMap<[u8; 32], i64>);
+
+impl OpenWindows {
+    /// The session `hash` asked at `now`. Whether it had no window open
+    /// before. Forgets the windows that are no longer open.
+    pub fn note(&mut self, hash: [u8; 32], now: i64) -> bool {
+        self.0.retain(|_, at| Self::is_open(*at, now));
+        self.0.insert(hash, now).is_none()
+    }
+
+    /// The sessions with a window open at `now`.
+    pub fn open(&self, now: i64) -> HashSet<[u8; 32]> {
+        self.0
+            .iter()
+            .filter(|(_, at)| Self::is_open(**at, now))
+            .map(|(hash, _)| *hash)
+            .collect()
+    }
+
+    fn is_open(at: i64, now: i64) -> bool {
+        now.saturating_sub(at) <= OPEN_WINDOW_SECONDS
+    }
+}
 
 /// How often a running background sync checks that it is still allowed.
 pub const AUTH_RECHECK: Duration = Duration::from_secs(15);
@@ -133,6 +174,7 @@ impl BackgroundOptions {
         let mut schedule =
             BackgroundSyncConfig::every(Duration::from_secs(u64::from(minutes) * 60));
         schedule.max_parallel = (limits.max_connections / 4).max(1);
+        schedule.first_spread = FIRST_SYNC_SPREAD.min(schedule.interval);
         // One Inbox watcher per account, as many as the engine has watcher
         // connections for.
         schedule.max_watchers = limits.max_watchers;
@@ -201,8 +243,9 @@ impl Reach {
     }
 }
 
-/// The people with recently active mail sessions (only `user` when given),
-/// and what their sessions can open.
+/// The people with recently active mail sessions, or with a mail window open
+/// now ([`OpenWindows`]) (only `user` when given), and what their sessions can
+/// open.
 async fn active_people(
     state: &AppState,
     window: i64,
@@ -210,11 +253,12 @@ async fn active_people(
 ) -> anyhow::Result<Vec<(User, Reach)>> {
     let now = state.clock().now();
     let since = now.saturating_sub(window);
+    let open = state.open_windows();
     let (rows, server) = state
         .db()
         .call(move |c| {
             Ok((
-                store::recent_mail_sessions(c, since, now, user)?,
+                store::recent_mail_sessions(c, since, &open, now, user)?,
                 store::mail_server(c)?,
             ))
         })
@@ -761,6 +805,7 @@ mod tests {
         let o = BackgroundOptions::every_minutes(5, &limits).unwrap();
         assert_eq!(o.schedule.interval, Duration::from_secs(300));
         assert_eq!(o.schedule.max_parallel, 16);
+        assert_eq!(o.schedule.first_spread, Duration::from_secs(10));
         assert_eq!(o.active_window, 30 * 60);
         assert_eq!(o.auth_recheck, Duration::from_secs(15));
         assert_eq!(o.schedule.validate(), Ok(()));
@@ -775,6 +820,21 @@ mod tests {
         );
         let day = BackgroundOptions::every_minutes(MAX_MINUTES, &limits).unwrap();
         assert_eq!(day.schedule.validate(), Ok(()));
+    }
+
+    /// A window counts as open for 3 minutes after it last asked, and only
+    /// the first ask of an open window says it was opened.
+    #[test]
+    fn a_window_is_open_until_it_has_not_asked_for_three_minutes() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let mut w = OpenWindows::default();
+        assert!(w.note(a, 1000));
+        assert!(!w.note(a, 1010));
+        assert_eq!(w.open(1010 + OPEN_WINDOW_SECONDS), HashSet::from([a]));
+        assert!(w.open(1011 + OPEN_WINDOW_SECONDS).is_empty());
+        assert!(w.note(b, 1011 + OPEN_WINDOW_SECONDS));
+        assert_eq!(w.0.len(), 1, "the closed one is forgotten");
+        assert!(w.note(a, 1012 + OPEN_WINDOW_SECONDS), "opened again");
     }
 
     fn candidate(user: i64, account: i64) -> Candidate<Key> {

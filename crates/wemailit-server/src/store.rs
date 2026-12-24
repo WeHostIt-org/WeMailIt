@@ -1751,7 +1751,8 @@ pub fn sso_session_opens_mail(conn: &Conn, hash: &[u8], now: i64) -> Result<bool
 
 /// The live, non-recovery sessions that can open mail (a WeMailIt password,
 /// a Mailbox Login or a single sign-on sign-in) of enabled people, seen at or
-/// after `since`, with their user and origin: who background sync works for.
+/// after `since` or among `open` (token hashes of sessions with a mail window
+/// open), with their user and origin: who background sync works for.
 /// Only `user`'s when given. A single sign-on session reaches only the linked
 /// mailboxes at the Mail Server (the caller's rule).
 ///
@@ -1761,29 +1762,29 @@ pub fn sso_session_opens_mail(conn: &Conn, hash: &[u8], now: i64) -> Result<bool
 pub fn recent_mail_sessions(
     conn: &Conn,
     since: i64,
+    open: &std::collections::HashSet<[u8; 32]>,
     now: i64,
     user: Option<i64>,
 ) -> Result<Vec<(User, SessionOrigin)>> {
     let n = USER_COL_COUNT;
     let mut stmt = conn.prepare(&format!(
-        "SELECT {USER_COLS}, s.method, s.verified_endpoint
+        "SELECT {USER_COLS}, s.method, s.verified_endpoint, s.last_seen_at, s.token_hash
            FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.kind = 'standard' AND s.expires_at > ?1
-            AND s.last_seen_at + s.idle_timeout > ?1 AND s.last_seen_at >= ?2
+            AND s.last_seen_at + s.idle_timeout > ?1
             AND NOT u.disabled
-            AND (s.method IN (?3, ?4)
-                 OR (starts_with(s.method, ?6)
+            AND (s.method IN (?2, ?3)
+                 OR (starts_with(s.method, ?5)
                      AND EXISTS (SELECT 1 FROM sso_identities i
                                   WHERE i.user_id = s.user_id
-                                    AND ?6 || i.provider_id = s.method)))
-            AND (?5::bigint IS NULL OR u.id = ?5)
+                                    AND ?5 || i.provider_id = s.method)))
+            AND (?4::bigint IS NULL OR u.id = ?4)
           ORDER BY u.id"
     ))?;
     let rows = stmt
         .query_map(
             params![
                 now,
-                since,
                 SESSION_METHOD_LOCAL,
                 SESSION_METHOD_MAILBOX,
                 user,
@@ -1796,12 +1797,15 @@ pub fn recent_mail_sessions(
                         method: r.get(n)?,
                         verified_endpoint: r.get(n + 1)?,
                     },
+                    r.get::<i64>(n + 2)?,
+                    r.get::<Vec<u8>>(n + 3)?,
                 ))
             },
         )?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|(u, origin)| Ok((build_user(u)?, origin)))
+        .filter(|(_, _, seen, hash)| *seen >= since || open.contains(hash.as_slice()))
+        .map(|(u, origin, _, _)| Ok((build_user(u)?, origin)))
         .collect()
 }
 

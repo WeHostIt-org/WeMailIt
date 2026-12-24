@@ -19,7 +19,7 @@ use common::mailfake::{self, ADA, ADA_PASSWORD};
 use common::{Client, TestServer, USER_PASSWORD};
 use wemailit_core::background::{Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig};
 use wemailit_server::background::{
-    BackgroundOptions, Key, ServerHost, ACTIVE_WINDOW_SECONDS, AUTH_RECHECK,
+    BackgroundOptions, Key, ServerHost, ACTIVE_WINDOW_SECONDS, AUTH_RECHECK, OPEN_WINDOW_SECONDS,
 };
 
 /// How long a test waits for something background sync should do.
@@ -1084,9 +1084,10 @@ async fn last_seen(s: &TestServer) -> i64 {
     .await
 }
 
-/// The status poll is passive: an open window that only asks for it (once a
-/// minute, unattended) neither keeps the session from idling out nor keeps
-/// the person in background sync. Any other request still does both.
+/// The status poll of a visible window keeps the person in background sync
+/// (so new mail keeps arriving), but it is passive: it never refreshes the
+/// session, which still idles out. Once the window stops asking (hidden or
+/// closed), the person drops out.
 #[tokio::test]
 async fn polling_the_sync_status_alone_lets_the_session_idle_out() {
     let (_fake, s) = mailfake::start().await;
@@ -1099,7 +1100,7 @@ async fn polling_the_sync_status_alone_lets_the_session_idle_out() {
     assert_eq!(host.candidates().await.unwrap().len(), 1);
     let seen = last_seen(&s).await;
 
-    // A poll every minute for 31 minutes: the person drops out of background
+    // A poll every minute for 31 minutes: the person stays in background
     // sync, and the session was never refreshed.
     for _ in 0..31 {
         s.clock.advance(60);
@@ -1107,7 +1108,15 @@ async fn polling_the_sync_status_alone_lets_the_session_idle_out() {
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     }
     assert_eq!(last_seen(&s).await, seen, "the poll refreshed the session");
+    assert_eq!(host.candidates().await.unwrap().len(), 1);
+    // The window is hidden or closed: out once it has not asked for a while.
+    s.clock.advance(OPEN_WINDOW_SECONDS);
+    assert_eq!(host.candidates().await.unwrap().len(), 1);
+    s.clock.advance(1);
     assert_eq!(host.candidates().await.unwrap().len(), 0);
+    // Shown again: back in at once.
+    assert_eq!(ada.get(STATUS).await.status, StatusCode::OK);
+    assert_eq!(host.candidates().await.unwrap().len(), 1);
 
     // An ordinary request is activity: refreshed, back in background sync.
     let r = ada.get("/api/v1/mail/accounts").await;
@@ -1132,6 +1141,32 @@ async fn polling_the_sync_status_alone_lets_the_session_idle_out() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(host.candidates().await.unwrap().len(), 0);
+}
+
+/// Opening the mail window brings a person who had dropped out back at once,
+/// not at the loop's next refresh (an hour away here): mail that arrived
+/// meanwhile is there without Sync and without any other request.
+#[tokio::test]
+async fn opening_the_window_syncs_at_once() {
+    let (fake, s) = mailfake::start().await;
+    let mut ada = s.client();
+    assert_eq!(
+        ada.login_mailbox(ADA, ADA_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    s.clock.advance(ACTIVE_WINDOW_SECONDS + 1);
+    let mut options = once();
+    options.schedule.refresh = Duration::from_hours(1);
+    let sync = s.state.start_background_sync(&options).unwrap();
+    // The loop read its people: nobody takes part, nobody is synced.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let logins = fake.logins();
+    assert_eq!(ada.get(STATUS).await.status, StatusCode::OK);
+    wait_until("the opened window's account did not sync", || {
+        fake.logins() > logins
+    })
+    .await;
+    sync.stop().await;
 }
 
 /// The header the mail window sends on the reads it makes by itself.
@@ -1183,7 +1218,7 @@ async fn window_reads(c: &mut Client<'_>) -> (Vec<String>, String) {
 /// An unattended window with mail arriving: it asks the status and loads its
 /// lists and the open conversation again, marking those reads with
 /// `X-Passive-Request: 1`. None of it refreshes the session, so it idles out
-/// and leaves background sync, as with the status poll alone.
+/// and then leaves background sync, as with the status poll alone.
 #[tokio::test]
 async fn status_polls_and_marked_reads_alone_let_the_session_idle_out() {
     let (_fake, s) = mailfake::start().await;
@@ -1214,7 +1249,7 @@ async fn status_polls_and_marked_reads_alone_let_the_session_idle_out() {
             );
         }
         if elapsed == 31 * 60 {
-            assert_eq!(host.candidates().await.unwrap().len(), 0);
+            assert_eq!(host.candidates().await.unwrap().len(), 1);
         }
     }
     assert_eq!(

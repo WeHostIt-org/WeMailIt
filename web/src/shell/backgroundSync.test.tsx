@@ -174,13 +174,55 @@ describe("syncing by itself, in the desktop layout", () => {
   });
 });
 
+describe("Send And Receive", () => {
+  const syncs = (fake: Awaited<ReturnType<typeof serverMail>>) =>
+    fake.exchanges.filter((e) => e.method === "POST" && e.path.endsWith("/sync")).length;
+
+  it("the button syncs, waits while it runs, and says F9", async () => {
+    const fake = await serverMail();
+    const button = await screen.findByRole("button", { name: "Send And Receive" });
+    expect(button).toHaveAttribute("title", expect.stringMatching(/^Send And Receive \(F9\)/));
+    const before = syncs(fake);
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send And Receive" })).toBeEnabled();
+    });
+    expect(syncs(fake)).toBeGreaterThan(before);
+  });
+
+  it("F9 syncs once, also with the key held, and does nothing in Settings", async () => {
+    const fake = await serverMail();
+    await screen.findByRole("button", { name: "Send And Receive" });
+    const before = syncs(fake);
+    fireEvent.keyDown(document.body, { key: "F9" });
+    fireEvent.keyDown(document.body, { key: "F9", repeat: true });
+    expect(screen.getByRole("button", { name: "Send And Receive" })).toBeDisabled();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send And Receive" })).toBeEnabled();
+    });
+    const after = syncs(fake);
+    expect(after).toBeGreaterThan(before);
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.keyDown(document.body, { key: "F9" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(syncs(fake)).toBe(after);
+  });
+});
+
 describe("syncing by itself, on a phone", () => {
   it("the Sync button turns, and Settings keeps Back To Mail above the page", async () => {
     fakeWindow({ width: 390, coarse: true });
     const fake = await serverMail();
     fake.backgroundSyncRunning = true;
     becomeVisible();
-    const button = await screen.findByRole("button", { name: "Sync Now. Syncing by itself now" });
+    const button = await screen.findByRole("button", {
+      name: "Send And Receive. Syncing by itself now",
+    });
     expect(button).not.toHaveAttribute("aria-busy");
     expect(button.querySelector("svg")).toHaveClass("spin");
 
@@ -209,7 +251,7 @@ describe("useSyncStatus", () => {
     vi.setSystemTime(1_800_000_000 * 1000);
   };
 
-  it("asks every minute, every ten seconds while a sync runs, and tells once it ends", async () => {
+  it("asks every ten seconds, every two while a sync runs, and tells once it ends", async () => {
     fakeTime();
     const replies = [
       answer(),
@@ -249,7 +291,7 @@ describe("useSyncStatus", () => {
     });
     expect(load).toHaveBeenCalledTimes(2);
     expect(result.current.status?.running).toBe(true);
-    // Running: asked again after ten seconds; mail synced meanwhile waits for the end.
+    // Running: asked again after two seconds; mail synced meanwhile waits for the end.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(STATUS_POLL_BUSY_MS);
     });

@@ -379,7 +379,7 @@ function EmptyList({
       "No mailbox is connected to your WeMailIt account. A mailbox is added when you sign in with your Mail Account, if your administrator allows it.";
   } else if (overview.status.lastSync === null) {
     title = "Not Synced Yet";
-    text = "Press Sync at the top to fetch your mail from the mail server.";
+    text = "Press Send And Receive at the top to fetch your mail from the mail server.";
   }
   return (
     <div className="pane-empty">
