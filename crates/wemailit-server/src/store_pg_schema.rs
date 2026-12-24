@@ -996,6 +996,8 @@ ALTER TABLE mail_account_links ADD CONSTRAINT mail_account_links_linked_by_check
 
 CREATE TABLE shared_mailboxes (
     mailbox TEXT PRIMARY KEY CHECK (mailbox = lower(mailbox) AND mailbox <> ''),
+    -- The Mailcow it was shared on: on another one nobody can add it.
+    mailcow TEXT NOT NULL CHECK (mailcow <> ''),
     shared_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
     created_at BIGINT NOT NULL
 );

@@ -106,6 +106,7 @@ export class FakeSharedMailboxes {
         .map((s) => ({
           address: s.address,
           sharedAt: s.sharedAt,
+          otherMailcow: false,
           nowBelongsTo: this.ownerOf(s.address)?.name ?? null,
           people: people
             .filter((p) => s.people.includes(p.email))

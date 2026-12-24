@@ -10,7 +10,7 @@
 //! [`super::write_tx`]. No mail is ever deleted.
 
 use anyhow::Result;
-use wemailit_sql::{params, Conn};
+use wemailit_sql::{params, Conn, OptionalExt};
 
 /// Somebody who may open a shared mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct Picked {
 pub struct SharedMailbox {
     /// The mailbox.
     pub mailbox: String,
+    /// The address of the Mailcow it was shared on.
+    pub mailcow: String,
     /// When it was shared.
     pub shared_at: i64,
     /// Who may open it, by name.
@@ -47,12 +49,13 @@ pub struct SharedMailbox {
 /// Database errors.
 pub fn all(conn: &Conn) -> Result<Vec<SharedMailbox>> {
     let mut out = conn.query_map(
-        "SELECT mailbox, created_at FROM shared_mailboxes ORDER BY mailbox",
+        "SELECT mailbox, created_at, mailcow FROM shared_mailboxes ORDER BY mailbox",
         [],
         |r| {
             Ok(SharedMailbox {
                 mailbox: r.get(0)?,
                 shared_at: r.get(1)?,
+                mailcow: r.get(2)?,
                 people: Vec::new(),
             })
         },
@@ -90,29 +93,33 @@ pub fn all(conn: &Conn) -> Result<Vec<SharedMailbox>> {
     Ok(out)
 }
 
-/// Whether `mailbox` is shared.
+/// The address of the Mailcow `mailbox` was shared on; `None`: not shared.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn is_shared(conn: &Conn, mailbox: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM shared_mailboxes WHERE mailbox = ?1)",
-        params![mailbox],
-        |r| r.get(0),
-    )?)
+pub fn shared_on(conn: &Conn, mailbox: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT mailcow FROM shared_mailboxes WHERE mailbox = ?1",
+            params![mailbox],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
-/// Shares `mailbox`, with nobody yet. `false`: it is shared already.
+/// Shares `mailbox` of the Mailcow at `mailcow`, with nobody yet. `false`: it is
+/// shared already.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn share(conn: &Conn, mailbox: &str, by: i64, now: i64) -> Result<bool> {
+pub fn share(conn: &Conn, mailbox: &str, mailcow: &str, by: i64, now: i64) -> Result<bool> {
     Ok(conn.execute(
-        "INSERT INTO shared_mailboxes (mailbox, shared_by, created_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO shared_mailboxes (mailbox, mailcow, shared_by, created_at)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (mailbox) DO NOTHING",
-        params![mailbox, by, now],
+        params![mailbox, mailcow, by, now],
     )? == 1)
 }
 
@@ -317,15 +324,15 @@ pub fn has_added(conn: &Conn, user_id: i64, mailbox: &str) -> Result<bool> {
     )?)
 }
 
-/// Whether `user_id` ever added a shared mailbox (linked or ended).
+/// How many accounts of `user_id` are shared mailboxes (linked or ended: both
+/// keep their downloaded mail).
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn ever_added(conn: &Conn, user_id: i64) -> Result<bool> {
+pub fn accounts(conn: &Conn, user_id: i64) -> Result<i64> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM mail_account_links
-                         WHERE user_id = ?1 AND linked_by = 'shared')",
+        "SELECT count(*) FROM mail_account_links WHERE user_id = ?1 AND linked_by = 'shared'",
         params![user_id],
         |r| r.get(0),
     )?)

@@ -664,12 +664,21 @@ mod access {
             let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
+            let owner = self.handle.owner().as_str().to_owned();
             self.ctx
                 .state
                 .db()
                 .call(move |c| {
                     let tx = store::write_tx(c)?;
+                    // Which mailbox: several people may open the same one, each
+                    // with an account number of their own.
+                    let mailbox =
+                        store::links::account_link(&tx, &owner, account.0)?.map(|l| l.email);
                     for change in &changes {
+                        let mut details = change.details(account, method);
+                        if let Some(m) = &mailbox {
+                            details["mailbox"] = m.as_str().into();
+                        }
                         store::audit(
                             &tx,
                             &NewAudit {
@@ -677,7 +686,7 @@ mod access {
                                 actor: &actor,
                                 action: change.action(),
                                 client_ip: ip.as_deref(),
-                                details: change.details(account, method),
+                                details,
                             },
                             now,
                         )?;
@@ -1814,7 +1823,7 @@ mod access {
             joined: bool,
         ) -> AppError {
             if err.auth == Some(AuthDetail::NoSavedPassword) {
-                return self.password_rejected_answer();
+                return self.password_rejected_answer(account).await;
             }
             let ctx = self.ctx.clone();
             let owner = self.handle.owner().as_str().to_owned();
@@ -1849,12 +1858,20 @@ mod access {
                         // `created_at` is stored) signed in with it or an older
                         // one. A session that signed in since with a newer
                         // password stored one, so it never gets here (above).
-                        let sessions = store::delete_user_method_sessions_before(
-                            &tx,
-                            ctx.user_id,
-                            store::SESSION_METHOD_MAILBOX,
-                            ctx.started.saturating_add(1),
-                        )?;
+                        // An app password WeMailIt made (a shared mailbox, say)
+                        // signs nobody in: no session ends for it.
+                        let signs_in = store::links::account_link(&tx, &owner, account.0)?
+                            .is_none_or(|l| !l.linked_by.through_app_password());
+                        let sessions = if signs_in {
+                            store::delete_user_method_sessions_before(
+                                &tx,
+                                ctx.user_id,
+                                store::SESSION_METHOD_MAILBOX,
+                                ctx.started.saturating_add(1),
+                            )?
+                        } else {
+                            0
+                        };
                         let mut details = serde_json::json!({
                             "passwordsDeleted": secrets,
                             "sessionsEnded": sessions,
@@ -1895,7 +1912,7 @@ mod access {
                         sessions_ended = sessions,
                         "the mail server rejected a stored mailbox password"
                     );
-                    self.password_rejected_answer()
+                    self.password_rejected_answer(account).await
                 }
             }
         }
@@ -1974,8 +1991,28 @@ mod access {
         }
 
         /// The answer to a request whose sync met a refused stored password.
-        fn password_rejected_answer(&self) -> AppError {
-            if self.ctx.mailbox_session {
+        /// A mailbox opened through an app password (a shared one, say) signs
+        /// nobody in, so nobody is told to sign in again for it.
+        async fn password_rejected_answer(&self, account: AccountId) -> AppError {
+            let owner = self.handle.owner().as_str().to_owned();
+            let link = match self
+                .ctx
+                .state
+                .db()
+                .call(move |c| store::links::account_link(c, &owner, account.0))
+                .await
+            {
+                Ok(link) => link,
+                Err(err) => return AppError::from(err),
+            };
+            if link.is_some_and(|l| l.linked_by.through_app_password()) {
+                AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::MailAuthenticationFailed,
+                    "The mail server no longer accepts WeMailIt's app password for this \
+                     mailbox. Connect the mailbox again.",
+                )
+            } else if self.ctx.mailbox_session {
                 AppError::new(
                     StatusCode::UNAUTHORIZED,
                     ErrorCode::Unauthenticated,

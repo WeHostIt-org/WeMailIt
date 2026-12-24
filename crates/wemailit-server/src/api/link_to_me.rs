@@ -520,7 +520,11 @@ impl Kind {
                 d
             }
             Self::SingleSignOn(grant) => grant.details(user, mailbox),
-            Self::Shared { .. } => json!({ "target": mailbox, "person": user.name }),
+            Self::Shared { .. } => json!({
+                "target": mailbox,
+                "person": user.name,
+                "personId": user.public_id,
+            }),
         }
     }
 
@@ -1094,7 +1098,7 @@ impl Job {
             .restricted_to_imap(&config.imap.fingerprint());
         let handle = if matches!(self.kind, Kind::Shared { .. }) {
             // As many as an administrator gives them (add-another-mailbox.html, D1).
-            handle.with_any_number_of_accounts()
+            handle.with_more_accounts(u32::MAX)
         } else {
             super::shared_mailboxes::make_room(state, self.user.id, handle).await
         };
@@ -1343,11 +1347,16 @@ pub async fn unlink_from_me(
                 .into_iter()
                 .filter(|l| l.user_id == u.id && client::same_mailbox(&l.mailbox, &m))
                 .collect();
+            if mine.is_empty() {
+                return Ok(None);
+            }
             for l in &mine {
                 slinks::mark_unlinked(&tx, &o, l.account_id, &u, &l.mailbox, now)?;
                 store::delete_mail_account_secrets(&tx, &o, l.account_id)?;
             }
-            let rows = slinks::open_app_passwords(&tx, u.id, &m)?;
+            // Not the one of a shared mailbox the person added, or their own.
+            let mut rows = slinks::open_app_passwords(&tx, u.id, &m)?;
+            rows.retain(|r| r.linked_by == LinkedBy::Administrator);
             for r in &rows {
                 slinks::app_password_ending(&tx, r.id, now, now)?;
             }
@@ -1355,20 +1364,18 @@ pub async fn unlink_from_me(
                 .into_iter()
                 .find(|p| client::same_mailbox(&p.mailbox, &m))
                 .map(|p| p.name);
-            if !mine.is_empty() {
-                let mut d = json!({
-                    "target": m,
-                    "result": "done",
-                    "administrator": u.name,
-                    "appPassword": "still_on",
-                });
-                if let Some(p) = person {
-                    d["person"] = p.into();
-                }
-                audit_detail(&tx, &by, UNLINKED, d, now)?;
+            let mut d = json!({
+                "target": m,
+                "result": "done",
+                "administrator": u.name,
+                "appPassword": "still_on",
+            });
+            if let Some(p) = person {
+                d["person"] = p.into();
             }
+            audit_detail(&tx, &by, UNLINKED, d, now)?;
             tx.commit()?;
-            Ok((!mine.is_empty()).then_some((mine, rows)))
+            Ok(Some((mine, rows)))
         })
         .await?;
     let Some((mine, rows)) = done else {
@@ -1443,6 +1450,7 @@ pub(crate) fn end_links_in_tx(
             }
             LinkedBy::Shared => {
                 d["person"] = user.name.as_str().into();
+                d["personId"] = user.public_id.as_str().into();
                 d["why"] = why.unwrap_or("not_picked").into();
                 super::shared_mailboxes::UNLINKED
             }

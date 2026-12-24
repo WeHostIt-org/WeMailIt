@@ -44165,6 +44165,7 @@
         "required": [
           "address",
           "sharedAt",
+          "otherMailcow",
           "people"
         ],
         "properties": {
@@ -44178,6 +44179,10 @@
               "null"
             ],
             "description": "Whose own mailbox it has become since (nobody new can add it), if so."
+          },
+          "otherMailcow": {
+            "type": "boolean",
+            "description": "It was shared on another Mailcow than the connected one, so nobody can\nadd it."
           },
           "people": {
             "type": "array",

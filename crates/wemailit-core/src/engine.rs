@@ -2996,7 +2996,7 @@ impl Engine {
             imap_only: None,
             hidden: None,
             before_added: None,
-            any_number: false,
+            more_accounts: 0,
         }
     }
 
@@ -3542,9 +3542,10 @@ pub(crate) struct Scope {
     /// Called with the id of an account [`Scope::add_account`] is about to
     /// store (see [`OwnerHandle::before_account_added`]).
     before_added: Option<BeforeAdded>,
-    /// [`Scope::add_account`] ignores `max_accounts_per_owner` (see
-    /// [`OwnerHandle::with_any_number_of_accounts`]).
-    any_number: bool,
+    /// How many accounts more than `max_accounts_per_owner`
+    /// [`Scope::add_account`] allows (see
+    /// [`OwnerHandle::with_more_accounts`]).
+    more_accounts: u32,
 }
 
 /// The hook of [`OwnerHandle::before_account_added`].
@@ -4323,11 +4324,11 @@ impl Scope {
         if password.is_empty() {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
-        let max = if self.any_number {
-            u32::MAX
-        } else {
-            self.inner().limits.max_accounts_per_owner
-        };
+        let max = self
+            .inner()
+            .limits
+            .max_accounts_per_owner
+            .saturating_add(self.more_accounts);
         let too_many = || {
             Error::Busy(format!(
                 "the most accounts allowed per user ({max}) are already set up"
@@ -6748,12 +6749,12 @@ impl OwnerHandle {
         self
     }
 
-    /// This handle, adding accounts whatever
-    /// [`EngineLimits::max_accounts_per_owner`] says. For accounts whose number
+    /// This handle, adding up to `more` accounts beyond
+    /// [`EngineLimits::max_accounts_per_owner`]. For accounts whose number
     /// somebody else decides, such as mailboxes an administrator gave the owner.
     #[must_use]
-    pub fn with_any_number_of_accounts(mut self) -> Self {
-        self.scope.any_number = true;
+    pub fn with_more_accounts(mut self, more: u32) -> Self {
+        self.scope.more_accounts = more;
         self
     }
 

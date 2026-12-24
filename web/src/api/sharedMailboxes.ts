@@ -21,6 +21,8 @@ export interface SharedMailbox {
   address: string;
   sharedAt: number;
   /** Whose own mailbox it has become since: nobody new can add it. */
+  /** Shared on another Mailcow than the connected one: nobody can add it. */
+  otherMailcow: boolean;
   nowBelongsTo: string | null;
   people: PickedPerson[];
 }

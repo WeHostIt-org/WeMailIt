@@ -31,6 +31,10 @@ function peopleText(m: SharedMailbox): string {
   const blocked = m.people.filter((p) => p.blocked).map((p) => p.name);
   if (blocked.length > 0)
     parts.push(`${names(blocked)} ${blocked.length === 1 ? "is" : "are"} blocked.`);
+  if (m.otherMailcow)
+    parts.push(
+      "It was shared on another Mailcow, so nobody can add it. Stop Sharing it, then share it again.",
+    );
   if (m.nowBelongsTo !== null)
     parts.push(`It is ${m.nowBelongsTo}’s own mailbox now, so nobody new can add it.`);
   return parts.join(" ");
@@ -423,7 +427,8 @@ function PeopleDialog({
       </p>
       <PeoplePicker choices={all} picked={picked} onChange={setPicked} />
       <p className="help">
-        Taking somebody off the list ends their access at once. No mail is deleted.
+        Taking somebody off the list ends their access at once. No mail is deleted. Filters and
+        forwards they set up in this mailbox stay on, so check Filters afterwards.
       </p>
     </McDialog>
   );
@@ -469,6 +474,7 @@ function StopDialog({
             : "Nobody can open it now, so nobody loses it."}
         </li>
         <li>The mailbox stays on your Mailcow. No mail is deleted.</li>
+        <li>Filters and forwards set up in it stay on. Check Filters before you stop sharing.</li>
       </ul>
     </McDialog>
   );

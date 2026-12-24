@@ -95,6 +95,9 @@ pub struct SharedMailboxView {
     pub address: String,
     /// When it was shared.
     pub shared_at: i64,
+    /// It was shared on another Mailcow than the connected one, so nobody can
+    /// add it.
+    pub other_mailcow: bool,
     /// Whose own mailbox it has become since (nobody new can add it), if so.
     pub now_belongs_to: Option<String>,
     /// Who may open it.
@@ -316,8 +319,21 @@ fn somebodys_own(name: &str) -> AppError {
     ))
 }
 
+/// The address of the connected Mailcow.
+fn connected_mailcow(c: &Conn) -> anyhow::Result<Option<String>> {
+    Ok(mailcow::store::control(c)?.map(|m| m.address))
+}
+
+/// `mailbox` was shared on another Mailcow than the connected one: what has the
+/// same address here may be somebody else's.
+fn other_mailcow(c: &Conn, mailbox: &str) -> anyhow::Result<bool> {
+    let connected = connected_mailcow(c)?;
+    Ok(shared::shared_on(c, mailbox)?.is_some_and(|on| connected.is_some_and(|a| a != on)))
+}
+
 fn list(c: &Conn) -> anyhow::Result<SharedMailboxesResponse> {
     let own = shared::own_mailboxes(c)?;
+    let connected = connected_mailcow(c)?;
     let mailboxes = shared::all(c)?
         .into_iter()
         .map(|m| SharedMailboxView {
@@ -325,6 +341,7 @@ fn list(c: &Conn) -> anyhow::Result<SharedMailboxesResponse> {
                 .iter()
                 .find(|(a, _, _)| client::same_mailbox_any_form(a, &m.mailbox))
                 .map(|(_, _, name)| name.clone()),
+            other_mailcow: connected.as_ref().is_some_and(|a| *a != m.mailcow),
             address: m.mailbox,
             shared_at: m.shared_at,
             people: m
@@ -452,6 +469,7 @@ pub async fn share_mailbox(
     }
     let who = actor(&current, ip);
     let now = state.clock().now();
+    let on = loaded.target.address().origin();
     let changed = state
         .db()
         .call(move |c| {
@@ -466,7 +484,7 @@ pub async fn share_mailbox(
             let Some(people) = choose(&tx, &input.people)? else {
                 return Ok(Changed::Refused(unknown_person()));
             };
-            if !shared::share(&tx, &mailbox, who.user_id, now)? {
+            if !shared::share(&tx, &mailbox, &on, who.user_id, now)? {
                 return Ok(Changed::Refused(conflict(
                     "This mailbox is shared already. Use People to change who can open it.",
                 )));
@@ -482,6 +500,7 @@ pub async fn share_mailbox(
                     "target": mailbox,
                     "result": "done",
                     "added": people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                    "addedIds": people.iter().map(|p| p.public_id.as_str()).collect::<Vec<_>>(),
                 }),
                 now,
             )?;
@@ -535,11 +554,11 @@ pub async fn change_people(
             if !super::people::actor_still_administrator(&tx, &current)? {
                 return Ok(Changed::Refused(super::people::no_longer_administrator()));
             }
-            if !shared::is_shared(&tx, &mailbox)? {
+            if shared::shared_on(&tx, &mailbox)?.is_none() {
                 return Ok(Changed::Refused(not_shared()));
             }
             let mut ended = Ended::default();
-            let mut removed = Vec::new();
+            let (mut removed, mut removed_ids) = (Vec::new(), Vec::new());
             for id in &input.remove {
                 // Somebody who left WeMailIt meanwhile is off the list already.
                 let Some(user) = store::user_by_public_id(&tx, id)? else {
@@ -548,10 +567,17 @@ pub async fn change_people(
                 if shared::unpick(&tx, &mailbox, user.id)? {
                     ended.end(&tx, user.id, &user.public_id, &mailbox, now)?;
                     removed.push(user.name);
+                    removed_ids.push(user.public_id);
                 }
             }
-            let mut added = Vec::new();
+            let (mut added, mut added_ids) = (Vec::new(), Vec::new());
             if !input.add.is_empty() {
+                if other_mailcow(&tx, &mailbox)? {
+                    return Ok(Changed::Refused(conflict(
+                        "This mailbox was shared on another Mailcow, so nobody can be added. Stop \
+                         Sharing it, then share it again. Nothing was changed.",
+                    )));
+                }
                 if let Some(name) = owner_name(&tx, &mailbox)? {
                     return Ok(Changed::Refused(conflict(&format!(
                         "This is {name}'s own mailbox now, so nobody else can be added. Nothing \
@@ -564,6 +590,7 @@ pub async fn change_people(
                 for p in people {
                     if shared::pick(&tx, &mailbox, p.id, now)? {
                         added.push(p.name);
+                        added_ids.push(p.public_id);
                     }
                 }
             }
@@ -576,7 +603,9 @@ pub async fn change_people(
                         "target": mailbox,
                         "result": "done",
                         "added": added,
+                        "addedIds": added_ids,
                         "removed": removed,
+                        "removedIds": removed_ids,
                     }),
                     now,
                 )?;
@@ -627,10 +656,11 @@ pub async fn stop_sharing(
                 return Ok(Changed::Refused(not_shared()));
             }
             let mut ended = Ended::default();
-            let mut removed = Vec::new();
+            let (mut removed, mut removed_ids) = (Vec::new(), Vec::new());
             for (user_id, name) in people {
                 if let Some(user) = store::user_by_id(&tx, user_id)? {
                     ended.end(&tx, user_id, &user.public_id, &mailbox, now)?;
+                    removed_ids.push(user.public_id);
                 }
                 removed.push(name);
             }
@@ -638,7 +668,12 @@ pub async fn stop_sharing(
                 &tx,
                 &who,
                 STOPPED,
-                json!({ "target": mailbox, "result": "done", "removed": removed }),
+                json!({
+                    "target": mailbox,
+                    "result": "done",
+                    "removed": removed,
+                    "removedIds": removed_ids,
+                }),
                 now,
             )?;
             let view = list(&tx)?;
@@ -699,8 +734,15 @@ pub async fn own_shared_mailboxes(
                     others: others(&l.mailbox),
                 })
                 .collect();
+            let connected = connected_mailcow(c)?;
+            let elsewhere: HashSet<String> = shared::all(c)?
+                .into_iter()
+                .filter(|m| connected.as_ref().is_some_and(|a| *a != m.mailcow))
+                .map(|m| m.mailbox)
+                .collect();
             let available = shared::given_to(c, user.id)?
                 .into_iter()
+                .filter(|m| !elsewhere.contains(m))
                 .filter(|m| !added.iter().any(|a| a.address == *m))
                 .filter(|m| {
                     !otherwise
@@ -783,7 +825,12 @@ pub async fn unlink_shared_mailbox(
                     &tx,
                     &who,
                     UNLINKED,
-                    json!({ "target": mailbox, "result": "done", "person": user.name }),
+                    json!({
+                        "target": mailbox,
+                        "result": "done",
+                        "person": user.name,
+                        "personId": user.public_id,
+                    }),
                     now,
                 )?;
             }
@@ -815,20 +862,15 @@ fn require_standard(current: &CurrentSession) -> ApiResult<()> {
 }
 
 /// `handle` for adding another account to `user_id`'s mail. The shared mailboxes
-/// an administrator gave them (as many as they like, D1) take up no room: with
-/// some, `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` does not stop their own one.
+/// an administrator gave them (as many as they like, D1) take up no room under
+/// `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER`.
 pub(super) async fn make_room(
     state: &AppState,
     user_id: i64,
     handle: wemailit_core::OwnerHandle,
 ) -> wemailit_core::OwnerHandle {
-    match state
-        .db()
-        .call(move |c| shared::ever_added(c, user_id))
-        .await
-    {
-        Ok(true) => handle.with_any_number_of_accounts(),
-        Ok(false) => handle,
+    match state.db().call(move |c| shared::accounts(c, user_id)).await {
+        Ok(n) => handle.with_more_accounts(u32::try_from(n).unwrap_or(0)),
         Err(e) => {
             tracing::warn!(error = %e, "could not look for shared mailboxes");
             handle
@@ -847,6 +889,15 @@ pub(super) fn may_add(c: &Conn, user_id: i64, mailbox: &str) -> anyhow::Result<O
                 StatusCode::NOT_FOUND,
                 ErrorCode::NotFound,
                 "This mailbox has not been given to you.",
+            ),
+        )));
+    }
+    if other_mailcow(c, &mailbox.to_ascii_lowercase())? {
+        return Ok(Some(Failure::refused(
+            "other_mailcow",
+            conflict(
+                "This mailbox was shared on another Mailcow. Ask an administrator to share it \
+                 again.",
             ),
         )));
     }
@@ -910,7 +961,7 @@ pub async fn add_shared_mailbox(
     let kind = Kind::Shared {
         current: Box::new(current),
     };
-    let name = user.name.clone();
+    let (name, id) = (user.name.clone(), user.public_id.clone());
     let job = match Job::new(
         &state,
         loaded,
@@ -927,6 +978,7 @@ pub async fn add_shared_mailbox(
             let d = json!({
                 "target": mailbox,
                 "person": name,
+                "personId": id,
                 "result": f.result,
                 "reason": f.reason,
             });

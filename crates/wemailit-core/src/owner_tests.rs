@@ -2518,7 +2518,7 @@ async fn accounts_per_owner_are_limited() {
     alice
         .handle
         .clone()
-        .with_any_number_of_accounts()
+        .with_more_accounts(1)
         .add_account(
             config_for("alice@example.org", alice.imap.port, alice.smtp.port),
             Secret::from(alice.password.as_str()),

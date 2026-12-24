@@ -26,8 +26,7 @@ const LEE: &str = "lee.chen@example.com";
 
 struct Rig {
     mailcow: FakeMailcow,
-    /// Runs as long as the rig.
-    _imap: Arc<FakeImap>,
+    imap: Arc<FakeImap>,
     s: TestServer,
 }
 
@@ -46,11 +45,7 @@ impl Rig {
             .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
         s.add_user(LEE, USER_PASSWORD).await;
-        let rig = Self {
-            mailcow,
-            _imap: imap,
-            s,
-        };
+        let rig = Self { mailcow, imap, s };
         let mut a = rig.admin().await;
         a.confirm_password(ADMIN_PASSWORD).await;
         // Through the API: the mail engine learns the new server too.
@@ -299,7 +294,12 @@ async fn people_picked_add_the_mailbox_without_its_password() {
     for db in [rig.s.dir.db_bytes(), rig.s.dir.mail_db_bytes()] {
         assert!(!db.windows(password.len()).any(|w| w == password.as_bytes()));
     }
-    assert_eq!(rig.audit("mailcow.shared_mailbox.shared").len(), 1);
+    let audit = rig.audit("mailcow.shared_mailbox.shared");
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0]["addedIds"],
+        json!([rig.id(LEE), rig.id(ADMIN_EMAIL)])
+    );
     assert_eq!(rig.audit("mailcow.shared_mailbox.added").len(), 2);
 
     // Added already: refused, no second app password.
@@ -488,4 +488,89 @@ async fn an_app_password_the_mail_server_refuses_leaves_nothing() {
     rig.left_on(0).await;
     let audit = rig.audit("mailcow.shared_mailbox.added");
     assert_eq!(audit[0]["result"], "failed", "{audit:?}");
+}
+
+#[tokio::test]
+async fn unlink_from_me_leaves_a_shared_mailbox_alone() {
+    let rig = Rig::start().await;
+    let mut a = rig.admin().await;
+    shared(&mut a, SHARED, &[rig.id(ADMIN_EMAIL)]).await;
+    added(&mut a, SHARED).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .post(
+            &format!("{BASE}/mailboxes/{SHARED}/unlink-from-me"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    rig.s.clock.advance(3600);
+    rig.s.state.housekeeping_pass().await;
+    assert_eq!(rig.on(), 1, "its app password stays on");
+    let mut a = rig.admin().await;
+    assert_eq!(my_mail(&mut a).await, [SHARED]);
+}
+
+#[tokio::test]
+async fn a_mailbox_shared_on_another_mailcow_is_not_added() {
+    let rig = Rig::start().await;
+    let mut a = rig.admin().await;
+    let mut lee = rig.lee().await;
+    shared(&mut a, SHARED, &[rig.id(LEE)]).await;
+    rig.s.dir.sql(|c| {
+        c.execute(
+            "UPDATE shared_mailboxes SET mailcow = 'https://old.example.net'",
+            wemailit_sql::params![],
+        )
+        .unwrap();
+    });
+    assert_eq!(mine(&mut lee).await["available"], json!([]));
+    let r = add(&mut lee, SHARED).await;
+    assert_eq!(r.code(), "conflict", "{}", r.body);
+    let r = people(&mut a, SHARED, &[rig.id(ADMIN_EMAIL)], &[]).await;
+    assert_eq!(r.code(), "conflict", "{}", r.body);
+    let v = a.get(ADMIN).await.json();
+    assert_eq!(v["mailboxes"][0]["otherMailcow"], true, "{v}");
+    assert_eq!(rig.asked(), 0);
+    // Shared again, on this one.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.post(&format!("{ADMIN}/{SHARED}/stop"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    shared(&mut a, SHARED, &[rig.id(LEE)]).await;
+    added(&mut lee, SHARED).await;
+}
+
+#[tokio::test]
+async fn a_refused_app_password_signs_nobody_out() {
+    let rig = Rig::start().await;
+    let mut a = rig.admin().await;
+    let mut lee = rig.lee().await;
+    shared(&mut a, SHARED, &[rig.id(LEE)]).await;
+    added(&mut lee, SHARED).await;
+    let id = lee.first_account().await;
+    // As if Lee had signed in with their mailbox password.
+    rig.s.dir.sql(|c| {
+        let n = c
+            .execute(
+                "UPDATE sessions SET method = 'mailbox_login',
+                        verified_endpoint = 'tls://127.0.0.1:993'
+                  WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
+                wemailit_sql::params![LEE],
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    });
+    rig.imap.remove_user(SHARED);
+    let r = lee
+        .post(&format!("/api/v1/mail/accounts/{id}/sync"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let v = mine(&mut lee).await;
+    assert_eq!(v["added"][0]["connected"], false, "{v}");
+    assert_eq!(rig.audit("mail.password_rejected")[0]["sessionsEnded"], 0);
+    // Pressed once more, with no password left: still not "sign in again".
+    let r = lee
+        .post(&format!("/api/v1/mail/accounts/{id}/sync"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
 }

@@ -338,7 +338,14 @@ There is no limit on how many mailboxes a person is given: these do not count ag
   Administrators see everyone who was picked.
 - **Taking somebody off the list**, **Stop Sharing** and Block Person end access at once,
   also while Mailcow does not answer. The app password is then turned off in Mailcow, as with
-  Link To Me. No mail is deleted.
+  Link To Me. No mail is deleted. **Filters and forwards stay on**, whoever set them up,
+  because they belong to the mailbox on the mail server: check its Filters after taking
+  somebody off, or before you stop sharing. The audit log names the person and the mailbox
+  for every forward (`mail.filter_forward_added`).
+- **Another Mailcow.** After WeMailIt is connected to another Mailcow, nobody can add a
+  mailbox that was shared on the old one. Stop Sharing it, then share it again. If you delete
+  a shared mailbox in Mailcow and make a new one with the same address, stop sharing the old
+  one first: the list belongs to the address.
 - **Not Connected** appears when the mail server no longer accepts the app password, for
   example because it was deleted in Mailcow. Mail already downloaded can still be read, and
   **Connect Again** makes a new one. Changing the mailbox's own password changes nothing.
