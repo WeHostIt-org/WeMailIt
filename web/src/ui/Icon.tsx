@@ -5,13 +5,6 @@ import type { ReactNode } from "react";
  * Stroke colour follows `currentColor`.
  */
 const PATHS = {
-  logo: (
-    <>
-      <path d="M3 7.5 12 13l9-5.5" />
-      <rect x="3" y="5" width="18" height="14" rx="2.5" />
-      <path d="M8 19v-4.5M16 19v-4.5" />
-    </>
-  ),
   mail: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -554,7 +547,8 @@ const PATHS = {
   ),
 } satisfies Record<string, ReactNode>;
 
-export type IconName = keyof typeof PATHS;
+/** "logo" is the app's own mark: full-colour artwork rather than a line icon. */
+export type IconName = keyof typeof PATHS | "logo";
 
 interface IconProps {
   name: IconName;
@@ -566,6 +560,16 @@ interface IconProps {
 
 export function Icon({ name, size = "md", className, label }: IconProps) {
   const classes = ["icon", size === "md" ? "" : size, className ?? ""].filter(Boolean).join(" ");
+  if (name === "logo") {
+    return (
+      <img
+        className={classes}
+        src="/icons/favicon.svg"
+        alt={label ?? ""}
+        {...(label ? {} : { "aria-hidden": true })}
+      />
+    );
+  }
   return (
     <svg
       className={classes}

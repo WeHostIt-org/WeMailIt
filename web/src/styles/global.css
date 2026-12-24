@@ -58,7 +58,8 @@ p {
   margin: var(--space-0);
 }
 
-svg.icon {
+svg.icon,
+img.icon {
   width: var(--icon-md);
   height: var(--icon-md);
   flex: none;
@@ -69,12 +70,14 @@ svg.icon {
   stroke-linejoin: round;
 }
 
-svg.icon.sm {
+svg.icon.sm,
+img.icon.sm {
   width: var(--icon-sm);
   height: var(--icon-sm);
 }
 
-svg.icon.lg {
+svg.icon.lg,
+img.icon.lg {
   width: var(--icon-lg);
   height: var(--icon-lg);
 }
