@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
+use wemailit_core::testing::{closed_port, FakeImap, FakeSmtp, FakeSmtpOptions};
 use wemailit_core::{
     AccountConfig, AccountId, HtmlWorker, MemorySecretStore, OwnerId, Secret, SecretKey,
     SecretKind, SecretStore, ServerEndpoint, TestHooks, TransportSecurity,
@@ -323,10 +323,7 @@ async fn adding_checks_the_password_first_and_saves_only_then() {
     assert_eq!(f.list().await, Vec::<Value>::new());
 
     // Nothing listening: the message belongs to the incoming server.
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     let mut args = f.add_args(ADA_PASSWORD);
     args["imap"]["port"] = json!(closed);
     let e = f.fail("account_add", args).await;
@@ -622,10 +619,7 @@ async fn server_settings_are_checked_with_the_saved_passwords_first() {
             "smtp": { "host": "127.0.0.1", "port": smtp_port, "security": "tls" },
         })
     };
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
 
     // Invalid settings and unknown ids: nothing is contacted.
     let connections = (f.imap2.connections(), f.smtp.connections());

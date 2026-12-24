@@ -11,6 +11,7 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
+pub use wemailit_core::testing::closed_port;
 use wemailit_core::testing::{FakeContacts, FakeImap, FakeSmtp, FakeSmtpOptions};
 use wemailit_core::{HtmlWorker, TestHooks, WorkerCommand};
 use wemailit_server::mail::MailOptions;
@@ -127,12 +128,6 @@ pub async fn point_mail_servers(s: &TestServer, imap: u16, smtp: u16) {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-}
-
-/// A port nothing listens on (bound, then released).
-pub fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
 }
 
 /// A fake IMAP server and a fake SMTP server (both TLS on 127.0.0.1) with Ada and
