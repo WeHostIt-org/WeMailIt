@@ -546,7 +546,11 @@ fn session_key(token_hash: &[u8; 32]) -> String {
 /// Checks the three detection limits (setup session, client address,
 /// server-wide) and counts one detection against each only when all three
 /// allow it: a refusal by one uses up none of the others.
-fn hit_detection_limits(state: &AppState, session: &str, ip: std::net::IpAddr) -> ApiResult<()> {
+pub(super) fn hit_detection_limits(
+    state: &AppState,
+    session: &str,
+    ip: std::net::IpAddr,
+) -> ApiResult<()> {
     let now = state.clock().now();
     let t = state.throttle();
     let p = t.policies;
@@ -615,7 +619,7 @@ fn detection_busy() -> AppError {
     busy("A detection is already running. Wait for it to finish.")
 }
 
-fn check_busy() -> AppError {
+pub(super) fn check_busy() -> AppError {
     busy("A check is already running. Wait for it to finish.")
 }
 
@@ -1269,6 +1273,20 @@ impl From<Result<(), CheckProblem>> for TestSsoOutcome {
     }
 }
 
+/// Fetches a provider's discovery document and signing keys. Returns what was
+/// found and the issuer's host (for the audit entry).
+pub(super) async fn test_issuer(
+    state: &AppState,
+    issuer: &str,
+    private_network: bool,
+) -> (TestSsoOutcome, Option<String>) {
+    let outcome = TestSsoOutcome::from(state.oidc().check(issuer, private_network).await);
+    let host = url::Url::parse(issuer)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned));
+    (outcome, host)
+}
+
 /// The answer of Test Connection: a fixed outcome, nothing the provider said.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1327,10 +1345,7 @@ pub async fn test_sso(
     let public_url_set = state.public_origin().is_some();
     let outcome = tokio::spawn(async move {
         let _claim = claim;
-        let outcome = TestSsoOutcome::from(state.oidc().check(&issuer, private_network).await);
-        let host = url::Url::parse(&issuer)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned));
+        let (outcome, host) = test_issuer(&state, &issuer, private_network).await;
         let details = serde_json::json!({
             "host": host,
             "privateNetwork": private_network,

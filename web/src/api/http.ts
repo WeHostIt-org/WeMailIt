@@ -244,6 +244,7 @@ import {
   type SsoTestOutcome,
   type SsoTestRequest,
   type SsoTestResult,
+  type TestProviderResult,
 } from "./types.ts";
 import type {
   BlockOutcome,
@@ -1016,6 +1017,24 @@ const SSO_TEST_OUTCOMES: readonly SsoTestOutcome[] = [
   "no_signing_keys",
 ];
 
+/** A 200 `TestSsoResponse` or a 429 `rate_limited`; null for any other answer. */
+function ssoTestAnswer(
+  reply: Reply,
+): Extract<SsoTestResult, { kind: "done" | "throttled" }> | null {
+  if (reply.status === 200 && isObject(reply.body)) {
+    const found = reply.body.outcome;
+    const outcome = SSO_TEST_OUTCOMES.find((o) => o === found);
+    if (outcome) return { kind: "done", outcome, publicUrlSet: reply.body.publicUrlSet !== false };
+  }
+  if (reply.status === 429)
+    return {
+      kind: "throttled",
+      retryAfterSeconds: retryAfter(reply),
+      message: errorMessage(reply.body),
+    };
+  return null;
+}
+
 class HttpSetupClient implements SetupClient {
   private readonly http: Transport;
   private readonly origin: string;
@@ -1136,22 +1155,12 @@ class HttpSetupClient implements SetupClient {
    */
   async testSso(request: SsoTestRequest): Promise<SsoTestResult> {
     const reply = await this.http.request("POST", "/setup/sso/test", "setup", request);
-    if (reply.status === 200 && isObject(reply.body)) {
-      const found = reply.body.outcome;
-      const outcome = SSO_TEST_OUTCOMES.find((o) => o === found);
-      if (outcome)
-        return { kind: "done", outcome, publicUrlSet: reply.body.publicUrlSet !== false };
-    }
+    const answer = ssoTestAnswer(reply);
+    if (answer) return answer;
     if (reply.status === 422) {
       const field = errorFields(reply.body)[0];
       return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
     }
-    if (reply.status === 429)
-      return {
-        kind: "throttled",
-        retryAfterSeconds: retryAfter(reply),
-        message: errorMessage(reply.body),
-      };
     if (reply.status === 401 || reply.status === 403) {
       this.http.forget("setup");
       return { kind: "sessionExpired" };
@@ -1795,6 +1804,19 @@ class HttpAdminClient implements AdminClient {
     throw accountFailure(reply, "Checking the provider");
   }
 
+  /** POST …/providers/{p}/test → 200 `TestSsoResponse`; 429 busy or too many; 404. */
+  async testProvider(providerId: string): Promise<TestProviderResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/test`,
+      "session",
+    );
+    const answer = ssoTestAnswer(reply);
+    if (answer) return answer;
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Testing the provider");
+  }
+
   /**
    * POST …/providers/{p}/remove { removeIdentityLinks, expectedLinkedPeople? } → 200 the
    * page [needs proof]; 409 `links_at_risk` it has links and they were not agreed to, or
@@ -2194,6 +2216,7 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
     privateNetwork: change.privateNetwork,
     allowAdministrators: change.allowAdministrators,
   };
+  if (change.adminGroup !== undefined) body.adminGroup = change.adminGroup;
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
   if (withSecret && change.version !== undefined) body.version = change.version;

@@ -259,6 +259,8 @@ and restart. Until then the provider's button on the sign-in page stays greyed o
 
 A test shares the limits of Detect Settings (one at a time, ten every 15 minutes) and is
 recorded in the audit log (`setup.sso_tested`, with the host and what was found).
+After setup, the same test is on the
+[Single Sign-On page](sign-in.md#the-single-sign-on-page) in Administration.
 
 #### 5. Review
 
@@ -481,7 +483,7 @@ WeMailIt never shows a saved password.
 | Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
 | Look Up from an email address (web setup, desktop Detect Settings) | Works against the test site; not yet tried against a real Mailcow's `autoconfig.<domain>` |
-| Single sign-on Test Connection (web setup) | Works: checks the issuer and its signing keys, not the client ID and secret. Not yet tried against a real Authentik |
+| Single sign-on Test Connection (web setup and Administration) | Works: checks the issuer and its signing keys, not the client ID and secret. Not yet tried against a real Authentik |
 | Connecting to the mail server | Works: the server syncs and sends each person's own mail (see [Mail Sync](mail-sync.md)) |
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync and in the background |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |

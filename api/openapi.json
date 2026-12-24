@@ -6679,7 +6679,7 @@
           "admin"
         ],
         "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
-        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, \"require verified\nemail\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as\n`sso.provider_changed` (never the secret).",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`). Recorded as `sso.provider_changed` (never the secret).",
         "operationId": "change_provider",
         "parameters": [
           {
@@ -7496,6 +7496,85 @@
           },
           "422": {
             "description": "`validation_failed`: the remaining sign-in settings are not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Test a saved provider: its discovery document and signing keys.",
+        "description": "Fetches both with the same rules as a sign-in and answers with the same\noutcomes as `POST /setup/sso/test`. The client id and secret are not sent and\nnothing is stored. One test at a time per administrator, two server-wide; ten\nper administrator, ten per client address and a hundred server-wide per 15\nminutes. Recorded as `sso.provider_tested`, also when the client goes away\nbefore the answer.",
+        "operationId": "test_provider",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was found (also when the provider cannot be used)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSsoResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: a check is already running, or too many checks (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38950,7 +39029,7 @@
       },
       "ProviderChangeInput": {
         "type": "object",
-        "description": "One provider's settings as the Change Provider form sends them. The\nAdministrators group and the button order are kept as they are.",
+        "description": "One provider's settings as the Change Provider form sends them. The button\norder is kept as it is.",
         "required": [
           "type",
           "buttonName",
@@ -38963,6 +39042,13 @@
           "allowAdministrators"
         ],
         "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members are administrators. An empty\nstring removes it; omit or `null` to keep the stored one. Any change\ntakes the role at once from everyone who had it through the old group."
+          },
           "allowAdministrators": {
             "type": "boolean",
             "description": "Let administrators sign in through single sign-on. A server setting, the\nsame for every provider."
@@ -43668,6 +43754,13 @@
           "yourSession"
         ],
         "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members are administrators; `null` when\nnone is set."
+          },
           "buttonName": {
             "type": "string",
             "description": "The name on the sign-in button."

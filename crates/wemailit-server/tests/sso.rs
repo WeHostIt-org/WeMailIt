@@ -5626,3 +5626,103 @@ async fn the_role_goes_with_the_link_and_the_group_setting() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(count(&s, ADMINS).await, 1);
 }
+
+#[tokio::test]
+async fn change_provider_sets_keeps_and_clears_the_group() {
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    let mut a = admin(&s).await;
+    let group = |r: &Res| r.json()["providers"][0]["adminGroup"].clone();
+    assert_eq!(group(&a.get(PAGE).await), GROUP);
+
+    // Left out, or the same with spaces: kept, and nothing to confirm.
+    for value in [None, Some(json!(null)), Some(json!(format!(" {GROUP} ")))] {
+        let r = edit(&mut a, |b| {
+            if let Some(v) = value {
+                b["adminGroup"] = v;
+            }
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(group(&r), GROUP);
+    }
+    assert_eq!(count(&s, ADMINS).await, 2);
+
+    // Another or none: "Confirm It Is You", and the role goes at once.
+    for value in ["other", " "] {
+        let effects = check(&mut a, |b| b["adminGroup"] = json!(value)).await;
+        assert_eq!(effects["confirmRequired"], true, "{value}");
+        let r = edit(&mut a, |b| b["adminGroup"] = json!(value)).await;
+        assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    }
+    let r = edit(&mut a, |b| b["adminGroup"] = json!("x".repeat(257))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["field"], "adminGroup", "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |b| b["adminGroup"] = json!(" ")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(group(&r), Value::Null);
+    assert_eq!(count(&s, ADMINS).await, 1);
+    assert_eq!(role(&mut g).await, "user");
+}
+
+#[tokio::test]
+async fn administrators_test_a_saved_provider() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    let id = provider_id(&mut a).await;
+    let url = format!("{PAGE}/providers/{id}/test");
+    let r = a
+        .post(&format!("{PAGE}/providers/nope/test"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    // No proof is needed, and no code or secret is sent.
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({ "outcome": "connected", "publicUrlSet": true })
+    );
+    assert_eq!(idp.token_requests(), 0);
+    // Not cached.
+    idp.patch_discovery(json!({ "issuer": format!("{}/", idp.issuer()) }));
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.json()["outcome"], "issuer_differs", "{}", r.body);
+
+    // An ordinary person cannot.
+    let mut c = browser(&s, 1);
+    idp.patch_discovery(json!({}));
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", "sam@example.net")).await;
+    assert_signed_in(&r, &c);
+    session(&mut c).await;
+    let r = c.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+
+    // Each test is recorded, without the secret; ten in 15 minutes.
+    let rows: Vec<Value> = audit_entries(&mut a)
+        .await
+        .into_iter()
+        .filter(|e| e["action"] == "sso.provider_tested")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|e| e["details"]
+        == json!({
+            "provider": SLUG, "host": "127.0.0.1", "privateNetwork": true,
+            "outcome": "connected",
+        })));
+    for _ in 0..8 {
+        let r = a.post(&url, &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+}

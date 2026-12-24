@@ -95,7 +95,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `background.rs`        | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below)                                                                                                                                                                                                                                                                            |
 | `mail.rs`              | The engine inside the server: its PostgreSQL schema (`check_mail_schema`), `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions`                                                                                                                                                                                                          |
 | `api/admin.rs`         | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log                                                                                                                                                                                                                                                               |
-| `api/sso_admin.rs`     | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs)                                                                                                                                                          |
+| `api/sso_admin.rs`     | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Test Connection, Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs)                                                                                                                                                          |
 | `api/mailcow.rs`       | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs)                                                                                                                                                                                     |
 | `mailcow/`             | The Mailcow API client: `http.rs` (the vetted HTTPS transport), `client.rs` (fixed `get`/`add`/`edit` routes, **no delete**, writes decided by content), `guard.rs` (refused keys), `store.rs` (connection, confirmations, reset links), `people.rs` (what People calls, with a fake)                                                                                                                                           |
 | `api/extract.rs`       | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building                                                                                                                                                                                                                                                                             |
@@ -3577,8 +3577,12 @@ the caches and without filling them. The client id and secret are not part of th
 request. The answer is a fixed `outcome` (`CheckProblem`), never the provider's words.
 It shares the claim and the limits of Detect Settings below, and runs in a task of its
 own that holds the claim and writes the audit entry `setup.sso_tested` (host,
-`privateNetwork`, outcome) even when the client goes away. There is no administrator
-route yet.
+`privateNetwork`, outcome) even when the client goes away.
+
+`POST /admin/single-sign-on/providers/{providerId}/test` (`api::sso_admin::test_provider`)
+does the same for a saved provider, by id, with no request body. It uses the same claim
+and limits, counted per administrator, and writes `sso.provider_tested`. It is refused
+to the recovery sign-in.
 
 ### Detect Settings (Mailcow)
 

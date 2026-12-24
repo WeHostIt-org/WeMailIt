@@ -231,6 +231,10 @@ export type SsoTestResult =
   | { kind: "sessionExpired" }
   | { kind: "alreadyComplete" };
 
+/** Answer of Test Connection for a saved provider (Administration). */
+export type TestProviderResult =
+  Extract<SsoTestResult, { kind: "done" | "throttled" }> | { kind: "notFound" };
+
 /** Wire: `SsoProviderType`. */
 export type SsoProviderType = "authentik" | "keycloak" | "entra_id" | "google" | "generic";
 
@@ -705,6 +709,8 @@ export interface SsoProviderPeople {
   redirectPath: string;
   scopes: string[];
   emailClaim: string;
+  /** The group at the provider whose members are administrators. */
+  adminGroup: string | null;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -749,6 +755,8 @@ export interface ProviderChange {
   clientSecret?: string;
   scopes: string[];
   emailClaim: string;
+  /** Empty: no group. Left out: the stored one stays. */
+  adminGroup?: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -837,6 +845,8 @@ export interface AdminClient {
   changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult>;
   /** What saving `change` would do (nothing is saved, no secret is sent). */
   checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult>;
+  /** Test Connection for the saved provider; never sends the client secret. */
+  testProvider(providerId: string): Promise<TestProviderResult>;
   /**
    * Needs a fresh proof; `refused`: it is the only way left to sign in; `linksAtRisk`:
    * it has links and `removeIdentityLinks` was false (send true once the person agreed), or

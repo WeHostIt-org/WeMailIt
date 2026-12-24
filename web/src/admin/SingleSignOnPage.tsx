@@ -3,10 +3,11 @@
  * single-sign-on-provider.html): each provider and the people who sign in with it.
  * Allow Re-Link for people whose link was removed, Remove Link for one person, Add Person
  * (and Cancel) when the provider only lets in people an administrator added, and Change
- * Provider, which opens the provider form (ProviderForm.tsx) with Remove Provider.
+ * Provider, which opens the provider form (ProviderForm.tsx) with Remove Provider. Test
+ * Connection and the Administrators Group row: design/mockups/single-sign-on-test.html.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
@@ -16,7 +17,10 @@ import type {
   SsoInvitation,
   SsoPerson,
   SsoProviderPeople,
+  SsoTestOutcome,
+  TestProviderResult,
 } from "../api/types.ts";
+import { SSO_TEST_TEXTS } from "../setup/web/ssoTestTexts.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { DROP, useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -46,7 +50,7 @@ interface SingleSignOnPageProps {
   you: string;
   /**
    * The recovery sign-in: nothing that decides who signs in as whom can change (Change
-   * Provider, Remove Link, Add Person, Allow Re-Link For All, and Allow Re-Link for an
+   * Provider, Test Connection, Remove Link, Add Person, Allow Re-Link For All, and Allow Re-Link for an
    * administrator), as on the server. Allow Re-Link for anyone else and Cancel stay.
    */
   recovery?: boolean;
@@ -567,6 +571,97 @@ function ChangedTag({ at, nowMs }: { at: number | null; nowMs: number }) {
   );
 }
 
+/** The setup texts, except where they send the administrator to this page. */
+const TEST_TEXTS: typeof SSO_TEST_TEXTS = {
+  ...SSO_TEST_TEXTS,
+  address_not_allowed: [
+    "Address Not Allowed.",
+    "This server does not connect to private or internal addresses. If your provider is on a private network, turn on This Provider Is On A Private Network under Change Provider.",
+  ],
+};
+
+type TestState =
+  { kind: "idle" } | { kind: "busy" } | { kind: "error"; message: string } | TestProviderResult;
+
+function TestCallout({
+  tone,
+  title,
+  children,
+}: {
+  tone: "ok" | "warn";
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`callout ${tone}`}>
+      <Icon name={tone === "ok" ? "checkCircle" : "alert"} size="sm" />
+      <p>
+        <strong>{title}</strong> {children}
+      </p>
+    </div>
+  );
+}
+
+function outcomeCallout(outcome: SsoTestOutcome) {
+  const [title, text] = TEST_TEXTS[outcome];
+  return (
+    <TestCallout tone={outcome === "connected" ? "ok" : "warn"} title={title}>
+      {text}
+    </TestCallout>
+  );
+}
+
+/** What Test Connection found; stays until the page is left or the test runs again. */
+function TestResult({ test, issuer }: { test: TestState; issuer: string }) {
+  switch (test.kind) {
+    case "idle":
+      return null;
+    case "busy":
+      return <p className="help">Testing the connection to {issuerHost(issuer)}…</p>;
+    case "error":
+      return (
+        <TestCallout tone="warn" title="Could Not Test.">
+          {test.message}
+        </TestCallout>
+      );
+    case "notFound":
+      return (
+        <TestCallout tone="warn" title="Could Not Test.">
+          This provider no longer exists. Reload the page.
+        </TestCallout>
+      );
+    case "throttled":
+      return (
+        <TestCallout
+          tone="warn"
+          title={test.retryAfterSeconds < 60 ? "Try Again Shortly." : "Try Again Later."}
+        >
+          {test.message}
+        </TestCallout>
+      );
+    case "done":
+      return (
+        <>
+          {outcomeCallout(test.outcome)}
+          {!test.publicUrlSet && (
+            <TestCallout tone="warn" title="This Server Needs Its Public Address.">
+              Nobody can sign in through a provider until <code>WEMAILIT_PUBLIC_URL</code> is set to
+              the address people use and the server is restarted.
+            </TestCallout>
+          )}
+        </>
+      );
+  }
+}
+
+function issuerHost(issuer: string): string {
+  try {
+    return new URL(issuer).host;
+  } catch {
+    return issuer;
+  }
+}
+
 function ProviderCard({
   provider: p,
   allowAdministrators,
@@ -577,8 +672,23 @@ function ProviderCard({
   onChange,
   recovery,
 }: ProviderSectionProps) {
+  const { admin } = useClients();
   const id = useId();
+  const [test, setTest] = useState<TestState>({ kind: "idle" });
   const redirect = p.redirectUri ?? p.redirectPath;
+  const testing = test.kind === "busy";
+
+  /** Tests the saved provider. Changes nothing, so it needs no proof. */
+  const runTest = async () => {
+    if (testing) return;
+    setTest({ kind: "busy" });
+    try {
+      setTest(await admin.testProvider(p.id));
+    } catch (err: unknown) {
+      setTest({ kind: "error", message: failureMessage(err) });
+    }
+  };
+
   return (
     <section className="set-card" aria-labelledby={`${id}-h`}>
       <header className="set-head">
@@ -596,13 +706,33 @@ function ProviderCard({
         </div>
         <span className="head-act">
           {!recovery && (
-            <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
-              <Icon name="pen" size="sm" />
-              Change Provider
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                aria-disabled={testing}
+                onClick={() => {
+                  void runTest();
+                }}
+              >
+                <Icon name="plug" size="sm" />
+                Test Connection
+              </button>
+              <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
+                <Icon name="pen" size="sm" />
+                Change Provider
+              </button>
+            </>
           )}
         </span>
       </header>
+      <div
+        className={test.kind === "idle" ? undefined : "set-body sso-test"}
+        role="status"
+        aria-label="Test Result"
+      >
+        <TestResult test={test} issuer={p.issuer} />
+      </div>
       {(p.redirectUri === null || !p.clientSecretSet) && (
         <div className="set-body">
           <div className="callout warn">
@@ -697,10 +827,29 @@ function ProviderCard({
           <dd>{p.privateNetwork ? "On" : "Off"}</dd>
         </div>
         <div className="kv-row">
+          <dt>Administrators Group</dt>
+          <dd>
+            {p.adminGroup ? (
+              <>
+                <span className="mono">{p.adminGroup}</span>
+                <span className="faint">People in this group are administrators.</span>
+              </>
+            ) : (
+              <>
+                Not Set
+                <span className="faint">{p.buttonName} makes nobody an administrator.</span>
+              </>
+            )}
+          </dd>
+        </div>
+        <div className="kv-row">
           <dt>Allow Administrators</dt>
           <dd>
             {allowAdministrators ? "On" : "Off"}
-            <span className="faint">A server setting, the same for every provider.</span>
+            <span className="faint">
+              For administrators who are not in the group. A server setting, the same for every
+              provider.
+            </span>
           </dd>
         </div>
       </dl>

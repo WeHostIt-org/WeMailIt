@@ -67,6 +67,15 @@
   text-decoration: underline;
 }
 
+.set-body.sso-test {
+  gap: var(--space-4);
+}
+
+.admin-sso .head-act .btn[aria-disabled="true"] {
+  color: var(--color-text-faint);
+  cursor: progress;
+}
+
 .admin-sso .head-act:empty {
   display: none;
 }

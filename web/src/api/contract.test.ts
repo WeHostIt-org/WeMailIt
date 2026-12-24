@@ -2607,6 +2607,17 @@ describe("contract with api/openapi.json", () => {
       privateNetwork: provider.privateNetwork,
       allowAdministrators: page.allowAdministrators,
     };
+    expect(provider.adminGroup).toBeNull();
+    expect(await admin.testProvider(pid)).toEqual({
+      kind: "done",
+      outcome: "connected",
+      publicUrlSet: true,
+    });
+    expect(await admin.testProvider("no-such-provider")).toEqual({ kind: "notFound" });
+    expect(await admin.checkProvider(pid, { ...base, adminGroup: "admins" })).toMatchObject({
+      kind: "ok",
+      effects: { confirmRequired: true },
+    });
     // The dry run: nothing saved, never a secret.
     const moved = { ...base, issuer: "https://sso.example.test/realms/new" };
     expect(await admin.checkProvider(pid, moved)).toMatchObject({

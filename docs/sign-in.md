@@ -423,6 +423,7 @@ otherwise every mail route answers `403`.
 
 ### Administrators Group
 
+Set it in First Time Setup, or later on the [Change Provider](#change-provider) form.
 When a provider has an **Administrators Group**, WeMailIt reads the groups in the ID
 token (the `groups` claim) at every sign-in through it:
 
@@ -524,8 +525,15 @@ Sign-On** in the side navigation (next to Two-Step Verification). It shows:
 
 - **Provider**: issuer, client id, whether a client secret is set (the secret itself is
   never shown or sent to the browser), the redirect URI with a Copy button, Who Gets
-  In, Require Verified Email, Private Network, and Allow Administrators (a server
+  In, Require Verified Email, Private Network, the
+  [Administrators Group](#administrators-group), and Allow Administrators (a server
   setting, the same for every provider). **Change Provider** opens the provider form.
+  **Test Connection** checks the saved provider's issuer and signing keys, with the same
+  answers as in First Time Setup (see
+  [Test Connection](first-time-setup.md#test-connection)). It never sends the client
+  secret, changes nothing and does not ask "Confirm It Is You". At most ten tests every
+  15 minutes. The answer stays until you leave the page or test again. A recovery
+  sign-in cannot test.
 - **People**: everyone who signs in with that provider, or whose link to it was
   removed and who has no link to any provider, with their status (**Linked**, with a
   **Re-Linked** tag for 7 days after a re-link; **Not Linked**; or **Re-Link Allowed**
@@ -544,9 +552,9 @@ The form has the provider's settings as stored: Provider Type (it only changes t
 help on the page, except Google, which uses its fixed issuer), Button Name, Client ID,
 Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; it
 never changes, also when the button name does), Scopes, This Provider Is On A Private
-Network, Email Claim, Who Gets In, Require A Verified Email Address and Allow
-Administrators To Sign In With Single Sign-On (a server setting, the same for every
-provider). Nothing changes until **Save**.
+Network, Email Claim, Administrators Group, Who Gets In, Require A Verified Email
+Address and Allow Administrators To Sign In With Single Sign-On (a server setting, the
+same for every provider). Nothing changes until **Save**.
 
 - **The client secret** is never shown. It shows **Set** and **Replace Secret**; a new
   secret is sent only when one is typed there (**Show** and **Hide** reveal what was
@@ -560,9 +568,12 @@ provider). Nothing changes until **Save**.
 - **Field errors** come from the server's checks, under each field, with a summary at
   the top; nothing is saved. Only two are checked in the browser, because the server
   cannot see them: an empty email claim, and an open new-secret field left empty.
+- **The Administrators Group** can be left empty: then single sign-on makes nobody an
+  administrator. Changing or clearing a group takes the role at once from everyone who
+  had it through the old one, and the form says so first.
 - **Saving** (`PUT .../providers/{providerId}`) takes one of three paths. A change that
   touches nobody's access saves at once. A change of who can get in (email claim,
-  require verified email, who gets in, turning Allow Administrators on) or turning
+  administrators group, require verified email, who gets in, turning Allow Administrators on) or turning
   Private Network on asks "Confirm It Is You" first. A change that removes links (a new
   issuer or client id while people are linked) is answered `409` until it is
   acknowledged (`removeIdentityLinks: true`): the page shows the warning with the real
@@ -847,7 +858,8 @@ so it cannot push older entries out of the capped log), `sso.relink_cancelled` a
 `sso.relinked` (when the person signed in and was linked again, written with the
 session; the `auth.signed_in` entry then has `relinked: true`). The Single Sign-On page
 also records `sso.provider_changed` and `sso.provider_removed` (with the same details as
-a settings change), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
+a settings change), `sso.provider_tested` (with the provider, its host and what was
+found), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
 and `sso.person_joined` (the `auth.signed_in` entry then has `added: true`); a sign-in
 refused because nobody added that address is `not_added`. Secrets and tokens are never
 recorded.
@@ -1648,9 +1660,8 @@ read-only.
   the same verified address is refused until that sign-in is finished, cancelled or
   expired (at most 15 minutes). A provisional person counts towards
   `WEMAILIT_SSO_MAX_PEOPLE` while it exists.
-- **The Change Provider form edits one provider.** Adding another provider, testing the
-  connection and the administrators group are not on the page (see
-  [Not Available Yet](#not-available-yet)).
+- **The Change Provider form edits one provider.** Adding another provider is not on the
+  page (see [Not Available Yet](#not-available-yet)).
 - **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
   memory** (at most 1000 such sign-ins) so that nothing is stored before the second
   step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is
@@ -1689,9 +1700,7 @@ read-only.
   People, Devices, Two-Step Verification, Single Sign-On and Mailcow; Settings has
   Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
-  through the administrator settings API), **Test Connection** for a provider (it works
-  in First Time Setup, see [Test Connection](first-time-setup.md#test-connection)), and the
-  **Administrators Group** setting. None of them is shown yet.
+  through the administrator settings API). It is not shown yet.
 - Mail for people signed in with Single Sign-On who have not linked a mailbox (their
   sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
 - More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet

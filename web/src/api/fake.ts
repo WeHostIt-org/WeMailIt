@@ -496,6 +496,7 @@ interface FakeSsoProvider {
   clientId: string;
   scopes: string[];
   emailClaim: string;
+  adminGroup: string | null;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -4520,6 +4521,7 @@ export class FakeServer implements ApiClients {
       clientId: "wemailit",
       scopes: ["openid", "email", "profile"],
       emailClaim: "email",
+      adminGroup: null,
       newPeople: "create_automatically",
       requireVerifiedEmail: true,
       privateNetwork: false,
@@ -4554,6 +4556,7 @@ export class FakeServer implements ApiClients {
             clientId: "wemailit",
             scopes: ["openid", "email", "profile"],
             emailClaim: "email",
+            adminGroup: null,
             newPeople: "create_automatically",
             requireVerifiedEmail: true,
             privateNetwork: false,
@@ -4573,6 +4576,7 @@ export class FakeServer implements ApiClients {
         redirectPath: `/auth/oidc/${p.slug}/callback`,
         scopes: settings.scopes,
         emailClaim: settings.emailClaim,
+        adminGroup: settings.adminGroup,
         newPeople: settings.newPeople,
         requireVerifiedEmail: settings.requireVerifiedEmail,
         privateNetwork: settings.privateNetwork,
@@ -4673,7 +4677,8 @@ export class FakeServer implements ApiClients {
       session.kind === "recovery" &&
       ((method === "PUT" && parts.length === 2) ||
         (method === "POST" &&
-          ((parts.length === 3 && (parts[2] === "remove" || parts[2] === "allow-relink-all")) ||
+          ((parts.length === 3 &&
+            (parts[2] === "remove" || parts[2] === "test" || parts[2] === "allow-relink-all")) ||
             (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link"))));
     if (recoveryRefused)
       return err(
@@ -4689,6 +4694,13 @@ export class FakeServer implements ApiClients {
     if (parts.length === 3 && parts[2] === "check") {
       if (!known) return err(404, "not_found", "No such provider.");
       return this.ssoChangeProvider(session, body, true);
+    }
+    if (parts.length === 3 && parts[2] === "test") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return ok({
+        outcome: this.options.ssoTest ?? ("connected" as const),
+        publicUrlSet: this.options.ssoAvailable !== false,
+      });
     }
     if (parts.length === 3 && parts[2] === "remove") {
       if (!known) return err(404, "not_found", "No such provider.");
@@ -4839,6 +4851,9 @@ export class FakeServer implements ApiClients {
       clientId,
       scopes,
       emailClaim,
+      // Left out keeps the stored group; empty removes it.
+      adminGroup:
+        typeof body.adminGroup === "string" ? body.adminGroup.trim() || null : old.adminGroup,
       newPeople:
         body.newPeople === "administrator_added_only"
           ? "administrator_added_only"
@@ -4851,6 +4866,7 @@ export class FakeServer implements ApiClients {
     const identityChanged = issuerChanged || clientIdChanged;
     const rulesChanged =
       next.emailClaim !== old.emailClaim ||
+      next.adminGroup !== old.adminGroup ||
       next.requireVerifiedEmail !== old.requireVerifiedEmail ||
       next.newPeople !== old.newPeople;
     const needsProof =
