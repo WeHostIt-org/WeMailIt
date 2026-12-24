@@ -466,8 +466,9 @@ export function ProviderCard({
               Require A Verified Email Address
             </label>
             <p className="help" id={`provider-${String(key)}-verified-h`}>
-              Refuses new people when the provider does not mark their address as verified, so nobody
-              can sign up with someone else’s address. Linking your own account does not need it.
+              Refuses new people when the provider does not mark their address as verified, so
+              nobody can sign up with someone else’s address. Linking your own account does not need
+              it.
             </p>
           </div>
 
