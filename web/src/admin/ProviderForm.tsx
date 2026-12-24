@@ -819,15 +819,16 @@ export function ProviderForm({
                 />
                 <label htmlFor={`${id}-verified`}>Require A Verified Email Address</label>
                 <p className="help" id={`${id}-verified-h`}>
-                  Refuses sign-in when the provider does not mark the address as verified, so nobody
-                  can take over an account by changing their email at the provider.
+                  Refuses new people when the provider does not mark their address as verified, so
+                  nobody can sign up with someone else’s address. Linking your own account does not
+                  need it.
                 </p>
                 <div className="field-note" id={`${id}-verified-note`} aria-live="polite">
                   {!v.requireVerifiedEmail && (
                     <Note
                       warn
                       strong="New people could then sign in with an address nobody checked."
-                      rest="Re-link and added people still need a verified email."
+                      rest="Re-link still needs a verified email."
                     />
                   )}
                 </div>

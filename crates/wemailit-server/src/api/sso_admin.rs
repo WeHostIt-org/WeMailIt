@@ -63,8 +63,9 @@
 //! issuer and client id at the time, who added them; 7 days, once). Nobody is
 //! created until that person signs in: then, after the ID token is fully valid
 //! and only when no link matches, the `email` claim (whatever claim the provider
-//! is set to read) with `email_verified` exactly `true`, ASCII only, must equal
-//! the invitation's address, and the invitation must still name the provider's
+//! is set to read), ASCII only, must equal the invitation's address, with
+//! `email_verified` exactly `true` unless the provider's "require verified
+//! email" is off, and the invitation must still name the provider's
 //! current issuer and client id. The person (role user, never an administrator)
 //! and the link are created in one transaction (see [`super::oidc`]); when a
 //! second step follows they are created provisional and claim the invitation,
@@ -236,7 +237,8 @@ pub struct SsoInvitationView {
     pub id: String,
     /// The name they get.
     pub name: String,
-    /// The address the provider must send for them, verified.
+    /// The address the provider must send for them (verified, unless the
+    /// provider's "require verified email" is off).
     pub email: String,
     /// When they were added.
     pub created_at: i64,
@@ -777,7 +779,8 @@ pub struct ProviderChangeInput {
     pub email_claim: String,
     /// Who gets in.
     pub new_people: NewPeoplePolicy,
-    /// Require a verified email address to create a person.
+    /// Require a verified email address to create a person (also one an
+    /// administrator added).
     pub require_verified_email: bool,
     /// The provider is on a private network.
     pub private_network: bool,
@@ -1456,8 +1459,8 @@ fn person_to_add(body: &AddPersonInput) -> Result<(String, String), Vec<FieldErr
 /// Add a person for a provider set to "Only People An Administrator Has
 /// Added". Records an invitation: they can sign in once through this provider
 /// within 7 days with this address, if the provider sends it in the `email`
-/// claim marked verified (`email_verified: true`). That sign-in creates their
-/// account (never an administrator) and links it. Nobody is created before.
+/// claim, marked verified (`email_verified: true`) unless the provider's "require
+/// verified email" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.
 /// Refused when someone already has the address or it was already added for
 /// this provider (`422`). Needs a fresh "Confirm It Is You"; refused from the
 /// recovery sign-in. Recorded as `sso.person_added`.

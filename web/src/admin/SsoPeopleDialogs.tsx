@@ -212,8 +212,9 @@ export function AddPersonDialog({
         Add A Person For {providerName}
       </h2>
       <p className="dlg-text">
-        They can sign in once through {providerName} with this email address, if {providerName} says
-        it is verified. That sign-in creates their account and links it.
+        They can sign in once through {providerName} with this email address. While Require A
+        Verified Email Address is on, {providerName} must also say it is verified. That sign-in
+        creates their account and links it.
       </p>
       <form
         noValidate

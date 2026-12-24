@@ -1421,7 +1421,7 @@
         },
         "responses": {
           "200": {
-            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|removed|not_added|failed`",
+            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6953,7 +6953,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim marked verified (`email_verified: true`). That sign-in creates their\naccount (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
+        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim, marked verified (`email_verified: true`) unless the provider's \"require\nverified email\" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
         "operationId": "add_person",
         "parameters": [
           {
@@ -38987,7 +38987,7 @@
           },
           "requireVerifiedEmail": {
             "type": "boolean",
-            "description": "Require a verified email address to create a person."
+            "description": "Require a verified email address to create a person (also one an\nadministrator added)."
           },
           "scopes": {
             "type": "array",
@@ -43336,7 +43336,7 @@
           },
           "email": {
             "type": "string",
-            "description": "The address the provider must send for them, verified."
+            "description": "The address the provider must send for them (verified, unless the\nprovider's \"require verified email\" is off)."
           },
           "expiresAt": {
             "type": "integer",

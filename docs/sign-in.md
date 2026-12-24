@@ -396,6 +396,13 @@ its issuer and its client id. **Never by email address.**
   "require verified email" off for Entra, and only if the addresses in your tenant are
   managed by your organisation (then `preferred_username` is used as it is), or set the
   email claim to `email` if your tenant sends a verified `email`.
+
+  **Authentik.** Since version 2025.10 its default `email` mapping sends
+  `email_verified: false` for everybody. So with "require verified email" on, nobody new
+  can sign in. Turn it off if only administrators can change email addresses in your
+  Authentik; or keep it on and give the provider an `email` scope mapping of your own that
+  sends `true`. Linking your own account in Settings → Sign-In Methods works either way;
+  a re-link always needs `true`.
 - **The address belongs to an existing person.** The sign-in is refused. WeMailIt
   never links a provider identity to an existing account (WeMailIt password, Mailbox
   Login or administrator), so whoever controls the identity provider cannot take over
@@ -592,15 +599,24 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   short-lived sign-in in progress bound to this session and this browser.
 - When the provider sends the browser back, the link is made only if, at that moment,
   the same session is still signed in in the same browser, the provider and single
-  sign-on are still on, the provider's `email` is verified (`email_verified` exactly
-  `true`) and equals the person's WeMailIt address, and the identity is not linked to,
+  sign-on are still on, the provider's `email` equals the person's WeMailIt address, and the identity is not linked to,
   or was removed from, anyone else. Anything else links nothing and returns to
   `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
-  (`mismatch`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
+  (`mismatch`, `unverified`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
   provider's address. A return in another browser or after the session ended is
   recorded too (`sso.self_link_refused`, reason `session_changed`). So a
   provider account can never take over another WeMailIt account, and a WeMailIt account
   cannot claim a provider account without both proofs.
+- **The address need not be verified** (`email_verified`), whatever the provider's
+  "Require Verified Email" says: the person has just proved both accounts, one with its
+  password and the other by signing in to it. The comparison only catches a sign-in with
+  the wrong provider account. The provider is asked to have the person **sign in again**
+  (`prompt=login`; Google asks which account), so that a session somebody else left open
+  there is not linked by mistake. The exception is a link an administrator removed and
+  allowed again: then `email_verified` must be exactly `true` (`why=unverified`), as
+  for every re-link. Linking adds a way in, so whoever knows a person's WeMailIt password
+  (and has their second step, when it is on) could link a provider account of their own;
+  the link is shown on the person's page and recorded as `sso.self_linked`.
 - **Administrators** link only while **Allow Administrators** is on (`403` at the start,
   refused again at the return), as for their sign-ins.
 - A provider set to **"Only People An Administrator Has Added"** refuses self-links
@@ -639,11 +655,13 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 (`POST .../providers/{providerId}/invitations`). Not from the recovery sign-in.
 
 - Nobody is created now. The next time someone signs in through that provider with
-  that address, and the provider says it is **verified**, WeMailIt creates their
+  that address, WeMailIt creates their
   account (role **user**; added people are never administrators) and links it. The
-  rules are those of re-linking: the standard **`email` claim** with `email_verified`
-  exactly `true` (whatever claim the provider is set to read), **ASCII only** as sent,
-  equal to the added address; the provider's issuer and client id must still be the
+  address is the standard **`email` claim** (whatever claim the provider is set to
+  read), **ASCII only** as sent, equal to the added address. `email_verified` must be
+  exactly `true`, unless the provider's **Require Verified Email** is off: then whoever
+  can set that address on an account at the provider can use the invitation, also one made
+  while the setting was on; the provider's issuer and client id must still be the
   ones it was added under; and `WEMAILIT_SSO_MAX_PEOPLE` applies.
 - It works **once** and lapses after **7 days**; **Cancel** on the row withdraws it
   without asking to confirm. Changing the provider's issuer, client id, email claim or

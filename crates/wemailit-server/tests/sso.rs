@@ -3548,6 +3548,41 @@ async fn an_invitation_needs_the_verified_email_claim_exactly() {
 }
 
 #[tokio::test]
+async fn an_invitation_takes_an_unverified_address_when_the_provider_need_not_verify() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+        p["requireVerifiedEmail"] = json!(false);
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    // Still only the added address, exactly.
+    for (n, email, ok) in [
+        (1, "mallory@example.org", false),
+        (2, "\u{212A}ee@example.net", false),
+        (3, LEE, true),
+    ] {
+        let mut t = token(&s, "sub-lee", email);
+        t.email_verified = false;
+        let mut c = browser(&s, n);
+        let r = sign_in(&mut c, &idp, t).await;
+        if ok {
+            assert_signed_in(&r, &c);
+            assert_eq!(signed_in_as(&mut c).await, LEE);
+        } else {
+            assert_refused(&r, &c);
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_expired_invitation_is_refused_and_swept() {
     let idp = FakeIdp::start().await;
     let s = server(&idp).await;
@@ -4606,24 +4641,39 @@ async fn a_self_link_is_refused_without_both_proofs() {
     for (n, spec, why) in [
         // The provider's address is not Lee's.
         (0, token(&s, "sub-lee", "someone@example.com"), "mismatch"),
-        // Lee's address, not verified.
+        // Another address, not verified either.
         (
             1,
             {
-                let mut t = token(&s, "sub-lee", LEE);
+                let mut t = token(&s, "sub-lee", "someone@example.com");
                 t.email_verified = false;
                 t
             },
             "mismatch",
         ),
-        // Lee's address as a string "true": not exactly verified.
+        // No address at all.
         (
             2,
             {
                 let mut t = token(&s, "sub-lee", LEE);
-                t.verified_claim = Some(json!("true"));
+                t.email = None;
                 t
             },
+            "mismatch",
+        ),
+        // Lee's address only in another claim.
+        (
+            4,
+            with_claims(
+                token(&s, "sub-lee", "someone@example.com"),
+                json!({ "preferred_username": LEE }),
+            ),
+            "mismatch",
+        ),
+        // A letter outside ASCII (the Kelvin sign).
+        (
+            5,
+            token(&s, "sub-lee", &LEE.replacen('l', "\u{212A}", 1)),
             "mismatch",
         ),
         // Somebody else's identity naming Lee's address: neutral.
@@ -4680,14 +4730,66 @@ async fn a_self_link_is_refused_without_both_proofs() {
         reasons,
         vec![
             "email_mismatch",
-            "email_unverified",
-            "email_unverified",
+            "email_mismatch",
+            "email_missing",
+            "email_mismatch",
+            "email_missing",
             "identity_taken",
             // The other browser: recorded with Lee, who started it (security
             // review L7).
             "session_changed"
         ]
     );
+}
+
+/// Authentik says `email_verified: false` for everybody since 2025.10.
+#[tokio::test]
+async fn a_self_link_needs_no_verified_address() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    // The provider requires verified addresses of new people; not of a self-link.
+    let unverified = |s: &TestServer| {
+        let mut t = token(s, "sub-lee", LEE);
+        t.email_verified = false;
+        t
+    };
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    // The provider asks who it is, whoever is signed in there.
+    assert_eq!(query(&to, "prompt"), "login");
+    let r = finish_link(&mut c, &idp, &to, unverified(&s)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, unverified(&s)).await;
+    assert_signed_in(&r, &d);
+    assert_eq!(signed_in_as(&mut d).await, LEE);
+
+    // After an administrator removed the link and allowed it again, it does.
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let (provider, id) = row(&mut a, LEE).await;
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/people/{id}/remove-link"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(allow(&mut a, &s, LEE).await.status, StatusCode::OK);
+    let mut as_text = token(&s, "sub-lee", LEE);
+    as_text.verified_claim = Some(json!("true"));
+    for spec in [unverified(&s), as_text] {
+        c.confirm_password(common::USER_PASSWORD).await;
+        let to = start_link(&mut c).await;
+        let r = finish_link(&mut c, &idp, &to, spec).await;
+        link_failed(&r, "unverified");
+    }
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
 }
 
 #[tokio::test]
