@@ -23,6 +23,17 @@ use tokio_rustls::TlsAcceptor;
 
 use super::session::Io;
 
+/// A port on `127.0.0.1` where nothing listens until the test process ends. The
+/// socket stays bound but never listens, so a connection is refused. (A port that is
+/// bound and released can be given to another test's fake server, which answers.)
+pub(crate) fn closed_port() -> u16 {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    std::mem::forget(socket);
+    port
+}
+
 /// A test certificate and the matching server configuration.
 pub(crate) struct TestCert {
     pub cert: CertificateDer<'static>,

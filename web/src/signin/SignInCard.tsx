@@ -328,6 +328,12 @@ export function SignInCard({
               ),
             )}
           </div>
+          {live && methods.sso.some((p) => !p.available) && (
+            <p className="help">
+              Single sign-on is not finished on this server. Ask your administrator: Administration
+              → Single Sign-On says what is missing.
+            </p>
+          )}
         </>
       )}
     </div>

@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::{Engine, EngineLimits, MailServer, Scope, ServerUpdate, VerifyFailureKind};
 use crate::error::ErrorCode;
-use crate::imap::fake::{FakeConfig, FakeServer, Spec};
+use crate::imap::fake::{closed_port, FakeConfig, FakeServer, Spec};
 use crate::imap::session::Connector;
 use crate::model::{Account, FolderRole, SyncOutcome};
 use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
@@ -150,10 +150,7 @@ async fn the_sending_check_signs_in_without_sending() {
     assert_eq!(f.smtp.with(|s| s.connections), connections);
 
     // Nothing listening: before the password was sent.
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     let failure = engine
         .verify_smtp_login_within(
             &plain("smtp.example.org", closed),

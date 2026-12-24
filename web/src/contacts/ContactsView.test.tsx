@@ -510,7 +510,9 @@ describe("Contacts sync states", () => {
     });
     show(client);
     expect(await screen.findByText("Contacts Need Your Mail Account")).toBeTruthy();
-    expect(screen.getByText(/cannot show your contacts either/)).toBeTruthy();
+    expect(
+      screen.getByText(/Contacts come from your mailbox, and this sign-in has none/),
+    ).toBeTruthy();
   });
 
   it("does not sync while offline, and syncs once the connection is back", async () => {

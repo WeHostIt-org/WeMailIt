@@ -236,6 +236,62 @@ pub enum ProviderError {
     Invalid(&'static str),
 }
 
+/// The discovery document names another issuer than the setting.
+const ISSUER_DIFFERS: &str = "issuer differs from the setting";
+/// No `S256` code challenges.
+const NO_PKCE: &str = "PKCE S256 not supported";
+/// No `code` response type.
+const NO_CODE_FLOW: &str = "authorization code flow not supported";
+/// Neither `client_secret_basic` nor `client_secret_post`.
+const NO_SECRET_AUTH: &str = "no client secret authentication supported";
+
+/// Why Test Connection found a provider unusable. Fixed classes: nothing the
+/// provider said is passed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckProblem {
+    /// The connect policy refused the issuer's address; nothing was sent.
+    AddressNotAllowed,
+    /// No name, connection or valid certificate, or every client slot was busy.
+    Unreachable,
+    /// No answer in time.
+    TimedOut,
+    /// No discovery document there (any status but `200`).
+    NotFound,
+    /// The answer is not a usable discovery document.
+    NotAProvider,
+    /// The document names another issuer (often only the last `/` differs).
+    IssuerDiffers,
+    /// No authorization code flow, `S256` PKCE or client secret sign-in.
+    NotSupported,
+    /// The signing keys could not be fetched.
+    KeysUnavailable,
+    /// The key set holds no key that can check an ID token.
+    NoSigningKeys,
+}
+
+impl CheckProblem {
+    /// The class of a failed discovery.
+    fn of_discovery(e: &ProviderError) -> Self {
+        match e {
+            ProviderError::Fetch(FetchError::AddressRefused(_) | FetchError::BadUrl) => {
+                Self::AddressNotAllowed
+            }
+            ProviderError::Fetch(FetchError::Timeout) => Self::TimedOut,
+            ProviderError::Fetch(FetchError::Status(_)) => Self::NotFound,
+            ProviderError::Fetch(FetchError::Network(_) | FetchError::Busy) => Self::Unreachable,
+            ProviderError::Invalid(why) if *why == ISSUER_DIFFERS => Self::IssuerDiffers,
+            ProviderError::Invalid(why)
+                if [NO_PKCE, NO_CODE_FLOW, NO_SECRET_AUTH].contains(why) =>
+            {
+                Self::NotSupported
+            }
+            ProviderError::Fetch(FetchError::TooLarge) | ProviderError::Invalid(_) => {
+                Self::NotAProvider
+            }
+        }
+    }
+}
+
 impl ProviderError {
     /// Reason class for the audit log.
     pub fn reason(&self) -> &'static str {
@@ -297,7 +353,7 @@ pub fn parse_discovery(doc: &Value, configured_issuer: &str) -> Result<Discovery
         .and_then(Value::as_str)
         .ok_or(ProviderError::Invalid("issuer missing"))?;
     if !issuer_matches(configured_issuer, issuer) {
-        return Err(ProviderError::Invalid("issuer differs from the setting"));
+        return Err(ProviderError::Invalid(ISSUER_DIFFERS));
     }
     let list = |name: &str| -> Option<Vec<&str>> {
         doc.get(name)
@@ -306,25 +362,19 @@ pub fn parse_discovery(doc: &Value, configured_issuer: &str) -> Result<Discovery
     };
     if let Some(methods) = list("code_challenge_methods_supported") {
         if !methods.contains(&"S256") {
-            return Err(ProviderError::Invalid("PKCE S256 not supported"));
+            return Err(ProviderError::Invalid(NO_PKCE));
         }
     }
     if let Some(types) = list("response_types_supported") {
         if !types.contains(&"code") {
-            return Err(ProviderError::Invalid(
-                "authorization code flow not supported",
-            ));
+            return Err(ProviderError::Invalid(NO_CODE_FLOW));
         }
     }
     let secret_basic = match list("token_endpoint_auth_methods_supported") {
         None => true,
         Some(m) if m.contains(&"client_secret_basic") => true,
         Some(m) if m.contains(&"client_secret_post") => false,
-        Some(_) => {
-            return Err(ProviderError::Invalid(
-                "no client secret authentication supported",
-            ))
-        }
+        Some(_) => return Err(ProviderError::Invalid(NO_SECRET_AUTH)),
     };
     Ok(Discovery {
         issuer: issuer.to_owned(),
@@ -507,6 +557,36 @@ impl Oidc {
         let trust = p.trust()?;
         let body = self.client.get(&trust, &discovery_url(p.issuer)?).await?;
         parse_discovery(&parse_json(&body)?, p.issuer)
+    }
+
+    /// Test Connection: fetches the discovery document and the signing keys now,
+    /// with the same rules as a sign-in, past the caches and without filling them.
+    /// The client id and secret are not used.
+    ///
+    /// # Errors
+    ///
+    /// The first [`CheckProblem`] found.
+    pub async fn check(&self, issuer: &str, private_network: bool) -> Result<(), CheckProblem> {
+        let p = ProviderRef {
+            id: "",
+            issuer,
+            private_network,
+        };
+        let d = self
+            .fetch_discovery(&p)
+            .await
+            .map_err(|e| CheckProblem::of_discovery(&e))?;
+        let trust = p.trust().map_err(|_| CheckProblem::AddressNotAllowed)?;
+        let body = self
+            .client
+            .get(&trust, &d.jwks_uri)
+            .await
+            .map_err(|_| CheckProblem::KeysUnavailable)?;
+        let doc = parse_json(&body).map_err(|_| CheckProblem::KeysUnavailable)?;
+        match jwt::parse_jwks(&doc) {
+            Some(keys) if !keys.is_empty() => Ok(()),
+            _ => Err(CheckProblem::NoSigningKeys),
+        }
     }
 
     /// The provider's signing keys (cached). With `refresh_for` (a `kid` not in

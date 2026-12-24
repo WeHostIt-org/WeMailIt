@@ -41,7 +41,12 @@ function failureText(why: SsoReturn["why"], address: string): { title: string; t
     case "mismatch":
       return {
         title: "Address Differs",
-        text: `The provider did not confirm the address ${address}. Nothing was changed. Ask your administrator to correct the address at the provider, then try again.`,
+        text: `The provider account you signed in with does not have the address ${address}. Nothing was changed. Sign in at the provider with the account that has it, or ask your administrator to check that the provider sends the right address, then try again.`,
+      };
+    case "unverified":
+      return {
+        title: "Address Not Verified",
+        text: `The provider did not say that ${address} is a verified address. It has to, because an administrator removed this link before. Nothing was changed. Ask your administrator.`,
       };
     case "taken":
       return {

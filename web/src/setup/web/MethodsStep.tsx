@@ -296,7 +296,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
       <MethodCard
         id="mailbox"
         title="Mailbox Login"
-        description="People sign in with their email address and mailbox password. WeMailIt checks it against the mail server; nobody needs a separate WeMailIt password. Saved now; not available for signing in yet in this version."
+        description="People sign in with their email address and mailbox password. WeMailIt checks it against the mail server; nobody needs a separate WeMailIt password."
         icon="mail"
         on={state.mailbox.on}
         expanded={state.mailbox.expanded}
@@ -484,7 +484,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
       <MethodCard
         id="sso"
         title="Single Sign-On"
-        description="People sign in through your identity provider. Works with any OpenID Connect provider. Saved now; not available for signing in yet in this version."
+        description="People sign in through your identity provider. Works with any OpenID Connect provider."
         icon="key"
         on={state.sso.on}
         expanded={state.sso.expanded}
@@ -515,6 +515,9 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
               }}
               onRemove={() => {
                 removeProvider(p.key);
+              }}
+              onSessionExpired={() => {
+                update((s) => ({ ...s, codeVerified: false }));
               }}
             />
           ))}

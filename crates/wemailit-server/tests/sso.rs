@@ -311,6 +311,8 @@ async fn handle(
                 ]}),
             )
         }
+        // What Authentik publishes for a provider without a signing key.
+        "/idp/no-keys" => reply(200, &json!({})),
         "/idp/token" => {
             let auth = req
                 .headers()
@@ -909,6 +911,84 @@ async fn changing_the_issuer_ends_sessions_and_links() {
         ))
         .await;
     assert_refused(&r, &c);
+}
+
+#[tokio::test]
+async fn test_connection_says_what_it_found() {
+    const TEST: &str = "/api/v1/setup/sso/test";
+    let idp = FakeIdp::start().await;
+    let s = TestServer::builder()
+        .public_origin(PUBLIC_URL)
+        .mail(MailOptions {
+            test_hooks: TestHooks::trust_roots(std::slice::from_ref(&idp.cert)).unwrap(),
+            ..MailOptions::default()
+        })
+        .build();
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    let body =
+        |issuer: String| json!({ "type": "authentik", "issuer": issuer, "privateNetwork": true });
+
+    let ask = json!({ "type": "authentik", "issuer": idp.issuer() });
+    let r = c.post(TEST, &ask).await;
+    assert_eq!(
+        r.json(),
+        json!({ "outcome": "address_not_allowed", "publicUrlSet": true })
+    );
+    assert_eq!(idp.paths(), Vec::<String>::new(), "nothing is fetched");
+
+    // The discovery URL works as well as the issuer.
+    let discovery = format!("{}/.well-known/openid-configuration", idp.issuer());
+    for issuer in [idp.issuer(), discovery] {
+        let r = c.post(TEST, &body(issuer)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.json()["outcome"], "connected");
+    }
+    assert_eq!(idp.token_requests(), 0, "no code or secret is sent");
+
+    // Nothing is cached: a change at the provider shows at once.
+    let here = |path: &str| format!("https://127.0.0.1:{}/idp/{path}", idp.port);
+    for (patch, outcome) in [
+        (
+            json!({ "issuer": format!("{}/", idp.issuer()) }),
+            "issuer_differs",
+        ),
+        (
+            json!({ "code_challenge_methods_supported": ["plain"] }),
+            "not_supported",
+        ),
+        (
+            json!({ "token_endpoint": "http://127.0.0.1/token" }),
+            "not_a_provider",
+        ),
+        (json!({ "jwks_uri": here("missing") }), "keys_unavailable"),
+        (
+            json!({ "jwks_uri": "https://192.168.10.20/jwks" }),
+            "keys_unavailable",
+        ),
+        (json!({ "jwks_uri": here("no-keys") }), "no_signing_keys"),
+    ] {
+        idp.patch_discovery(patch.clone());
+        let r = c.post(TEST, &body(idp.issuer())).await;
+        assert_eq!(r.json()["outcome"], outcome, "{patch}");
+    }
+    let r = c.post(TEST, &body(here("elsewhere"))).await;
+    assert_eq!(r.json()["outcome"], "not_found");
+
+    // Every test is in the audit log, with the host and outcome only.
+    let r = c
+        .post("/api/v1/setup/complete", &common::default_setup())
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let rows: Vec<Value> = audit_entries(&mut c)
+        .await
+        .into_iter()
+        .filter(|e| e["action"] == "setup.sso_tested")
+        .collect();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().any(|e| e["details"]
+        == json!({ "host": "127.0.0.1", "privateNetwork": true, "outcome": "connected" })));
 }
 
 #[tokio::test]
@@ -3548,6 +3628,41 @@ async fn an_invitation_needs_the_verified_email_claim_exactly() {
 }
 
 #[tokio::test]
+async fn an_invitation_takes_an_unverified_address_when_the_provider_need_not_verify() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+        p["requireVerifiedEmail"] = json!(false);
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    // Still only the added address, exactly.
+    for (n, email, ok) in [
+        (1, "mallory@example.org", false),
+        (2, "\u{212A}ee@example.net", false),
+        (3, LEE, true),
+    ] {
+        let mut t = token(&s, "sub-lee", email);
+        t.email_verified = false;
+        let mut c = browser(&s, n);
+        let r = sign_in(&mut c, &idp, t).await;
+        if ok {
+            assert_signed_in(&r, &c);
+            assert_eq!(signed_in_as(&mut c).await, LEE);
+        } else {
+            assert_refused(&r, &c);
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_expired_invitation_is_refused_and_swept() {
     let idp = FakeIdp::start().await;
     let s = server(&idp).await;
@@ -4606,24 +4721,39 @@ async fn a_self_link_is_refused_without_both_proofs() {
     for (n, spec, why) in [
         // The provider's address is not Lee's.
         (0, token(&s, "sub-lee", "someone@example.com"), "mismatch"),
-        // Lee's address, not verified.
+        // Another address, not verified either.
         (
             1,
             {
-                let mut t = token(&s, "sub-lee", LEE);
+                let mut t = token(&s, "sub-lee", "someone@example.com");
                 t.email_verified = false;
                 t
             },
             "mismatch",
         ),
-        // Lee's address as a string "true": not exactly verified.
+        // No address at all.
         (
             2,
             {
                 let mut t = token(&s, "sub-lee", LEE);
-                t.verified_claim = Some(json!("true"));
+                t.email = None;
                 t
             },
+            "mismatch",
+        ),
+        // Lee's address only in another claim.
+        (
+            4,
+            with_claims(
+                token(&s, "sub-lee", "someone@example.com"),
+                json!({ "preferred_username": LEE }),
+            ),
+            "mismatch",
+        ),
+        // A letter outside ASCII (the Kelvin sign).
+        (
+            5,
+            token(&s, "sub-lee", &LEE.replacen('l', "\u{212A}", 1)),
             "mismatch",
         ),
         // Somebody else's identity naming Lee's address: neutral.
@@ -4680,14 +4810,60 @@ async fn a_self_link_is_refused_without_both_proofs() {
         reasons,
         vec![
             "email_mismatch",
-            "email_unverified",
-            "email_unverified",
+            "email_mismatch",
+            "email_missing",
+            "email_mismatch",
+            "email_missing",
             "identity_taken",
             // The other browser: recorded with Lee, who started it (security
             // review L7).
             "session_changed"
         ]
     );
+}
+
+/// Authentik says `email_verified: false` for everybody since 2025.10.
+#[tokio::test]
+async fn a_self_link_needs_no_verified_address() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    // The provider requires verified addresses of new people; not of a self-link.
+    let unverified = |s: &TestServer| {
+        let mut t = token(s, "sub-lee", LEE);
+        t.email_verified = false;
+        t
+    };
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    // The provider asks who it is, whoever is signed in there.
+    assert_eq!(query(&to, "prompt"), "login");
+    let r = finish_link(&mut c, &idp, &to, unverified(&s)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, unverified(&s)).await;
+    assert_signed_in(&r, &d);
+    assert_eq!(signed_in_as(&mut d).await, LEE);
+
+    // After an administrator removed the link and allowed it again, it does.
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = remove_link(&mut a, &s, LEE).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(allow(&mut a, &s, LEE).await.status, StatusCode::OK);
+    let mut as_text = token(&s, "sub-lee", LEE);
+    as_text.verified_claim = Some(json!("true"));
+    for spec in [unverified(&s), as_text] {
+        c.confirm_password(common::USER_PASSWORD).await;
+        let to = start_link(&mut c).await;
+        let r = finish_link(&mut c, &idp, &to, spec).await;
+        link_failed(&r, "unverified");
+    }
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
 }
 
 #[tokio::test]
@@ -5274,4 +5450,448 @@ async fn single_sign_on_mail_closes_when_the_mail_server_password_is_gone() {
     );
     let r = d.get("/api/v1/mail/accounts").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+const GROUP: &str = "wemailit-admins";
+
+/// A server whose provider has an administrators group.
+async fn group_server(idp: &FakeIdp) -> TestServer {
+    let mut body = setup_body(idp);
+    body["signInMethods"]["singleSignOn"]["providers"][0]["adminGroup"] = json!(GROUP);
+    server_with(idp, body).await
+}
+
+fn with_groups(sub: &str, email: &str, groups: &Value) -> Spec {
+    let mut spec = Spec::person(sub, email);
+    spec.extra = json!({ "groups": groups });
+    spec
+}
+
+async fn role(c: &mut Client<'_>) -> String {
+    let r = session(c).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()["user"]["role"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn the_group_gives_and_takes_the_administrator_role() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let email = "sam@example.net";
+    // Not in the group: no claim, another name, other capitals, another shape.
+    for (n, groups) in [
+        Value::Null,
+        json!(["staff", "WeMailIt-Admins", "wemailit-admins2"]),
+        json!({ "wemailit-admins": true }),
+        json!([{ "name": GROUP }]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut c = browser(&s, 1 + u8::try_from(n).unwrap());
+        let r = sign_in(&mut c, &idp, with_groups("sub-sam", email, groups)).await;
+        assert_signed_in(&r, &c);
+        assert_eq!(role(&mut c).await, "user", "{groups}");
+        assert_eq!(
+            c.get("/api/v1/admin/people").await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    // In it: an administrator, without "Allow Administrators"; the sessions
+    // from before are gone.
+    let mut old = browser(&s, 10);
+    let r = sign_in(&mut old, &idp, Spec::person("sub-sam", email)).await;
+    assert_signed_in(&r, &old);
+    let mut c = browser(&s, 11);
+    let r = sign_in(
+        &mut c,
+        &idp,
+        with_groups("sub-sam", email, &json!(["staff", GROUP])),
+    )
+    .await;
+    assert_signed_in(&r, &c);
+    assert_eq!(role(&mut c).await, "administrator");
+    assert_eq!(c.get("/api/v1/admin/people").await.status, StatusCode::OK);
+    assert_eq!(session(&mut old).await.status, StatusCode::UNAUTHORIZED);
+    // Again, with the claim as one name: still one, and nothing ends.
+    let mut again = browser(&s, 12);
+    let r = sign_in(
+        &mut again,
+        &idp,
+        with_groups("sub-sam", email, &json!(GROUP)),
+    )
+    .await;
+    assert_signed_in(&r, &again);
+    assert_eq!(role(&mut c).await, "administrator");
+    // Out of the group: a person at the next sign-in, in every session.
+    let mut out = browser(&s, 13);
+    let r = sign_in(
+        &mut out,
+        &idp,
+        with_groups("sub-sam", email, &json!(["staff"])),
+    )
+    .await;
+    assert_signed_in(&r, &out);
+    assert_eq!(role(&mut out).await, "user");
+    assert_eq!(role(&mut c).await, "user");
+    assert_eq!(
+        c.get("/api/v1/admin/people").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let mut a = admin(&s).await;
+    let log = a.get("/api/v1/admin/audit-log?limit=200").await.json();
+    let entries = log["entries"].as_array().unwrap();
+    for action in ["sso.administrator_given", "sso.administrator_taken"] {
+        let n = entries.iter().filter(|e| e["action"] == action).count();
+        assert_eq!(n, 1, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn the_group_leaves_other_administrators_and_password_holders_alone() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    link_administrator(&s, &idp).await;
+    // The administrator from setup still needs "Allow Administrators", in the
+    // group or not, and keeps the role.
+    for (n, groups) in [json!([GROUP]), json!([])].iter().enumerate() {
+        let mut c = browser(&s, 1 + u8::try_from(n).unwrap());
+        let r = sign_in(&mut c, &idp, with_groups("sub-dana", ADMIN_EMAIL, groups)).await;
+        assert_refused(&r, &c);
+    }
+    // The same refusal twice is one entry in the log.
+    assert_eq!(refusals(&s).await, vec!["administrator"]);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM users WHERE role = 'administrator' AND sso_admin_provider IS NULL").await,
+        1
+    );
+    // Somebody with a WeMailIt password is never made one.
+    let mut c = browser(&s, 5);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", "sam@example.net")).await;
+    assert_signed_in(&r, &c);
+    sql(
+        &s,
+        "INSERT INTO password_credentials (user_id, phc, changed_at)
+         SELECT id, 'x', 1 FROM users WHERE email = 'sam@example.net'",
+    )
+    .await;
+    let mut c = browser(&s, 6);
+    let r = sign_in(
+        &mut c,
+        &idp,
+        with_groups("sub-sam", "sam@example.net", &json!([GROUP])),
+    )
+    .await;
+    assert_signed_in(&r, &c);
+    assert_eq!(role(&mut c).await, "user");
+}
+
+#[tokio::test]
+async fn the_two_step_policy_for_administrators_counts_at_once() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .put(
+            "/api/v1/admin/two-step",
+            &json!({ "policy": "administrators_only", "askAfterMailboxLogin": true,
+                     "askAfterSingleSignOn": true, "allowTrustedBrowsers": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut c = browser(&s, 1);
+    let r = sign_in(
+        &mut c,
+        &idp,
+        with_groups("sub-sam", "sam@example.net", &json!([GROUP])),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(!c.cookies.contains_key(SESSION), "{:?}", r.headers);
+    assert!(c.cookies.contains_key(PENDING), "{:?}", r.headers);
+}
+
+#[tokio::test]
+async fn group_administrators_cannot_reach_the_one_from_setup() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    link_administrator(&s, &idp).await;
+    let mut g = browser(&s, 1);
+    let r = sign_in(
+        &mut g,
+        &idp,
+        with_groups("sub-sam", "sam@example.net", &json!([GROUP])),
+    )
+    .await;
+    assert_signed_in(&r, &g);
+    let mut other = browser(&s, 2);
+    let r = sign_in(
+        &mut other,
+        &idp,
+        with_groups("sub-lee", "lee@example.net", &json!([GROUP])),
+    )
+    .await;
+    assert_signed_in(&r, &other);
+    assert_eq!(role(&mut g).await, "administrator");
+    sql(&s, "UPDATE sessions SET confirmed_until = 9999999999").await;
+    let dana = person_id(&s, ADMIN_EMAIL).await;
+    let lee = person_id(&s, "lee@example.net").await;
+    let mut a = admin(&s).await;
+    let provider = row(&mut a, ADMIN_EMAIL).await.0;
+    let people = "/api/v1/admin/people";
+    let block = json!({ "blockSignIn": true, "blockMailcow": false });
+    for (url, body) in [
+        (format!("{people}/{dana}/block"), block.clone()),
+        (
+            format!("/api/v1/admin/two-step/people/{dana}/reset"),
+            json!({}),
+        ),
+        (
+            format!("{people}/{dana}/password-link"),
+            json!({ "stopCurrentPassword": true }),
+        ),
+        (
+            format!("{PAGE}/providers/{provider}/people/{dana}/remove-link"),
+            json!({}),
+        ),
+        (
+            format!("{PAGE}/providers/{provider}/people/{dana}/allow-relink"),
+            json!({}),
+        ),
+    ] {
+        let r = g.post(&url, &body).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{url}: {}", r.body);
+        assert!(r.body.contains("single sign-on group"), "{url}: {}", r.body);
+    }
+    let status = g.get(&format!("{people}/{dana}/password-link")).await;
+    assert_eq!(status.json()["refused"], "administrator_out_of_reach");
+    // Nor can they lock or unlink that administrator's desktop app.
+    sql(
+        &s,
+        "INSERT INTO devices (public_id, user_id, token_hash, name, platform, app_version, linked_at)
+         SELECT 'dev-' || split_part(email, '@', 1), id, decode(md5(email), 'hex'), 'PC', 'windows', '1', 1
+           FROM users WHERE role = 'administrator'",
+    )
+    .await;
+    let own = ADMIN_EMAIL.split('@').next().unwrap();
+    for change in ["lock", "unlink"] {
+        let url = |name: &str| format!("/api/v1/admin/devices/dev-{name}/{change}");
+        let r = g.post(&url(own), &json!({})).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{change}: {}", r.body);
+        assert!(r.body.contains("single sign-on group"), "{}", r.body);
+        let r = g.post(&url("lee"), &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{change}: {}", r.body);
+    }
+    // The administrator from setup is untouched, and reaches them.
+    assert_eq!(a.get(people).await.status, StatusCode::OK);
+    // One through the group can block another one through it.
+    let r = g.post(&format!("{people}/{lee}/block"), &block).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let sam = person_id(&s, "sam@example.net").await;
+    let r = a.post(&format!("{people}/{sam}/block"), &block).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test]
+async fn group_administrators_cannot_make_a_group_of_their_own() {
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(role(&mut g).await, "administrator");
+    sql(&s, "UPDATE sessions SET confirmed_until = 9999999999").await;
+
+    // Another group, or the same group from another place.
+    for (field, value) in [("adminGroup", "other"), ("clientId", "another-client")] {
+        let r = edit(&mut g, |b| {
+            b[field] = json!(value);
+            b["removeIdentityLinks"] = json!(true);
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{field}: {}", r.body);
+        assert!(r.body.contains("single sign-on group"), "{}", r.body);
+    }
+    // A provider of their own with a group, through the sign-in settings.
+    let current = g.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    let mut own = setup_body(&idp)["signInMethods"]["singleSignOn"]["providers"][0].clone();
+    own["buttonName"] = json!("Mine");
+    own["adminGroup"] = json!("mine");
+    body["singleSignOn"]["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(own);
+    let r = g.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("single sign-on group"), "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 2);
+
+    // Everything else of the provider, and taking the group away, is allowed.
+    let r = edit(&mut g, |b| b["buttonName"] = json!("Staff")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = edit(&mut g, |b| b["adminGroup"] = json!("")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 1);
+    assert_eq!(role(&mut g).await, "user");
+    // The log names who lost the role.
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM audit_log WHERE action = 'sso.provider_changed'
+                AND details::jsonb -> 'providers' -> 'groupAdministrators' = '[\"sam@example.net\"]'::jsonb"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn the_role_goes_with_the_link_and_the_group_setting() {
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let spec = || with_groups("sub-sam", "sam@example.net", &json!([GROUP]));
+    let mut g = browser(&s, 1);
+    let r = sign_in(&mut g, &idp, spec()).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(count(&s, ADMINS).await, 2);
+
+    // Changing the group needs a fresh proof, and takes the role at once.
+    let mut a = admin(&s).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    assert_eq!(current["singleSignOn"]["providers"][0]["adminGroup"], GROUP);
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["providers"][0]["adminGroup"] = json!("other");
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 1);
+    assert_eq!(role(&mut g).await, "user");
+
+    // Back again, and then Remove Link takes it.
+    body["singleSignOn"]["providers"][0]["adminGroup"] = json!(GROUP);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut g = browser(&s, 2);
+    let r = sign_in(&mut g, &idp, spec()).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    let (provider, _) = row(&mut a, "sam@example.net").await;
+    let sam = person_id(&s, "sam@example.net").await;
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/people/{sam}/remove-link"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 1);
+}
+
+#[tokio::test]
+async fn change_provider_sets_keeps_and_clears_the_group() {
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    let mut a = admin(&s).await;
+    let group = |r: &Res| r.json()["providers"][0]["adminGroup"].clone();
+    assert_eq!(group(&a.get(PAGE).await), GROUP);
+
+    // Left out, or the same with spaces: kept, and nothing to confirm.
+    for value in [None, Some(json!(null)), Some(json!(format!(" {GROUP} ")))] {
+        let r = edit(&mut a, |b| {
+            if let Some(v) = value {
+                b["adminGroup"] = v;
+            }
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(group(&r), GROUP);
+    }
+    assert_eq!(count(&s, ADMINS).await, 2);
+
+    // Another or none: "Confirm It Is You", and the role goes at once.
+    for value in ["other", " "] {
+        let effects = check(&mut a, |b| b["adminGroup"] = json!(value)).await;
+        assert_eq!(effects["confirmRequired"], true, "{value}");
+        let r = edit(&mut a, |b| b["adminGroup"] = json!(value)).await;
+        assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    }
+    let r = edit(&mut a, |b| b["adminGroup"] = json!("x".repeat(257))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["field"], "adminGroup", "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 2);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |b| b["adminGroup"] = json!(" ")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(group(&r), Value::Null);
+    assert_eq!(count(&s, ADMINS).await, 1);
+    assert_eq!(role(&mut g).await, "user");
+}
+
+#[tokio::test]
+async fn administrators_test_a_saved_provider() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    let id = provider_id(&mut a).await;
+    let url = format!("{PAGE}/providers/{id}/test");
+    let r = a
+        .post(&format!("{PAGE}/providers/nope/test"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    // No proof is needed, and no code or secret is sent.
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({ "outcome": "connected", "publicUrlSet": true })
+    );
+    assert_eq!(idp.token_requests(), 0);
+    // Not cached.
+    idp.patch_discovery(json!({ "issuer": format!("{}/", idp.issuer()) }));
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.json()["outcome"], "issuer_differs", "{}", r.body);
+
+    // An ordinary person cannot.
+    let mut c = browser(&s, 1);
+    idp.patch_discovery(json!({}));
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", "sam@example.net")).await;
+    assert_signed_in(&r, &c);
+    session(&mut c).await;
+    let r = c.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+
+    // Each test is recorded, without the secret; ten in 15 minutes.
+    let rows: Vec<Value> = audit_entries(&mut a)
+        .await
+        .into_iter()
+        .filter(|e| e["action"] == "sso.provider_tested")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|e| e["details"]
+        == json!({
+            "provider": SLUG, "host": "127.0.0.1", "privateNetwork": true,
+            "outcome": "connected",
+        })));
+    for _ in 0..8 {
+        let r = a.post(&url, &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    let r = a.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
 }

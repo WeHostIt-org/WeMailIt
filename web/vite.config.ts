@@ -33,5 +33,9 @@ export default defineConfig({
     // files, took up to 4 s (and more on a machine already busy with builds) and ran out
     // of the 5 s test time. At half, the whole run is no slower and no test comes near it.
     maxWorkers: "50%",
+    // The shared build server runs other builds at the same time and is several times
+    // slower then. A limit only has to end a test that hangs, so it is generous.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

@@ -872,6 +872,18 @@ CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'),
 "
 );
 
+/// Version 8: administrators through a provider's administrators group.
+///
+/// `users.sso_admin_provider` is the public id of the single sign-on provider
+/// whose administrators group gave the person the role; NULL for every other
+/// administrator (the first one, from setup) and for people. Only a role given
+/// this way is ever taken away again by single sign-on.
+pub const SSO_ADMINISTRATORS: &str = r"
+ALTER TABLE users ADD COLUMN sso_admin_provider TEXT;
+ALTER TABLE users ADD CONSTRAINT users_sso_admin_provider_check
+    CHECK (sso_admin_provider IS NULL OR role = 'administrator');
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -883,4 +895,5 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[MAIL_TAGS],
     &[PASSKEYS],
     &[ADMIN_PASSWORD_LINKS],
+    &[SSO_ADMINISTRATORS],
 ];

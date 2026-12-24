@@ -304,7 +304,8 @@ Two more states have their own pages:
 - **Filters Need Your Mail Account.** Filters use your mail account's password. A
   recovery sign-in, or a single sign-on session of someone who has not linked a mailbox
   (Settings → Mail Accounts), cannot open mail, so it cannot read
-  or change filters either. Sign in with your mail account (Mailbox Login) instead.
+  or change filters either. With a WeMailIt password, sign in with it and add your mailbox
+  there; otherwise ask your administrator for help.
 
 Other messages you may see when saving: **The Mail Server Cannot Run This Rule** (it
 lacks a Sieve feature the rule needs, named in the message), **The Mail Server Did Not
