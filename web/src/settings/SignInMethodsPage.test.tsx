@@ -43,6 +43,7 @@ describe("settings: sign-in methods", () => {
       outcome: "link_failed",
       why: "mismatch",
     });
+    expect(ssoReturnOf("?sso=link_failed&why=unverified")?.why).toBe("unverified");
     expect(ssoReturnOf("?sso=link_failed&why=whatever")).toEqual({
       outcome: "link_failed",
       why: "failed",
@@ -132,8 +133,15 @@ describe("settings: sign-in methods", () => {
     await renderPage(ALLOW_ADMINS, { outcome: "link_failed", why: "mismatch" });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/Address Differs\./);
-    expect(alert).toHaveTextContent(`did not confirm the address ${FAKE_ADMIN.email}`);
+    expect(alert).toHaveTextContent(`does not have the address ${FAKE_ADMIN.email}`);
     expect(alert).toHaveTextContent(/Nothing was changed/);
+  });
+
+  it("says when a removed link needs a verified address", async () => {
+    await renderPage(ALLOW_ADMINS, { outcome: "link_failed", why: "unverified" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Address Not Verified\./);
+    expect(alert).toHaveTextContent(FAKE_ADMIN.email);
   });
 
   it("does not offer the link to administrators unless they are allowed", async () => {

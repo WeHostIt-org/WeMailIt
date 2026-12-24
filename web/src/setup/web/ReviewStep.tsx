@@ -183,7 +183,7 @@ export function ReviewStep({
         <>
           On · <code>{mailboxHost}</code> ·{" "}
           {mailbox.domains.length ? `Domains: ${mailbox.domains.join(", ")}` : "All domains"}
-          {mailbox.autoAdd ? " · Mailbox added automatically" : ""} · Saved, not available yet
+          {mailbox.autoAdd ? " · Mailbox added automatically" : ""}
         </>
       ) : (
         "Off"
@@ -197,8 +197,7 @@ export function ReviewStep({
               On · {providerLabel(p)} ({PRESETS[p.preset].label}) ·{" "}
               {p.newPeople === "create_automatically"
                 ? "New people created automatically"
-                : "Added by administrators only"}{" "}
-              · Saved, not available yet
+                : "Added by administrators only"}
             </span>
           ))
         : "Off",

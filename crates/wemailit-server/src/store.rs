@@ -897,17 +897,31 @@ pub struct User {
     /// An added person whose first single sign-on still waits for its second
     /// step: they can only finish that sign-in (see [`finish_provisional`]).
     pub provisional: bool,
+    /// The provider (public id) whose administrators group made this person an
+    /// administrator; `None` for every other administrator and for people.
+    pub sso_admin_provider: Option<String>,
 }
 
 const USER_COLS: &str = "u.id, u.public_id, u.email, u.name, u.role, u.disabled, \
      u.two_step_setup_required, \
      (u.two_step_on OR EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id)), \
-     u.provisional";
+     u.provisional, u.sso_admin_provider";
 
 /// Number of columns in [`USER_COLS`]; further columns of a query start here.
-const USER_COL_COUNT: usize = 9;
+const USER_COL_COUNT: usize = 10;
 
-type UserRow = (i64, String, String, String, String, bool, bool, bool, bool);
+type UserRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    Option<String>,
+);
 
 fn user_from_row(r: &Row<'_>) -> wemailit_sql::Result<UserRow> {
     Ok((
@@ -920,6 +934,7 @@ fn user_from_row(r: &Row<'_>) -> wemailit_sql::Result<UserRow> {
         r.get(6)?,
         r.get(7)?,
         r.get(8)?,
+        r.get(9)?,
     ))
 }
 
@@ -934,6 +949,7 @@ fn build_user(t: UserRow) -> Result<User> {
         two_step_setup_required: t.6,
         two_step_enabled: t.7,
         provisional: t.8,
+        sso_admin_provider: t.9,
     })
 }
 
@@ -2263,6 +2279,7 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
 ///
 /// Database errors.
 pub fn delete_provider(conn: &Conn, public_id: &str) -> Result<usize> {
+    take_group_administrators(conn, public_id, None)?;
     let links = conn.execute(
         "DELETE FROM sso_identities WHERE provider_id = ?1",
         params![public_id],
@@ -2421,6 +2438,7 @@ pub fn create_sso_user(
 ///
 /// Database errors.
 pub fn delete_sso_identities(conn: &Conn, provider_id: &str, now: i64) -> Result<usize> {
+    take_group_administrators(conn, provider_id, None)?;
     conn.execute(
         "INSERT INTO sso_link_history (user_id, provider_id, last_sign_in_at, unlinked_at)
          SELECT user_id, provider_id, last_used_at, ?2::bigint FROM sso_identities WHERE provider_id = ?1
@@ -2502,8 +2520,90 @@ pub fn sso_identity_count(conn: &Conn, provider_id: &str) -> Result<i64> {
     )?)
 }
 
+/// Makes a person an administrator because the administrators group of
+/// `provider_id` names them. Every session and pending sign-in they had ends: it
+/// was opened under the rules for people (two-step verification may be asked of
+/// administrators only). Returns whether it did: never for somebody who is an
+/// administrator already, is still joining, or has a WeMailIt password (which
+/// would keep the role after they leave the group).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn give_group_administrator(
+    conn: &Conn,
+    user_id: i64,
+    provider_id: &str,
+    now: i64,
+) -> Result<bool> {
+    let given = conn.execute(
+        "UPDATE users SET role = 'administrator', sso_admin_provider = ?2, updated_at = ?3
+          WHERE id = ?1 AND role = 'user' AND NOT provisional
+            AND NOT EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = users.id)",
+        params![user_id, provider_id, now],
+    )?;
+    if given == 0 {
+        return Ok(false);
+    }
+    delete_user_sessions(conn, user_id)?;
+    delete_user_trusted_browsers(conn, user_id)?;
+    Ok(true)
+}
+
+/// Takes the administrator role away from everyone (or from `user_id` only)
+/// who has it through the administrators group of `provider_id`. The role is
+/// read with every request, so their open sessions are a person's at once.
+/// Administrators who got the role any other way are never touched. Returns how
+/// many lost it.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn take_group_administrators(
+    conn: &Conn,
+    provider_id: &str,
+    user_id: Option<i64>,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE users SET role = 'user', sso_admin_provider = NULL
+          WHERE sso_admin_provider = ?1 AND (?2::bigint IS NULL OR id = ?2::bigint)",
+        params![provider_id, user_id],
+    )?)
+}
+
+/// The addresses of everyone who has the administrator role through the
+/// administrators group of `provider_id`, in order (for the audit log).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn group_administrators(conn: &Conn, provider_id: &str) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT email FROM users WHERE sso_admin_provider = ?1 ORDER BY email")?;
+    let rows = stmt.query_map(params![provider_id], |r| r.get(0))?;
+    Ok(rows.collect::<wemailit_sql::Result<Vec<String>>>()?)
+}
+
+/// Whether `target` is out of reach of the administrator `actor_id`: an
+/// administrator through a provider's group cannot block, sign out for good or
+/// recover one who is not, nor lock or unlink their desktop apps. So whoever runs the provider can never lock out or
+/// take over the administrator WeMailIt was set up with, and one always remains.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn out_of_group_reach(conn: &Conn, actor_id: i64, target: &User) -> Result<bool> {
+    if target.role != Role::Administrator || target.sso_admin_provider.is_some() {
+        return Ok(false);
+    }
+    // Somebody who lost the role since their request was let in reaches nobody.
+    Ok(user_by_id(conn, actor_id)?
+        .is_none_or(|a| a.role != Role::Administrator || a.sso_admin_provider.is_some()))
+}
+
 /// Ends every single sign-on session and pending sign-in of administrators
-/// (administrators may no longer use single sign-on). Returns how many sessions.
+/// (administrators may no longer use single sign-on), except of those a
+/// provider's administrators group made administrators. Returns how many sessions.
 ///
 /// # Errors
 ///
@@ -2512,12 +2612,14 @@ pub fn delete_administrator_sso_sessions(conn: &Conn) -> Result<usize> {
     let prefix = session_method_sso("");
     conn.execute(
         "DELETE FROM pending_sign_ins WHERE starts_with(method, ?1)
-           AND user_id IN (SELECT id FROM users WHERE role = 'administrator')",
+           AND user_id IN (SELECT id FROM users
+                            WHERE role = 'administrator' AND sso_admin_provider IS NULL)",
         params![prefix],
     )?;
     Ok(conn.execute(
         "DELETE FROM sessions WHERE starts_with(method, ?1)
-           AND user_id IN (SELECT id FROM users WHERE role = 'administrator')",
+           AND user_id IN (SELECT id FROM users
+                            WHERE role = 'administrator' AND sso_admin_provider IS NULL)",
         params![prefix],
     )?)
 }
@@ -3122,6 +3224,7 @@ pub fn remove_sso_link(
     if removed == 0 {
         return Ok(None);
     }
+    take_group_administrators(conn, provider_id, Some(user_id))?;
     Ok(Some(delete_user_method_sessions(
         conn,
         user_id,

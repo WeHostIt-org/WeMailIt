@@ -30,9 +30,10 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
     assert_eq!(
-        migrations, 9,
-        "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, passkeys, and \
-         administrator password links"
+        migrations, 10,
+        "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, passkeys, \
+         administrator password links, single sign-on administrators, Link To Me, and shared \
+         mailboxes"
     );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(

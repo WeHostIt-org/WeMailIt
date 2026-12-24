@@ -51,6 +51,7 @@ interface Values {
   clientId: string;
   scopes: string;
   emailClaim: string;
+  adminGroup: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -64,6 +65,7 @@ const FIELD_ORDER = [
   "clientSecret",
   "scopes",
   "emailClaim",
+  "adminGroup",
 ] as const;
 type FieldKey = (typeof FIELD_ORDER)[number];
 
@@ -96,6 +98,7 @@ function initialValues(p: SsoProviderPeople, allowAdministrators: boolean): Valu
     clientId: p.clientId,
     scopes: p.scopes.join(" "),
     emailClaim: p.emailClaim,
+    adminGroup: p.adminGroup ?? "",
     newPeople: p.newPeople,
     requireVerifiedEmail: p.requireVerifiedEmail,
     privateNetwork: p.privateNetwork,
@@ -111,6 +114,7 @@ function toChange(v: Values): ProviderChange {
     clientId: v.clientId.trim(),
     scopes: v.scopes.split(/\s+/).filter(Boolean),
     emailClaim: v.emailClaim.trim(),
+    adminGroup: v.adminGroup.trim(),
     newPeople: v.newPeople,
     requireVerifiedEmail: v.requireVerifiedEmail,
     privateNetwork: v.privateNetwork,
@@ -122,6 +126,7 @@ function toChange(v: Values): ProviderChange {
 function whoChanged(v: Values, start: Values): boolean {
   return (
     v.emailClaim.trim() !== start.emailClaim ||
+    v.adminGroup.trim() !== start.adminGroup ||
     v.newPeople !== start.newPeople ||
     v.requireVerifiedEmail !== start.requireVerifiedEmail ||
     v.allowAdministrators !== start.allowAdministrators ||
@@ -179,6 +184,7 @@ function CancelNote({ effects, spot }: { effects: ProviderChangeEffects; spot: C
 interface TextFieldProps {
   id: string;
   label: string;
+  optional?: boolean;
   value: string;
   onChange: (value: string) => void;
   error?: string | undefined;
@@ -193,6 +199,7 @@ interface TextFieldProps {
 function TextField({
   id,
   label,
+  optional = false,
   value,
   onChange,
   error,
@@ -208,7 +215,10 @@ function TextField({
   const describedBy = [hid, eid, nid].filter(Boolean).join(" ");
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id}>
+        {label}
+        {optional && <span className="faint"> (Optional)</span>}
+      </label>
       <input
         className={mono ? "input mono" : "input"}
         id={id}
@@ -448,6 +458,7 @@ export function ProviderForm({
   }
 
   const claim = v.emailClaim.trim();
+  const group = v.adminGroup.trim();
   const sid = `${id}-clientSecret`;
 
   return (
@@ -764,6 +775,31 @@ export function ProviderForm({
                   </>
                 }
               />
+              <TextField
+                id={`${id}-adminGroup`}
+                label="Administrators Group"
+                optional
+                mono
+                value={v.adminGroup}
+                onChange={(x) => {
+                  set("adminGroup", x);
+                }}
+                error={errors.fields.adminGroup}
+                help="People in this group at your provider become administrators when they sign in, and stop being one at their next sign-in after they leave it. People with a WeMailIt password do not get the role."
+                note={
+                  start.adminGroup && group !== start.adminGroup ? (
+                    <Note
+                      warn
+                      strong={`Everyone Who Is An Administrator Through “${start.adminGroup}” Loses That Role When You Save.`}
+                      rest={
+                        group
+                          ? "People in the new group get it at their next sign-in."
+                          : "With no group, single sign-on makes nobody an administrator."
+                      }
+                    />
+                  ) : null
+                }
+              />
               <fieldset className="field" aria-describedby={`${id}-who-note`}>
                 <legend>Who Gets In</legend>
                 <div className="radios">
@@ -819,15 +855,16 @@ export function ProviderForm({
                 />
                 <label htmlFor={`${id}-verified`}>Require A Verified Email Address</label>
                 <p className="help" id={`${id}-verified-h`}>
-                  Refuses sign-in when the provider does not mark the address as verified, so nobody
-                  can take over an account by changing their email at the provider.
+                  Refuses new people when the provider does not mark their address as verified, so
+                  nobody can sign up with someone else’s address. Linking your own account does not
+                  need it.
                 </p>
                 <div className="field-note" id={`${id}-verified-note`} aria-live="polite">
                   {!v.requireVerifiedEmail && (
                     <Note
                       warn
                       strong="New people could then sign in with an address nobody checked."
-                      rest="Re-link and added people still need a verified email."
+                      rest="Re-link still needs a verified email."
                     />
                   )}
                 </div>

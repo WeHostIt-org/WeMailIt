@@ -97,6 +97,47 @@ describe("administration: change provider", () => {
     expect(puts(fake)).toEqual([]);
   });
 
+  it("sets the administrators group after Confirm It Is You, and warns before it changes", async () => {
+    const { fake } = await openForm();
+    const group = "Administrators Group (Optional)";
+    expect(field(group)).toHaveValue("");
+    type(group, " wemailit-admins ");
+    expect(within(form()).queryByText(/Loses That Role When You Save/)).toBeNull();
+    expect(
+      await screen.findByText("Saving asks Confirm It Is You, because you changed who can get in."),
+    ).toBeVisible();
+    save();
+    await confirmWithPassword();
+    await backOnPage();
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).getByText("wemailit-admins")).toBeVisible();
+    expect(
+      within(provider).getByText(
+        "People in this group are administrators, except those with a WeMailIt password.",
+      ),
+    ).toBeVisible();
+    expect(puts(fake).at(-1)?.request).toMatchObject({ adminGroup: "wemailit-admins" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Change Provider" }));
+    await screen.findByRole("heading", { level: 1, name: "Change Provider" });
+    expect(field(group)).toHaveValue("wemailit-admins");
+    type(group, "staff");
+    expect(field(group)).toHaveAccessibleDescription(
+      /Everyone Who Is An Administrator Through “wemailit-admins” Loses That Role When You Save\. People in the new group get it at their next sign-in\./,
+    );
+    type(group, "");
+    expect(field(group)).toHaveAccessibleDescription(
+      /With no group, single sign-on makes nobody an administrator\./,
+    );
+    save();
+    await backOnPage();
+    expect(
+      within(screen.getByRole("region", { name: "Provider" })).getByText(
+        "Example SSO makes nobody an administrator.",
+      ),
+    ).toBeVisible();
+  });
+
   it("shows the server's field errors inline with a summary, and nothing is saved", async () => {
     const { fake } = await openForm();
     type("Client ID", "");

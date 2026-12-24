@@ -33,13 +33,17 @@ impl Capture {
     }
 }
 
-/// Setup answers that are expected, not errors: "not available yet", and a
-/// refused detection (no connection made), which logs its outcome only.
+/// Setup answers that are expected, not errors: a refused provider test and a
+/// refused detection (no connection made), which log no host.
 async fn expected_setup_answers(c: &mut common::Client<'_>) {
     let r = c
-        .post("/api/v1/setup/sso/test", &json!({ "type": "google" }))
+        .post(
+            "/api/v1/setup/sso/test",
+            &json!({ "type": "generic", "issuer": "https://192.0.2.77/" }),
+        )
         .await;
-    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "address_not_allowed");
     let r = c
         .post(
             "/api/v1/setup/mail-server/detect",
@@ -184,8 +188,8 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     let logs = capture.text();
     assert!(logs.contains("sign-in locked"), "lockouts are logged");
     assert!(
-        logs.contains("answered 501"),
-        "the 501 is logged at a lower level"
+        !logs.contains("192.0.2.77"),
+        "a tested provider's host is not logged"
     );
     assert!(
         logs.contains("Detect Settings finished") && logs.contains("address_not_allowed"),
