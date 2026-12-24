@@ -814,6 +814,28 @@ fn require_standard(current: &CurrentSession) -> ApiResult<()> {
     }
 }
 
+/// `handle` for adding another account to `user_id`'s mail. The shared mailboxes
+/// an administrator gave them (as many as they like, D1) take up no room: with
+/// some, `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` does not stop their own one.
+pub(super) async fn make_room(
+    state: &AppState,
+    user_id: i64,
+    handle: wemailit_core::OwnerHandle,
+) -> wemailit_core::OwnerHandle {
+    match state
+        .db()
+        .call(move |c| shared::ever_added(c, user_id))
+        .await
+    {
+        Ok(true) => handle.with_any_number_of_accounts(),
+        Ok(false) => handle,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not look for shared mailboxes");
+            handle
+        }
+    }
+}
+
 /// Whether `user_id` may add `mailbox` now; the refusal if not. Asked before
 /// anything is made, and again in the transaction that records the link.
 pub(super) fn may_add(c: &Conn, user_id: i64, mailbox: &str) -> anyhow::Result<Option<Failure>> {

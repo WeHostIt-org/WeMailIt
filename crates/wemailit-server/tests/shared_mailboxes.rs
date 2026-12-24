@@ -254,6 +254,17 @@ async fn people_picked_add_the_mailbox_without_its_password() {
     let name = rig.last_app_password()["name"].as_str().unwrap().to_owned();
     assert!(name.starts_with("WeMailIt: Test User 20"), "{name}");
 
+    // In Lee's mail already: its password does not add it a second time.
+    lee.confirm_password(USER_PASSWORD).await;
+    let r = lee
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": SHARED, "password": "its own password" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(my_mail(&mut lee).await, [SHARED]);
+
     // The administrator sees Lee's name before adding it, then both see each other.
     assert_eq!(
         mine(&mut a).await["available"][0]["others"],

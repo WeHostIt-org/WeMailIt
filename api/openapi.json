@@ -1355,6 +1355,241 @@
         ]
       }
     },
+    "/account/shared-mailboxes": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Settings, Mail Accounts: the shared mailboxes the person was given and\nadded, and who else can open their own mailbox.",
+        "operationId": "own_shared_mailboxes",
+        "responses": {
+          "200": {
+            "description": "The person's shared mailboxes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnSharedMailboxesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/shared-mailboxes/{address}/add": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Adds a shared mailbox the person was given to their mail, or connects it\nagain: WeMailIt makes an app password for them alone in Mailcow, and shows it\nto nobody. See the module docs.",
+        "operationId": "add_shared_mailbox",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Added, or still running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddSharedMailboxResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not given to the person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` (added already, somebody's own mailbox now, sign-in blocked, IMAP off, the Mail Server is not this Mailcow, or another change runs), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`, or `mail_authentication_failed`: the mail server did not accept the new app password, which was turned off again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`, `mailcow_outcome_unknown` or `mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/shared-mailboxes/{address}/unlink": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Unlinks a shared mailbox from the person alone: hidden at once, its app\npassword erased here and then turned off in Mailcow. They stay picked, so\nthey can add it again.",
+        "operationId": "unlink_shared_mailbox",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the person has not added this mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another window is changing the person's mailboxes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/sign-in-methods": {
       "get": {
         "tags": [
@@ -7072,6 +7307,343 @@
           },
           "422": {
             "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/shared-mailboxes": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Administration, Shared Mailboxes: every shared mailbox and who may open it.",
+        "operationId": "get_shared_mailboxes",
+        "responses": {
+          "200": {
+            "description": "The shared mailboxes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedMailboxesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Shares a mailbox that is nobody's own with the people picked. Contacts\nMailcow to see that the mailbox is there. See the module docs.",
+        "operationId": "share_mailbox",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareMailboxInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedMailboxesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` (somebody's own mailbox, shared already, or the Mail Server is not this Mailcow), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`address`: `invalid`, `not_found`; `people`: `invalid`, `too_many`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/shared-mailboxes/{address}/people": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Changes who may open a shared mailbox. Who is taken off loses it at once.\nContacts Mailcow only afterwards, to turn their app passwords off. See the\nmodule docs.",
+        "operationId": "change_people",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedMailboxPeopleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedMailboxesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the mailbox is not shared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: it is somebody's own mailbox now, so nobody can be added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`people`: `invalid`, `too_many`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/shared-mailboxes/{address}/stop": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Stops sharing a mailbox: everyone loses it at once. The mailbox and its mail\nstay on the mail server.",
+        "operationId": "stop_sharing",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "No longer shared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedMailboxesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the mailbox is not shared",
             "content": {
               "application/json": {
                 "schema": {
@@ -27504,6 +28076,56 @@
         },
         "additionalProperties": false
       },
+      "AddSharedMailboxResponse": {
+        "type": "object",
+        "description": "The answer of adding a shared mailbox.",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/LinkToMeResult",
+            "description": "`linked`, or `running`: it is still being added."
+          }
+        }
+      },
+      "AddedMailboxView": {
+        "type": "object",
+        "description": "A shared mailbox the person added.",
+        "required": [
+          "accountId",
+          "address",
+          "addedAt",
+          "connected",
+          "others"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The mail account id (as in `/mail/accounts`)."
+          },
+          "addedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was added."
+          },
+          "address": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "`false`: the mail server no longer accepts its app password. Add it\nagain."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the others who added it."
+          }
+        }
+      },
       "AddressBookView": {
         "type": "object",
         "description": "An address book.",
@@ -29520,6 +30142,29 @@
           "done",
           "changed_again"
         ]
+      },
+      "ChoiceView": {
+        "type": "object",
+        "description": "Somebody who can be picked.",
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Their WeMailIt address."
+          },
+          "id": {
+            "type": "string",
+            "description": "The person's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name."
+          }
+        }
       },
       "ChooseDraftCopyRequest": {
         "type": "object",
@@ -34220,6 +34865,27 @@
         },
         "additionalProperties": false
       },
+      "GivenMailboxView": {
+        "type": "object",
+        "description": "A shared mailbox the person can add.",
+        "required": [
+          "address",
+          "others"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the others who added it."
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "description": "Response body of `GET /health`.",
@@ -38463,6 +39129,38 @@
           }
         }
       },
+      "OwnSharedMailboxesResponse": {
+        "type": "object",
+        "description": "The shared mailboxes of Settings, Mail Accounts.",
+        "required": [
+          "available",
+          "added",
+          "ownSharedWith"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddedMailboxView"
+            },
+            "description": "Added."
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GivenMailboxView"
+            },
+            "description": "Given to the person by an administrator, not added yet."
+          },
+          "ownSharedWith": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedWithView"
+            },
+            "description": "Who else can open the person's own mailbox, because it was a shared one\nbefore it was theirs."
+          }
+        }
+      },
       "OwnSsoProviderView": {
         "type": "object",
         "description": "One single sign-on provider on Settings → Sign-In Methods.",
@@ -39524,6 +40222,39 @@
           "you": {
             "type": "boolean",
             "description": "The address is the account's own."
+          }
+        }
+      },
+      "PickedPersonView": {
+        "type": "object",
+        "description": "Somebody who may open a shared mailbox.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "added",
+          "blocked"
+        ],
+        "properties": {
+          "added": {
+            "type": "boolean",
+            "description": "They added it to their mail."
+          },
+          "blocked": {
+            "type": "boolean",
+            "description": "They are blocked, so they cannot open it now."
+          },
+          "email": {
+            "type": "string",
+            "description": "Their WeMailIt address."
+          },
+          "id": {
+            "type": "string",
+            "description": "The person's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name."
           }
         }
       },
@@ -43383,6 +44114,125 @@
           "setupRequired": {
             "type": "boolean",
             "description": "`true` until `POST /setup/complete` succeeds."
+          }
+        }
+      },
+      "ShareMailboxInput": {
+        "type": "object",
+        "description": "`POST /admin/shared-mailboxes`.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the people who may open it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SharedMailboxPeopleInput": {
+        "type": "object",
+        "description": "`POST /admin/shared-mailboxes/{address}/people`.",
+        "properties": {
+          "add": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the people who may open it from now on."
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the people who may not open it any more."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SharedMailboxView": {
+        "type": "object",
+        "description": "A shared mailbox.",
+        "required": [
+          "address",
+          "sharedAt",
+          "people"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "nowBelongsTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose own mailbox it has become since (nobody new can add it), if so."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PickedPersonView"
+            },
+            "description": "Who may open it."
+          },
+          "sharedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was shared."
+          }
+        }
+      },
+      "SharedMailboxesResponse": {
+        "type": "object",
+        "description": "Administration, Shared Mailboxes.",
+        "required": [
+          "mailboxes",
+          "choices"
+        ],
+        "properties": {
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChoiceView"
+            },
+            "description": "Everyone who can be picked (not blocked), by name."
+          },
+          "mailboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedMailboxView"
+            },
+            "description": "The shared mailboxes, by address."
+          }
+        }
+      },
+      "SharedWithView": {
+        "type": "object",
+        "description": "Somebody who can open the person's own mailbox.",
+        "required": [
+          "name",
+          "addedAt"
+        ],
+        "properties": {
+          "addedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name."
           }
         }
       },

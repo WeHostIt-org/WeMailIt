@@ -537,6 +537,7 @@ pub(super) async fn add_mailbox(
         .engine()
         .for_owner(owner)
         .restricted_to_imap(&checked.imap.fingerprint());
+    let handle = super::shared_mailboxes::make_room(state, user.id, handle).await;
     let secret = Secret::new(password.expose().to_owned());
     let task_state = state.clone();
     let public_id = user.public_id.clone();

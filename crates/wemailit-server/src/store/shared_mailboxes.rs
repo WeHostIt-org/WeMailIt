@@ -302,6 +302,35 @@ pub fn choices(conn: &Conn) -> Result<Vec<(String, String, String)>> {
     )?)
 }
 
+/// Whether the shared `mailbox` is in `user_id`'s mail now.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn has_added(conn: &Conn, user_id: i64, mailbox: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM mail_account_links
+                         WHERE user_id = ?1 AND lower(email) = lower(?2)
+                           AND linked_by = 'shared' AND state = 'linked')",
+        params![user_id, mailbox],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether `user_id` ever added a shared mailbox (linked or ended).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn ever_added(conn: &Conn, user_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM mail_account_links
+                         WHERE user_id = ?1 AND linked_by = 'shared')",
+        params![user_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// The mailboxes `user_id` has in their mail in another way than as a shared one.
 ///
 /// # Errors

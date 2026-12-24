@@ -833,6 +833,16 @@ pub async fn link_mailbox(
             "You already have a linked mailbox. More mailboxes later, with the same form.",
         ));
     }
+    let (uid, e) = (user.id, email.clone());
+    if state
+        .db()
+        .call(move |c| store::shared_mailboxes::has_added(c, uid, &e))
+        .await?
+    {
+        return Err(conflict(
+            "This shared mailbox is in your Mail already. Unlink it under Other Mailboxes first.",
+        ));
+    }
 
     check_password(&state, ip, &user, &checked.imap, &email, &body.password).await?;
 
@@ -889,14 +899,19 @@ pub async fn link_mailbox(
             }
         }
         None => (
-            state
-                .engine()
-                .for_owner(owner.clone())
-                .restricted_to_imap(&config.imap.fingerprint())
-                .add_account(config.clone(), secret)
-                .await
-                .map_err(|e| store_error(&e))?
-                .id,
+            super::shared_mailboxes::make_room(
+                &state,
+                user.id,
+                state
+                    .engine()
+                    .for_owner(owner.clone())
+                    .restricted_to_imap(&config.imap.fingerprint()),
+            )
+            .await
+            .add_account(config.clone(), secret)
+            .await
+            .map_err(|e| store_error(&e))?
+            .id,
             false,
         ),
     };

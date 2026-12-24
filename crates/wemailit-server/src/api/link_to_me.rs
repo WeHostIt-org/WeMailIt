@@ -922,28 +922,9 @@ impl Job {
         }
     }
 
-    /// Steps 3 to 5 of the module docs. `made` is the row of an app password
-    /// that may be on in Mailcow and must be turned off after a failure; `lock`
-    /// takes the mailbox's lock.
-    async fn link(
-        &self,
-        made: &mut Option<i64>,
-        lock: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
-    ) -> Result<(), Failure> {
+    /// Turns off what an earlier try or link left on.
+    async fn turn_off_earlier(&self) -> Result<(), Failure> {
         let state = &self.state;
-        let until = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
-        *lock = state
-            .mailcow()
-            .lock_mailbox_until(&self.mailbox, until)
-            .await;
-        if lock.is_none() {
-            return Err(Failure::refused(
-                "busy",
-                conflict("This mailbox is being changed right now. Try again in a moment."),
-            ));
-        }
-
-        // What an earlier try or link left on.
         let (uid, mailbox) = (self.user.id, self.mailbox.clone());
         let earlier = state
             .db()
@@ -965,11 +946,36 @@ impl Job {
                 Err(e) => return Err(Failure::mailcow(e)),
             }
         }
+        Ok(())
+    }
+
+    /// Steps 3 to 5 of the module docs. `made` is the row of an app password
+    /// that may be on in Mailcow and must be turned off after a failure; `lock`
+    /// takes the mailbox's lock.
+    async fn link(
+        &self,
+        made: &mut Option<i64>,
+        lock: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), Failure> {
+        let state = &self.state;
+        let until = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
+        *lock = state
+            .mailcow()
+            .lock_mailbox_until(&self.mailbox, until)
+            .await;
+        if lock.is_none() {
+            return Err(Failure::refused(
+                "busy",
+                conflict("This mailbox is being changed right now. Try again in a moment."),
+            ));
+        }
+
+        self.turn_off_earlier().await?;
 
         // The new one, remembered before Mailcow is asked.
         let now = state.clock().now();
         let name = app_name(&self.user, now);
-        let (mailbox, n) = (self.mailbox.clone(), name.clone());
+        let (uid, mailbox, n) = (self.user.id, self.mailbox.clone(), name.clone());
         let at = self.loaded.target.address().origin();
         let by = self.kind.linked_by();
         let row = state
@@ -1082,14 +1088,16 @@ impl Job {
                 .await
                 .map_err(|_| Failure::mail_server());
         }
-        let mut handle = state
+        let handle = state
             .engine()
             .for_owner(self.owner.clone())
             .restricted_to_imap(&config.imap.fingerprint());
-        if matches!(self.kind, Kind::Shared { .. }) {
+        let handle = if matches!(self.kind, Kind::Shared { .. }) {
             // As many as an administrator gives them (add-another-mailbox.html, D1).
-            handle = handle.with_any_number_of_accounts();
-        }
+            handle.with_any_number_of_accounts()
+        } else {
+            super::shared_mailboxes::make_room(state, self.user.id, handle).await
+        };
         // Hidden from before it is there until `record` shows it, so a server
         // that stops in between leaves nothing that looks linked.
         let (db, clock) = (state.db().clone(), state.clock().clone());
