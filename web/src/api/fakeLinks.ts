@@ -118,6 +118,7 @@ export class FakeLinks {
       main: m.main,
       passwordSaved: m.passwordSaved,
       linkedAt: m.linkedAt,
+      singleSignOn: false,
     };
   }
 
@@ -222,6 +223,7 @@ export class FakeLinks {
         passwordSaved: true,
         linkedAt: now,
         hidden: false,
+        singleSignOn: false,
       };
       this.mailboxes.push(mailbox);
     }

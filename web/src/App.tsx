@@ -23,6 +23,7 @@ import { forgetRecentFolders } from "./mail/recentFolders.ts";
 import { forgetAllRecentSearches } from "./mail/recentSearches.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
+import { SsoMailbox } from "./mail/SsoMailbox.tsx";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
 import {
@@ -619,7 +620,13 @@ export function App({
             ) : page === "admin" && user.administrator && adminPage === "devices" ? (
               <DevicesPage toast={showToast} />
             ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
-              <SingleSignOnPage toast={showToast} you={user.email} recovery={user.recovery} />
+              <SingleSignOnPage
+                toast={showToast}
+                you={user.email}
+                recovery={user.recovery}
+                onOpenMailcow={openMailcowPage}
+                onOpenPerson={openInPeople}
+              />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
               <MailcowPage
                 toast={showToast}
@@ -695,6 +702,11 @@ export function App({
                             : undefined
                         }
                         onSync={source === serverSource ? syncServerMail : undefined}
+                        withoutMailbox={
+                          start.user && source === serverSource
+                            ? (usual) => <SsoMailbox onConnected={mailChanged}>{usual}</SsoMailbox>
+                            : undefined
+                        }
                         compose={composeServices}
                         syncStatus={syncStatus}
                         windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}

@@ -177,6 +177,11 @@ const UNLINKED_WHY: Record<string, string> = {
   not_administrator: "No longer an administrator, or blocked",
 };
 
+const DISCONNECTED_WHY: Record<string, string> = {
+  blocked: "This person was blocked",
+  sign_in_ended: "Their single sign-on ended",
+};
+
 /** "quarantine:11" and "queue:all" as words. */
 function targetWords(target: string): string {
   if (target === "queue:all") return "";
@@ -292,6 +297,21 @@ export function changeWhat(e: ChangeEntry): string {
         : `Tried to add shared mailbox ${target} for ${personOf(e)}`;
     case "mailcow.shared_mailbox.unlinked":
       return `Unlinked shared mailbox ${target} from ${personOf(e)}`;
+    case "mailcow.mailbox.connected":
+    case "mailcow.mailbox.disconnected": {
+      const person = typeof d.person === "string" ? d.person : "a person";
+      if (e.action === "mailcow.mailbox.disconnected")
+        return `Disconnected ${target} from ${person}`;
+      return d.result === "done"
+        ? `Connected ${target} to ${person}`
+        : `Did not connect ${target} to ${person}`;
+    }
+    case "mailcow.mailbox_access.set":
+      return d.to === "automatic"
+        ? `Set ${target} to connect mailboxes automatically`
+        : d.to === "ask"
+          ? `Set ${target} to ask an administrator before connecting mailboxes`
+          : `Turned off connecting mailboxes for ${target}`;
     case "mailcow.app_password.created":
       return `Made an app password for ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_on":
@@ -320,8 +340,19 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
     if (result === "done") notes.push("App password made; value not recorded");
     if (e.details.allowed === true) notes.push("Ticked: allowed to open this mailbox");
   }
-  if (e.action === "mailcow.mailbox.unlinked_from_me") {
-    const why = typeof e.details.why === "string" ? UNLINKED_WHY[e.details.why] : undefined;
+  if (e.action === "mailcow.mailbox.connected" && result === "done") {
+    if (e.details.by === "automatic") {
+      const verified = e.details.addressVerified === true ? "" : "; address not marked as verified";
+      notes.push(`Automatically, at single sign-on${verified}`);
+    }
+    notes.push("App password made; value not recorded");
+  }
+  if (
+    e.action === "mailcow.mailbox.unlinked_from_me" ||
+    e.action === "mailcow.mailbox.disconnected"
+  ) {
+    const words = e.action === "mailcow.mailbox.disconnected" ? DISCONNECTED_WHY : UNLINKED_WHY;
+    const why = typeof e.details.why === "string" ? words[e.details.why] : undefined;
     if (why) notes.push(why);
     notes.push(
       e.details.appPassword === "turned_off"

@@ -5932,6 +5932,7 @@ async fn a_sign_in_remembers_the_address_the_provider_sent() {
         )]
     );
     // The provider set up at first connects nothing by itself.
+    session(&mut c).await;
     let r = c
         .post("/api/v1/account/single-sign-on-mailbox/check", &json!({}))
         .await;

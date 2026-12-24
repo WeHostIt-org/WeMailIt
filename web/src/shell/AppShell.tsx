@@ -75,6 +75,11 @@ import { useSyncStatus, type SyncProblem, type SyncStatusSource } from "./useSyn
 export const SEARCH_DEBOUNCE_MS = 300;
 
 interface AppShellProps {
+  /**
+   * Web only: what Mail shows while there is no mailbox, around what it shows otherwise
+   * (single-sign-on-mail.html, view 1).
+   */
+  withoutMailbox?: ((usual: ReactNode) => ReactNode) | undefined;
   prefs: PreferencesApi;
   engine: EngineStatus;
   onRetryEngine: () => void;
@@ -167,6 +172,7 @@ export function AppShell({
   syncStatus,
   windowClose,
   requestAttention,
+  withoutMailbox,
 }: AppShellProps) {
   const source = useMailSource();
   const layout = useWindowLayout();
@@ -449,6 +455,9 @@ export function AppShell({
   const overviewState = useAsync(loadOverview);
   const kept = useKeptValue(overviewState, [source]);
   const overview = kept.value;
+  const noMailbox = overview ? overview.accounts.length === 0 : kept.error !== null;
+  const withMailbox = (usual: ReactNode) =>
+    noMailbox && withoutMailbox ? withoutMailbox(usual) : usual;
 
   // The search box (design/mockups/search.html): what is typed, the shortcuts read into
   // filters, the scope and the suggestions; the search runs once typing pauses.
@@ -823,28 +832,32 @@ export function AppShell({
                         )}
 
                         {module === "mail" ? (
-                          overview ? (
-                            <MailView
-                              overview={overview}
-                              listReload={backgroundReload}
-                              onListInfo={setListInfo}
-                              search={searchBox ? mailSearch.ms.text : ""}
-                              onClearSearch={clearSearch}
-                              {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                              folderSlot={narrow ? folderSlot : null}
-                              onFolderChosen={closeDrawer}
-                              phone={phoneChrome}
-                              vacationBar={vacationBar}
-                              onManageTags={manageTags}
-                            />
-                          ) : (
-                            <main className="workspace-message" id="main">
-                              {kept.error !== null ? (
-                                <p role="alert">Cannot load mail: {kept.error}</p>
-                              ) : (
-                                <p role="status">Loading Mail…</p>
-                              )}
-                            </main>
+                          withMailbox(
+                            overview ? (
+                              <MailView
+                                overview={overview}
+                                listReload={backgroundReload}
+                                onListInfo={setListInfo}
+                                search={searchBox ? mailSearch.ms.text : ""}
+                                onClearSearch={clearSearch}
+                                {...(initialSidebarOpen === undefined
+                                  ? {}
+                                  : { initialSidebarOpen })}
+                                folderSlot={narrow ? folderSlot : null}
+                                onFolderChosen={closeDrawer}
+                                phone={phoneChrome}
+                                vacationBar={vacationBar}
+                                onManageTags={manageTags}
+                              />
+                            ) : (
+                              <main className="workspace-message" id="main">
+                                {kept.error !== null ? (
+                                  <p role="alert">Cannot load mail: {kept.error}</p>
+                                ) : (
+                                  <p role="status">Loading Mail…</p>
+                                )}
+                              </main>
+                            ),
                           )
                         ) : (module === "contacts" && contactsClient) ||
                           (module === "calendar" && calendarClient) ? null : (

@@ -4,6 +4,8 @@
  * `/admin/devices*`, `/account/devices` and the browser side of `/device-links/*`.
  */
 
+import type { SsoMailState } from "./types.ts";
+
 /** Where the Mailcow connection stands. `key_refused`: Mailcow refuses the saved API key. */
 export type MailcowState =
   "not_set_up" | "read_only" | "changes_allowed" | "not_answering" | "key_refused";
@@ -235,6 +237,8 @@ export interface LinkedMailbox {
   main: boolean;
   passwordSaved: boolean;
   linkedAt: number | null;
+  /** Connected through single sign-on: see `ssoMailbox()` instead. */
+  singleSignOn: boolean;
 }
 
 /** GET /account/mailbox. */
@@ -316,7 +320,27 @@ export interface OwnSignInMethods {
   providers: OwnSsoProvider[];
 }
 
+/** Wire: `SsoMailView`: your mailbox when you sign in with single sign-on. */
+export interface OwnSsoMailbox {
+  state: SsoMailState;
+  address: string;
+  providerName: string | null;
+  connectedAt: number | null;
+  disconnectedAt: number | null;
+  disconnectedByYou: boolean;
+  /** Connect Mailbox and Connect Again work. */
+  canConnect: boolean;
+}
+
 export interface PeopleClient {
+  /** GET /account/single-sign-on-mailbox: `none` without single sign-on. */
+  ssoMailbox(): Promise<OwnSsoMailbox>;
+  /** POST …/check: looks in Mailcow, and connects when the provider is set to. */
+  checkSsoMailbox(): Promise<OwnSsoMailbox>;
+  /** POST …/connect: Connect Mailbox and Connect Again. */
+  connectSsoMailbox(): Promise<OwnSsoMailbox>;
+  /** POST …/disconnect. */
+  disconnectSsoMailbox(): Promise<OwnSsoMailbox>;
   /** GET /account/mailbox. */
   mailbox(): Promise<MailboxLink>;
   /** POST /account/mailbox: Link Your Mailbox. */
