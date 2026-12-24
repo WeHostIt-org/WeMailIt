@@ -544,7 +544,8 @@ describe("HTTP auth client", () => {
     );
     for (const [status, code, text] of [
       [401, "unauthenticated", /session has ended/],
-      [403, "forbidden", /recovery sign-in cannot open mail/],
+      [403, "forbidden", /No mailbox is connected to your account yet/],
+      [403, "csrf_rejected", /Reload the page/],
       [404, "not_found", /no longer available/],
       [413, "message_too_large", /too large/],
       [422, "mail_authentication_failed", /no longer accepts the saved password/],
@@ -554,6 +555,15 @@ describe("HTTP auth client", () => {
       reply = apiError(status, code);
       await expect(clients.mail.body("1")).rejects.toMatchObject({ status, message: text });
     }
+    // The server's words tell the recovery sign-in apart (`authorize` in api/mail.rs).
+    reply = json(403, {
+      code: "forbidden",
+      message: "The recovery sign-in cannot open mail. Sign in normally to read your mail.",
+    });
+    await expect(clients.mail.body("1")).rejects.toMatchObject({
+      status: 403,
+      message: /recovery sign-in cannot open mail/,
+    });
   });
 
   it("syncs with the session's CSRF token and reports every outcome", async () => {

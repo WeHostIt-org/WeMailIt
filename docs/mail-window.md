@@ -210,7 +210,9 @@ your mailbox was added but has never been synced: press Sync.
 
 If something cannot be loaded, the list or reading pane says why, for example "Your
 session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
-so.
+so. After single sign-on without a connected mailbox it says "No mailbox is connected to
+your account yet", and what to do: with a WeMailIt password, sign in with it and add the
+mailbox in Settings → Mail Accounts; otherwise ask the administrator.
 
 ### Loading Remote Images
 

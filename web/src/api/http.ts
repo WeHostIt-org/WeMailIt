@@ -2214,6 +2214,21 @@ export const SERVER_MAIL_TEXTS: MailTexts = {
   imagesBusy: "Images were not loaded: the server is busy.",
 };
 
+/** What someone without a connected mailbox can do (single sign-on; web only). */
+const NO_MAILBOX_HELP =
+  "If you have a WeMailIt password, sign in with it and add your mailbox in Settings, Mail Accounts. Otherwise ask your administrator for help.";
+
+/**
+ * `403 forbidden` on the mail routes. The recovery sign-in and a single sign-on session
+ * without a mailbox get the same status and code; only the server's text (tested on both
+ * sides) tells them apart. Anything unknown gets the words for a missing mailbox.
+ */
+export function mailForbidden(body: unknown): string {
+  return errorMessage(body).startsWith("The recovery sign-in ")
+    ? "The recovery sign-in cannot open mail. Sign out and sign in normally to read your mail."
+    : `No mailbox is connected to your account yet. ${NO_MAILBOX_HELP}`;
+}
+
 /** A failed mail reply as an `ApiError` whose message can be shown as it is. */
 export function mailFailure(
   reply: Reply,
@@ -2226,7 +2241,9 @@ export function mailFailure(
       case 401:
         return "Your session has ended. Sign in again.";
       case 403:
-        return "The recovery sign-in cannot open mail. Sign out and sign in normally to read your mail.";
+        return code === "csrf_rejected"
+          ? "The server refused the request. Reload the page and try again."
+          : mailForbidden(reply.body);
       case 404:
         return "This item is no longer available. Sync to bring the list up to date.";
       case 413:
@@ -6499,9 +6516,8 @@ function eventWriteFailure(
   return calendarFailure(reply, action, texts);
 }
 
-/** `403 forbidden` on the calendars: a recovery or single sign-on session cannot open mail. */
-export const CALENDAR_FORBIDDEN =
-  "Calendars use your mail account's password. A recovery sign-in or a single sign-on session cannot open mail yet, so it cannot read calendars either. Sign in with your mail account (Mailbox Login) instead.";
+/** `403 forbidden` on the calendars: the recovery sign-in, or no mailbox is connected. */
+export const CALENDAR_FORBIDDEN = `Calendars come from your mailbox, and this sign-in has none. ${NO_MAILBOX_HELP}`;
 
 /** A failed calendar reply as an `ApiError` whose message can be shown as it is. */
 function calendarFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
@@ -6645,9 +6661,8 @@ function isPerson(p: unknown): boolean {
   );
 }
 
-/** `403 forbidden` on the contacts: a recovery or single sign-on session cannot open mail. */
-export const CONTACTS_FORBIDDEN =
-  "This sign-in cannot open your mail, so it cannot show your contacts either. Sign in with your WeMailIt password or your mailbox password.";
+/** `403 forbidden` on the contacts: the recovery sign-in, or no mailbox is connected. */
+export const CONTACTS_FORBIDDEN = `Contacts come from your mailbox, and this sign-in has none. ${NO_MAILBOX_HELP}`;
 
 /** A failed contacts reply as an `ApiError` whose message can be shown as it is. */
 function contactsFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
