@@ -80,6 +80,7 @@ pub mod send;
 pub mod setup;
 pub mod signatures;
 pub mod sso_admin;
+pub mod sso_mail;
 pub mod sync_settings;
 pub mod two_step;
 pub mod vacation;
@@ -729,6 +730,18 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .add(
             Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect",
+            Administrator,
+            sso_mail::connect_person,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",
+            Administrator,
+            sso_mail::disconnect_person,
+        )
+        .add(
+            Method::POST,
             "/admin/single-sign-on/providers/{providerId}/invitations",
             Administrator,
             sso_admin::add_person,
@@ -1049,6 +1062,31 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/account/devices",
             SignedIn,
             devices::own_devices,
+        )
+        // The mailbox connected through single sign-on (see `sso_mail`).
+        .add(
+            Method::GET,
+            "/account/single-sign-on-mailbox",
+            SignedIn,
+            sso_mail::get_own,
+        )
+        .add(
+            Method::POST,
+            "/account/single-sign-on-mailbox/check",
+            SignedIn,
+            sso_mail::check_own,
+        )
+        .add(
+            Method::POST,
+            "/account/single-sign-on-mailbox/connect",
+            SignedIn,
+            sso_mail::connect_own,
+        )
+        .add(
+            Method::POST,
+            "/account/single-sign-on-mailbox/disconnect",
+            SignedIn,
+            sso_mail::disconnect_own,
         )
         // The person's own links (see `links`).
         .add(
@@ -2156,6 +2194,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::test_provider,
         sso_admin::remove_provider,
         sso_admin::remove_link,
+        sso_mail::get_own,
+        sso_mail::check_own,
+        sso_mail::connect_own,
+        sso_mail::disconnect_own,
+        sso_mail::connect_person,
+        sso_mail::disconnect_person,
         sso_admin::add_person,
         sso_admin::cancel_person,
         admin::audit_log,

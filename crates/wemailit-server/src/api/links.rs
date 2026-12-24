@@ -89,6 +89,7 @@ use super::extract::{ApiJson, ClientIp};
 use super::mailbox_login::{check_mailbox_password_at, checks_busy, MailboxCheck};
 use crate::mail;
 use crate::settings::{normalize_email, Errors, MailServer, SecretString};
+use crate::store::links::LinkedBy;
 use crate::store::{self, NewAudit, Role, SessionKind, User};
 use crate::throttle::Scope;
 use crate::AppState;
@@ -121,6 +122,10 @@ pub struct LinkedMailboxView {
     pub password_saved: bool,
     /// When it was linked here, if known.
     pub linked_at: Option<i64>,
+    /// It was connected through single sign-on, without its password
+    /// (`GET /account/single-sign-on-mailbox`): Replace Password and Unlink do
+    /// not apply.
+    pub single_sign_on: bool,
 }
 
 /// Settings → Mail Accounts.
@@ -456,6 +461,7 @@ fn view(
         main: same_address(email, &user.email),
         password_saved: passwords.contains(&id),
         linked_at,
+        single_sign_on: false,
     }
 }
 
@@ -486,16 +492,24 @@ async fn shown_mailboxes(
             .db()
             .call(move |c| store::links::account_link(c, &o, id))
             .await?;
-        if link.as_ref().is_some_and(|l| l.by_administrator) {
+        if link
+            .as_ref()
+            .is_some_and(|l| l.linked_by == LinkedBy::Administrator)
+        {
             continue;
         }
-        out.push(view(
-            user,
-            id,
-            &a.config.email,
-            &facts.passwords,
-            link.and_then(|l| l.linked_at),
-        ));
+        out.push(LinkedMailboxView {
+            single_sign_on: link
+                .as_ref()
+                .is_some_and(|l| l.linked_by == LinkedBy::SingleSignOn),
+            ..view(
+                user,
+                id,
+                &a.config.email,
+                &facts.passwords,
+                link.and_then(|l| l.linked_at),
+            )
+        });
     }
     Ok(out)
 }
@@ -991,17 +1005,24 @@ async fn own_shown_account(
         .find(|a| a.id.0 == id && a.config.imap == imap)
         .ok_or_else(not_found)?;
     let o = owner.as_str().to_owned();
-    if state
+    let link = state
         .db()
         .call(move |c| store::links::account_link(c, &o, id))
-        .await?
-        .is_some_and(|l| l.by_administrator)
-    {
-        // Its app password is in Mailcow: only Link To Me's own Unlink turns
-        // it off there.
-        return Err(conflict(
-            "This mailbox was linked with Link To Me. Unlink it there.",
-        ));
+        .await?;
+    // Its app password is in Mailcow: only the way it was linked turns it off
+    // there.
+    match link.map_or(LinkedBy::Password, |l| l.linked_by) {
+        LinkedBy::Password => {}
+        LinkedBy::Administrator => {
+            return Err(conflict(
+                "This mailbox was linked with Link To Me. Unlink it there.",
+            ))
+        }
+        LinkedBy::SingleSignOn => {
+            return Err(conflict(
+                "This mailbox was connected through single sign-on. Disconnect it first.",
+            ))
+        }
     }
     Ok((account, facts))
 }
@@ -1234,7 +1255,7 @@ pub async fn sign_in_methods(
             shown_mailboxes(&state, &user, &owner, &imap, &facts)
                 .await?
                 .into_iter()
-                .next()
+                .find(|m| !m.single_sign_on)
                 .map(|m| m.email)
         }
         None => None,
@@ -1447,7 +1468,9 @@ pub async fn sso_unlink(
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::SsoSelfLink, &user)?;
     // Mailbox Login signs in the person whose address the mailbox has: only
-    // a shown mailbox at the Mail Server with the person's own address counts.
+    // a shown mailbox at the Mail Server with the person's own address counts,
+    // whose password they know (not one connected through single sign-on, which
+    // would also end with this link).
     let owner = mail::owner_of(&user.public_id)?;
     let facts = facts(&state, owner.as_str()).await?;
     let has_linked_mailbox = match &facts.server {
@@ -1456,7 +1479,7 @@ pub async fn sso_unlink(
             shown_mailboxes(&state, &user, &owner, &imap, &facts)
                 .await?
                 .iter()
-                .any(|m| m.main)
+                .any(|m| m.main && !m.single_sign_on)
         }
         None => false,
     };

@@ -34,6 +34,10 @@
 //! When an administrator is blocked or stops being one, their links are hidden
 //! at once ([`store::links::hidden_accounts`]) and ended by Block Person or by
 //! [`tidy`], which also turns off app passwords that are still on (D14).
+//!
+//! Steps 3 to 5 are the same for every link through an app password, whoever
+//! asked for it and whose mail it opens in: [`Job`], with what differs in
+//! [`Kind`].
 #![allow(clippy::missing_errors_doc)]
 
 use std::collections::HashMap;
@@ -67,7 +71,7 @@ use crate::mailcow::client::{self, AppPassword, MailboxState, Read, Write};
 use crate::mailcow::store::KeyAccess;
 use crate::mailcow::{self, Actor, Loaded, MailcowError};
 use crate::settings::{MailServer, SecretString};
-use crate::store::links::{self as slinks, MailboxAppPassword};
+use crate::store::links::{self as slinks, LinkedBy, MailboxAppPassword};
 use crate::store::{self, NewAudit, User};
 use crate::throttle::Scope;
 use crate::AppState;
@@ -95,6 +99,8 @@ const PROTOCOLS: [AppProtocol; 4] = [
 
 const LINKED: &str = "mailcow.mailbox.linked_to_me";
 const UNLINKED: &str = "mailcow.mailbox.unlinked_from_me";
+/// A person's own mailbox, connected through single sign-on, ended.
+pub(super) const DISCONNECTED: &str = "mailcow.mailbox.disconnected";
 
 // ---------------------------------------------------------------------------
 // Views
@@ -225,7 +231,7 @@ impl Access {
                 .into_iter()
                 .map(|(a, _)| a)
                 .collect(),
-            linking: slinks::mailboxes_being_linked(c, me.id, now)?,
+            linking: slinks::mailboxes_being_linked(c, me.id, LinkedBy::Administrator, now)?,
         })
     }
 
@@ -410,20 +416,29 @@ async fn audit_turned_off(
     let now = state.clock().now();
     state
         .db()
-        .call(move |c| {
-            store::audit(
-                c,
-                &NewAudit {
-                    actor_user_id: who.as_ref().map(|w| w.user_id),
-                    actor: who.as_ref().map_or(BACKGROUND_ACTOR, |w| w.email.as_str()),
-                    action: "mailcow.app_password.turned_off",
-                    client_ip: who.as_ref().map(|w| w.client_ip.as_str()),
-                    details: d,
-                },
-                now,
-            )
-        })
+        .call(move |c| audit_by(c, who.as_ref(), "mailcow.app_password.turned_off", d, now))
         .await
+}
+
+/// Records `details` as `action` by `who`; `None`: by WeMailIt itself.
+pub(super) fn audit_by(
+    c: &wemailit_sql::Conn,
+    who: Option<&Actor>,
+    action: &str,
+    details: Value,
+    now: i64,
+) -> anyhow::Result<()> {
+    store::audit(
+        c,
+        &NewAudit {
+            actor_user_id: who.map(|w| w.user_id),
+            actor: who.map_or(BACKGROUND_ACTOR, |w| w.email.as_str()),
+            action,
+            client_ip: who.map(|w| w.client_ip.as_str()),
+            details,
+        },
+        now,
+    )
 }
 
 /// The audit words for one that never appeared in Mailcow.
@@ -435,27 +450,123 @@ fn never_found() -> (&'static str, String) {
 // Link To Me
 // ---------------------------------------------------------------------------
 
-/// Everything the task needs, checked by [`prepare`].
-struct Job {
+/// One link through an app password (steps 3 to 5 of the module docs), checked by
+/// [`Job::new`] and whoever asks for it.
+pub(super) struct Job {
     state: AppState,
     loaded: Loaded,
-    user: User,
-    current: CurrentSession,
-    who: Actor,
+    /// Who asked for it; `None`: WeMailIt by itself.
+    who: Option<Actor>,
     ip: std::net::IpAddr,
+    /// Whose mail it opens in.
+    user: User,
+    kind: Kind,
     mailbox: String,
     config: wemailit_core::AccountConfig,
     owner: wemailit_core::OwnerId,
     /// The engine account of an earlier link of this mailbox.
     existing: Option<wemailit_core::Account>,
-    /// Whose mailbox it is.
-    person: Option<String>,
-    /// One change of the administrator's mailboxes at a time.
+    /// One change of the person's mailboxes at a time.
     _guard: OwnerGuard,
 }
 
+/// What differs between the links through an app password: why the person may
+/// have the mailbox.
+#[derive(Clone)]
+pub(super) enum Kind {
+    /// Link To Me: an administrator, for themselves.
+    Administrator {
+        /// Their session: it must still be there at the end.
+        current: Box<CurrentSession>,
+        /// Whose mailbox it is.
+        person: Option<String>,
+    },
+    /// The person's own mailbox, because of their single sign-on account.
+    SingleSignOn(super::sso_mail::Grant),
+}
+
+impl Kind {
+    fn linked_by(&self) -> LinkedBy {
+        match self {
+            Self::Administrator { .. } => LinkedBy::Administrator,
+            Self::SingleSignOn(_) => LinkedBy::SingleSignOn,
+        }
+    }
+
+    /// The audit action of the link, made or not.
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Administrator { .. } => LINKED,
+            Self::SingleSignOn(_) => super::sso_mail::CONNECTED,
+        }
+    }
+
+    /// The audit details of a link for `user`, without its result.
+    fn details(&self, user: &User, mailbox: &str) -> Value {
+        match self {
+            Self::Administrator { person, .. } => {
+                let mut d = json!({ "target": mailbox, "administrator": user.name });
+                if let Some(p) = person {
+                    d["person"] = p.as_str().into();
+                    d["allowed"] = true.into();
+                }
+                d
+            }
+            Self::SingleSignOn(grant) => grant.details(user, mailbox),
+        }
+    }
+
+    /// The refusal when the person has the mailbox already, linked in another way.
+    fn linked_otherwise(&self) -> Failure {
+        match self {
+            Self::Administrator { .. } => own_mailbox(),
+            Self::SingleSignOn(_) => {
+                super::sso_mail::not_allowed(store::sso_mail::Refused::LinkedWithPassword)
+            }
+        }
+    }
+
+    /// Whether it is still allowed, inside the transaction that records the
+    /// link; writes what belongs to this kind only. Returns the refusal.
+    fn record(
+        &self,
+        tx: &wemailit_sql::Conn,
+        user: &User,
+        mailbox: &str,
+        now: i64,
+    ) -> anyhow::Result<Option<Failure>> {
+        match self {
+            Self::Administrator { current, .. } => {
+                if store::live_session_passive(tx, &current.token_hash, now)?.is_none() {
+                    return Ok(Some(Failure::refused(
+                        "signed_out",
+                        AppError::unauthenticated(),
+                    )));
+                }
+                if !super::people::actor_still_administrator(tx, current)? {
+                    return Ok(Some(Failure::refused(
+                        "not_administrator",
+                        super::people::no_longer_administrator(),
+                    )));
+                }
+                Ok(None)
+            }
+            Self::SingleSignOn(grant) => grant.record(tx, user.id, mailbox, now),
+        }
+    }
+}
+
+/// The refusal of Link To Me for the administrator's own mailbox.
+fn own_mailbox() -> Failure {
+    Failure::refused(
+        "own_mailbox",
+        conflict(
+            "This is your own mailbox. Link it with its password under Settings, Mail Accounts.",
+        ),
+    )
+}
+
 /// The refusals before anything is made (step 2 of the module docs).
-#[allow(clippy::too_many_lines)] // one refusal after the other
 async fn prepare(
     state: &AppState,
     current: &CurrentSession,
@@ -467,35 +578,64 @@ async fn prepare(
     let user = current.session.user.clone();
     let owner = mail::owner_of(&user.public_id)?;
     let guard = OwnerGuard::take(state, owner.as_str())?;
-    let o = owner.as_str().to_owned();
-    let (server, people, hidden, passwords) = state
+    let people = state
         .db()
-        .call(move |c| {
-            Ok((
-                store::mail_server(c)?,
-                slinks::people_with_mailboxes(c)?,
-                slinks::hidden_accounts(c, &o)?,
-                store::mail_secret_versions(c, &o)?,
-            ))
-        })
+        .call(|c| slinks::people_with_mailboxes(c))
         .await?;
-    let own = || {
-        Failure::refused(
-            "own_mailbox",
-            conflict(
-                "This is your own mailbox. Link it with its password under Settings, Mail Accounts.",
-            ),
-        )
-    };
     if client::same_mailbox_any_form(&mailbox, &user.email) {
-        return Err(own());
+        return Err(own_mailbox());
     }
     let person = people
         .iter()
         .find(|p| client::same_mailbox_any_form(&mailbox, &p.mailbox));
     if person.is_some_and(|p| p.user_id == user.id) {
-        return Err(own());
+        return Err(own_mailbox());
     }
+    if person.is_some() && !input.allowed {
+        return Err(Failure::refused(
+            "not_ticked_as_allowed",
+            field(
+                "allowed",
+                "required",
+                "Tick that you are allowed to open this mailbox.",
+            ),
+        ));
+    }
+    let kind = Kind::Administrator {
+        current: Box::new(current.clone()),
+        person: person.map(|p| p.name.clone()),
+    };
+    Job::new(
+        state,
+        loaded,
+        (Some(actor(current, ip)), ip),
+        (user, owner, guard),
+        mailbox,
+        kind,
+    )
+    .await
+}
+
+/// The refusals for every kind of link: the Mail Server is this Mailcow, and the
+/// mailbox can be opened and is not linked yet.
+async fn check_mailbox(
+    state: &AppState,
+    loaded: &Loaded,
+    owner: &wemailit_core::OwnerId,
+    mailbox: &str,
+    kind: &Kind,
+) -> Result<(wemailit_core::AccountConfig, Option<wemailit_core::Account>), Failure> {
+    let o = owner.as_str().to_owned();
+    let (server, hidden, passwords) = state
+        .db()
+        .call(move |c| {
+            Ok((
+                store::mail_server(c)?,
+                slinks::hidden_accounts(c, &o)?,
+                store::mail_secret_versions(c, &o)?,
+            ))
+        })
+        .await?;
     let server = match server {
         Some(MailServer::Mailcow { host })
             if mailcow::mail_server_host(&host) == loaded.target.address().host() =>
@@ -512,19 +652,7 @@ async fn prepare(
             ))
         }
     };
-    if person.is_some() && !input.allowed {
-        return Err(Failure::refused(
-            "not_ticked_as_allowed",
-            field(
-                "allowed",
-                "required",
-                "Tick that you are allowed to open this mailbox.",
-            ),
-        ));
-    }
-    let person = person.map(|p| p.name.clone());
-
-    let found = current_mailbox(state, &loaded, &mailbox)
+    let found = current_mailbox(state, loaded, mailbox)
         .await
         .map_err(Failure::mailcow)?;
     if found.state != MailboxState::Allowed {
@@ -544,11 +672,11 @@ async fn prepare(
     }
     // Mail sent from it carries the mailbox's name, not the administrator's.
     let name = if found.name.trim().is_empty() {
-        mailbox.clone()
+        mailbox.to_owned()
     } else {
         found.name.trim().to_owned()
     };
-    let config = mail::account_config(&server, &mailbox, &name);
+    let config = mail::account_config(&server, mailbox, &name);
 
     let existing = state
         .engine()
@@ -558,19 +686,19 @@ async fn prepare(
         .map_err(|e| Failure::from(super::mail::mail_error(&e)))?
         .into_iter()
         .find(|a| {
-            client::same_mailbox_any_form(&a.config.email, &mailbox)
+            client::same_mailbox_any_form(&a.config.email, mailbox)
                 && a.config.imap.host.eq_ignore_ascii_case(&config.imap.host)
         });
     if let Some(a) = &existing {
         let (o, id) = (owner.as_str().to_owned(), a.id.0);
-        let by_administrator = state
+        let linked_by = state
             .db()
             .call(move |c| slinks::account_link(c, &o, id))
             .await?
-            .is_some_and(|l| l.by_administrator);
+            .map_or(LinkedBy::Password, |l| l.linked_by);
         if !hidden.contains(&id) {
-            if !by_administrator {
-                return Err(own());
+            if linked_by != kind.linked_by() {
+                return Err(kind.linked_otherwise());
             }
             if passwords.iter().any(|(p, _)| *p == id) {
                 return Err(Failure::refused(
@@ -580,27 +708,17 @@ async fn prepare(
             }
         }
     }
-    Ok(Job {
-        state: state.clone(),
-        loaded,
-        who: actor(current, ip),
-        user,
-        current: current.clone(),
-        ip,
-        mailbox,
-        config,
-        owner,
-        existing,
-        person,
-        _guard: guard,
-    })
+    Ok((config, existing))
 }
 
 /// Why a link failed: the answer, and what the audit entry says.
-struct Failure {
-    error: AppError,
-    result: &'static str,
-    reason: String,
+pub(super) struct Failure {
+    /// The answer.
+    pub error: AppError,
+    /// `refused` or `failed`.
+    pub result: &'static str,
+    /// The reason class.
+    pub reason: String,
 }
 
 impl From<AppError> for Failure {
@@ -630,7 +748,7 @@ impl From<anyhow::Error> for Failure {
 }
 
 impl Failure {
-    fn refused(reason: &str, error: AppError) -> Self {
+    pub(super) fn refused(reason: &str, error: AppError) -> Self {
         Self {
             error,
             result: "refused",
@@ -683,17 +801,35 @@ impl Failure {
 }
 
 impl Job {
-    fn details(&self) -> Value {
-        let mut d = json!({ "target": self.mailbox, "administrator": self.user.name });
-        if let Some(p) = &self.person {
-            d["person"] = p.as_str().into();
-            d["allowed"] = true.into();
-        }
-        d
+    /// Checks the mailbox. `by`: who asked, and from where. `person`: whose mail
+    /// it opens in, with the guard of their mailboxes.
+    pub(super) async fn new(
+        state: &AppState,
+        loaded: Loaded,
+        by: (Option<Actor>, std::net::IpAddr),
+        person: (User, wemailit_core::OwnerId, OwnerGuard),
+        mailbox: String,
+        kind: Kind,
+    ) -> Result<Self, Failure> {
+        let ((who, ip), (user, owner, guard)) = (by, person);
+        let (config, existing) = check_mailbox(state, &loaded, &owner, &mailbox, &kind).await?;
+        Ok(Self {
+            state: state.clone(),
+            loaded,
+            who,
+            ip,
+            user,
+            kind,
+            mailbox,
+            config,
+            owner,
+            existing,
+            _guard: guard,
+        })
     }
 
     /// Links, or records why not.
-    async fn run(self) -> ApiResult<()> {
+    pub(super) async fn run(self) -> Result<(), Failure> {
         let mut made = None;
         // Kept until a failed link's app password is off again.
         let mut lock = None;
@@ -708,23 +844,23 @@ impl Job {
             None => None,
         };
         drop(lock);
-        let mut d = self.details();
+        let mut d = self.kind.details(&self.user, &self.mailbox);
         d["result"] = f.result.into();
-        d["reason"] = f.reason.into();
+        d["reason"] = f.reason.as_str().into();
         if let Some(off) = off {
             d["appPassword"] = if off { "turned_off" } else { "still_on" }.into();
         }
-        let who = self.who.clone();
+        let (who, action) = (self.who.clone(), self.kind.action());
         let now = self.state.clock().now();
         if let Err(e) = self
             .state
             .db()
-            .call(move |c| audit_detail(c, &who, LINKED, d, now))
+            .call(move |c| audit_by(c, who.as_ref(), action, d, now))
             .await
         {
-            tracing::error!(error = %e, "a failed Link To Me could not be recorded");
+            tracing::error!(error = %e, "a failed mailbox link could not be recorded");
         }
-        Err(f.error)
+        Err(f)
     }
 
     /// Turns the app password just made off again. `Some(true)`: it is off.
@@ -809,10 +945,11 @@ impl Job {
         let name = app_name(&self.user, now);
         let (mailbox, n) = (self.mailbox.clone(), name.clone());
         let at = self.loaded.target.address().origin();
+        let by = self.kind.linked_by();
         let row = state
             .db()
             .call(move |c| {
-                slinks::insert_app_password(c, uid, &mailbox, &at, &n, now + ASKED_SECONDS, now)
+                slinks::insert_app_password(c, uid, by, &mailbox, &at, &n, now + ASKED_SECONDS, now)
             })
             .await
             .map_err(Failure::internal)?;
@@ -900,7 +1037,7 @@ impl Job {
         Err(last)
     }
 
-    /// Adds the mailbox to the administrator's mail, or gives the one linked
+    /// Adds the mailbox to the person's mail, or gives the one linked
     /// earlier the new app password (its downloaded mail is shown again).
     async fn store(&self, secret: Secret) -> Result<wemailit_core::AccountId, Failure> {
         let state = &self.state;
@@ -920,11 +1057,10 @@ impl Job {
                 .map_err(|_| Failure::mail_server());
         }
         // Hidden from before it is there until `record` shows it, so a server
-        // that stops in between leaves nothing that looks like the
-        // administrator's own mailbox.
+        // that stops in between leaves nothing that looks linked.
         let (db, clock) = (state.db().clone(), state.clock().clone());
         let (owner, user) = (self.owner.as_str().to_owned(), self.user.clone());
-        let mailbox = self.mailbox.clone();
+        let (mailbox, by) = (self.mailbox.clone(), self.kind.linked_by());
         state
             .engine()
             .for_owner(self.owner.clone())
@@ -932,9 +1068,7 @@ impl Job {
             .before_account_added(move |id| {
                 let now = clock.now();
                 db.call_sync(|c| {
-                    slinks::mark_being_linked_to_administrator(
-                        c, &owner, id.0, &user, &mailbox, now,
-                    )
+                    slinks::mark_being_linked(c, &owner, id.0, &user, &mailbox, by, now)
                 })
                 .map_err(|e| {
                     tracing::error!(error = %e, "a mailbox being linked could not be recorded");
@@ -950,8 +1084,8 @@ impl Job {
             })
     }
 
-    /// The link and its audit entry, only while the actor is still signed in and
-    /// an administrator, and the app password was not given up meanwhile.
+    /// The link and its audit entry, only while it is still allowed
+    /// ([`Kind::record`]) and the app password was not given up meanwhile.
     async fn record(
         &self,
         row: i64,
@@ -959,31 +1093,27 @@ impl Job {
         account: wemailit_core::AccountId,
     ) -> Result<(), Failure> {
         let now = self.state.clock().now();
-        let (user, current, who) = (self.user.clone(), self.current.clone(), self.who.clone());
+        let (user, kind, who) = (self.user.clone(), self.kind.clone(), self.who.clone());
         let (owner, mailbox) = (self.owner.as_str().to_owned(), self.mailbox.clone());
-        let mut details = self.details();
+        let mut details = self.kind.details(&self.user, &self.mailbox);
         details["result"] = "done".into();
         let refused = self
             .state
             .db()
             .call(move |c| {
                 let tx = store::write_tx(c)?;
-                if store::live_session_passive(&tx, &current.token_hash, now)?.is_none() {
+                if let Some(refused) = kind.record(&tx, &user, &mailbox, now)? {
+                    return Ok(Some(refused));
+                }
+                if !slinks::app_password_in_use(&tx, row, app_id, now)? {
                     return Ok(Some(Failure::refused(
-                        "signed_out",
-                        AppError::unauthenticated(),
+                        "given_up",
+                        conflict("This mailbox could not be linked in time. Try again."),
                     )));
                 }
-                if !super::people::actor_still_administrator(&tx, &current)?
-                    || !slinks::app_password_in_use(&tx, row, app_id, now)?
-                {
-                    return Ok(Some(Failure::refused(
-                        "not_administrator",
-                        super::people::no_longer_administrator(),
-                    )));
-                }
-                slinks::mark_linked_to_administrator(&tx, &owner, account.0, &user, &mailbox, now)?;
-                audit_detail(&tx, &who, LINKED, details, now)?;
+                let by = kind.linked_by();
+                slinks::mark_linked_by(&tx, &owner, account.0, &user, &mailbox, by, now)?;
+                audit_by(&tx, who.as_ref(), kind.action(), details, now)?;
                 tx.commit()?;
                 Ok(None)
             })
@@ -1059,7 +1189,7 @@ pub async fn link_to_me(
     let task = state.mailcow_change_tasks().spawn(job.run());
     let result = match tokio::time::timeout_at(answer_by, task).await {
         Ok(Ok(done)) => {
-            done?;
+            done.map_err(|f| f.error)?;
             LinkToMeResult::Linked
         }
         Ok(Err(e)) => {
@@ -1078,14 +1208,24 @@ pub async fn link_to_me(
 
 /// The saved connection, when WeMailIt may change things in Mailcow now.
 async fn may_change(state: &AppState) -> Option<Loaded> {
-    let loaded = mailcow::load(state, false).await.ok()?;
-    (loaded.control.changes_allowed && loaded.control.key_access == KeyAccess::ReadWrite)
-        .then_some(loaded)
+    changeable(state).await.ok()
+}
+
+/// The saved connection, or why WeMailIt may not change things in Mailcow now.
+pub(super) async fn changeable(state: &AppState) -> Result<Loaded, MailcowError> {
+    let loaded = mailcow::load(state, false).await?;
+    if loaded.control.key_access != KeyAccess::ReadWrite {
+        return Err(MailcowError::ReadOnlyKey);
+    }
+    if !loaded.control.changes_allowed {
+        return Err(MailcowError::ChangesOff);
+    }
+    Ok(loaded)
 }
 
 /// Unlink's second half: turns the app passwords `rows` of `mailbox` off in
 /// Mailcow, if it may, and records each. Returns whether all are off now.
-async fn turn_off_unlinked(
+pub(super) async fn turn_off_unlinked(
     state: AppState,
     who: Actor,
     mailbox: String,
@@ -1233,59 +1373,65 @@ pub async fn unlink_from_me(
 // Links that end by themselves (D14), and app passwords still on
 // ---------------------------------------------------------------------------
 
-/// Ends every Link To Me link of `user_id` inside the caller's transaction:
-/// hidden, its stored password erased, its app password waiting for [`tidy`].
-/// Records one entry for each. Returns how many.
+/// Ends every link of `user_id` through an app password that is not allowed any
+/// more, inside the caller's transaction: hidden, its stored password erased, its
+/// app password waiting for [`tidy`]. Records one entry for each, with
+/// `why` (`None`: by itself). Returns how many.
 pub(crate) fn end_links_in_tx(
     tx: &wemailit_sql::Conn,
     who: Option<&Actor>,
     user_id: i64,
-    why: &str,
+    why: Option<&str>,
     now: i64,
 ) -> anyhow::Result<usize> {
     let Some(user) = store::user_by_id(tx, user_id)? else {
         return Ok(0);
     };
     let owner = mail::owner_of(&user.public_id)?;
-    let ended = slinks::end_administrator_links(tx, user_id, now)?;
-    for (account, mailbox) in &ended {
-        store::delete_mail_account_secrets(tx, owner.as_str(), *account)?;
-        store::audit(
-            tx,
-            &NewAudit {
-                actor_user_id: who.map(|w| w.user_id),
-                actor: who.map_or(BACKGROUND_ACTOR, |w| w.email.as_str()),
-                action: UNLINKED,
-                client_ip: who.map(|w| w.client_ip.as_str()),
-                details: json!({
-                    "target": mailbox,
-                    "result": "done",
-                    "administrator": user.name,
-                    "why": why,
-                    "appPassword": "still_on",
-                }),
-            },
-            now,
-        )?;
+    let ended = slinks::end_links_not_allowed(tx, user_id, now)?;
+    for link in &ended {
+        store::delete_mail_account_secrets(tx, owner.as_str(), link.account_id)?;
+        let mut d = json!({
+            "target": link.mailbox,
+            "result": "done",
+            "appPassword": "still_on",
+        });
+        let action = match link.linked_by {
+            LinkedBy::Administrator => {
+                d["administrator"] = user.name.as_str().into();
+                d["why"] = why.unwrap_or("not_administrator").into();
+                UNLINKED
+            }
+            LinkedBy::SingleSignOn | LinkedBy::Password => {
+                // Ended with the sign-in, unless somebody disconnected it.
+                let ended = store::sso_mail::DisconnectedBy::Ended;
+                store::sso_mail::disconnect(tx, user_id, ended, None, now)?;
+                d["person"] = user.name.as_str().into();
+                d["why"] = why.unwrap_or("sign_in_ended").into();
+                DISCONNECTED
+            }
+        };
+        audit_by(tx, who, action, d, now)?;
     }
     Ok(ended.len())
 }
 
-/// One background pass: ends the links of people who are blocked or no longer
-/// administrators, then turns off app passwords WeMailIt no longer uses, when
+/// One background pass: ends the links that are not allowed any more (the person
+/// is blocked, or no longer an administrator, or lost their provider account),
+/// then turns off app passwords WeMailIt no longer uses, when
 /// changes are allowed. Each failure waits longer before the next try.
 pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
     let now = state.clock().now();
     let people = state
         .db()
-        .call(|c| slinks::people_whose_administrator_links_end(c))
+        .call(|c| slinks::people_whose_links_end(c))
         .await?;
     for (user_id, public_id) in people {
         state
             .db()
             .call(move |c| {
                 let tx = store::write_tx(c)?;
-                end_links_in_tx(&tx, None, user_id, "not_administrator", now)?;
+                end_links_in_tx(&tx, None, user_id, None, now)?;
                 Ok(tx.commit()?)
             })
             .await?;
@@ -1313,6 +1459,7 @@ pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
         // Again, now that nothing else changes this mailbox: a link that ran
         // may have put it to use, or turned it off.
         let (uid, mailbox, id) = (row.user_id, row.mailbox.clone(), row.id);
+        let by = row.linked_by;
         let a = at.clone();
         let still = state
             .db()
@@ -1325,7 +1472,7 @@ pub(crate) async fn tidy(state: &AppState) -> anyhow::Result<()> {
                 // hidden mailbox got the password.
                 if row.as_ref().is_some_and(|r| r.app_id.is_none()) {
                     for (owner, account) in
-                        slinks::hidden_administrator_accounts(&tx, uid, &mailbox)?
+                        slinks::hidden_accounts_linked_by(&tx, uid, &mailbox, by)?
                     {
                         store::delete_mail_account_secrets(&tx, &owner, account)?;
                     }

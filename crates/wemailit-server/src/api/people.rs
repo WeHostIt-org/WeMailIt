@@ -1551,7 +1551,7 @@ fn block_in_tx(
             email: cur.session.user.email.clone(),
             client_ip: ip.to_owned(),
         };
-        super::link_to_me::end_links_in_tx(&tx, Some(&who), target.id, "blocked", now)?;
+        super::link_to_me::end_links_in_tx(&tx, Some(&who), target.id, Some("blocked"), now)?;
     }
     // `person.blocked` only when WeMailIt sign-in was blocked now; a Mailcow
     // block alone is its own action, so Recent Activity never says "blocked"

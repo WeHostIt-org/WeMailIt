@@ -555,6 +555,14 @@ const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
     ),
     (
         "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",
+    ),
+    (
+        "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
     ),
     (
@@ -877,6 +885,14 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",
     ),
     (
         "POST",

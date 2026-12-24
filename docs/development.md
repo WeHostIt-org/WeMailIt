@@ -1129,6 +1129,14 @@ with the engine's fake IMAP server, which accepts exactly the app passwords made
 Mailcow (`FakeMailcow::server_with_imap`; `TestHooks::with_mailcow_ports` sends Mailcow's
 ports 993 and 587 to the fakes).
 
+**Mail For Single Sign-On People** (`api/sso_mail.rs`, `store/sso_mail.rs`) uses the same
+steps with `Kind::SingleSignOn` and `linked_by = 'single_sign_on'`. Whether a mailbox may be
+connected is decided in one place, `store::sso_mail::Facts::allowed`: before Mailcow is asked,
+and again in the transaction that records it. `sso_mail_sign_ins` holds the address each
+provider account sent at its last sign-in; `sso_mailboxes` binds the one connected mailbox of
+a person to the provider account (issuer, client id, subject) it was connected for.
+`tests/sso_mail.rs` covers it; the web fake is `web/src/api/fakeSsoMail.ts`.
+
 **Tests never contact a real Mailcow.** `tests/common/mailcowfake.rs` is a local HTTPS
 fake (127.0.0.1 with a test certificate trusted only through the engine's dev-only
 `test-support` hooks). The web tests (`web/src/admin/mailcow/MailcowPage.test.tsx`,

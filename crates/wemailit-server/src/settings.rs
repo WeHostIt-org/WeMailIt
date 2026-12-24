@@ -751,6 +751,21 @@ pub enum NewPeoplePolicy {
     AdministratorAddedOnly,
 }
 
+/// How people who sign in with a provider get their Mailcow mailbox
+/// (design/mockups/single-sign-on-mail.html).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailAccess {
+    /// An administrator connects each person's mailbox (default).
+    #[default]
+    Ask,
+    /// The mailbox with the person's address is connected when they sign in.
+    /// This trusts every address the provider sends, verified or not.
+    Automatic,
+    /// Nobody gets a mailbox this way.
+    Off,
+}
+
 fn default_scopes() -> Vec<String> {
     vec!["openid".into(), "email".into(), "profile".into()]
 }
@@ -818,6 +833,11 @@ pub struct SsoProviderInput {
     /// or ports named by the discovery document must always be public.
     #[serde(default)]
     pub private_network: bool,
+    /// How people who sign in with it get their mailbox. Omit or `null` to keep
+    /// the stored value (`ask` for a new provider). `automatic` on an existing
+    /// provider needs a fresh "Confirm It Is You".
+    #[serde(default)]
+    pub mail_access: Option<MailAccess>,
     /// Optional, for an existing provider on `PUT /admin/settings/sign-in`: the
     /// provider's `version` from `GET /admin/single-sign-on` when the settings
     /// were read. If the provider (or "Allow Administrators") changed since,
@@ -893,6 +913,8 @@ pub struct SsoProvider {
     pub require_verified_email: bool,
     /// The issuer's host may resolve to private addresses.
     pub private_network: bool,
+    /// How its people get their mailbox; `None` keeps the stored value.
+    pub mail_access: Option<MailAccess>,
 }
 
 /// Validated sign-in configuration.
@@ -1227,6 +1249,7 @@ fn validate_provider(
         new_people: p.new_people,
         require_verified_email: p.require_verified_email,
         private_network: p.private_network,
+        mail_access: p.mail_access,
     }
 }
 
@@ -1266,6 +1289,8 @@ pub struct SsoProviderView {
     pub require_verified_email: bool,
     /// The issuer's host may resolve to private addresses.
     pub private_network: bool,
+    /// How its people get their mailbox.
+    pub mail_access: MailAccess,
 }
 
 /// Single Sign-On as returned by the API.
