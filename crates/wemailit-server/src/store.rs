@@ -2570,9 +2570,22 @@ pub fn take_group_administrators(
     )?)
 }
 
+/// The addresses of everyone who has the administrator role through the
+/// administrators group of `provider_id`, in order (for the audit log).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn group_administrators(conn: &Conn, provider_id: &str) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT email FROM users WHERE sso_admin_provider = ?1 ORDER BY email")?;
+    let rows = stmt.query_map(params![provider_id], |r| r.get(0))?;
+    Ok(rows.collect::<wemailit_sql::Result<Vec<String>>>()?)
+}
+
 /// Whether `target` is out of reach of the administrator `actor_id`: an
 /// administrator through a provider's group cannot block, sign out for good or
-/// recover one who is not. So whoever runs the provider can never lock out or
+/// recover one who is not, nor lock or unlink their desktop apps. So whoever runs the provider can never lock out or
 /// take over the administrator WeMailIt was set up with, and one always remains.
 ///
 /// # Errors
@@ -2582,7 +2595,9 @@ pub fn out_of_group_reach(conn: &Conn, actor_id: i64, target: &User) -> Result<b
     if target.role != Role::Administrator || target.sso_admin_provider.is_some() {
         return Ok(false);
     }
-    Ok(user_by_id(conn, actor_id)?.is_none_or(|a| a.sso_admin_provider.is_some()))
+    // Somebody who lost the role since their request was let in reaches nobody.
+    Ok(user_by_id(conn, actor_id)?
+        .is_none_or(|a| a.role != Role::Administrator || a.sso_admin_provider.is_some()))
 }
 
 /// Ends every single sign-on session and pending sign-in of administrators

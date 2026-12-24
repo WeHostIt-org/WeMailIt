@@ -2157,7 +2157,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: already locked, or it unlinks at its next check-in",
+            "description": "`conflict`: already locked, it unlinks at its next check-in, or, as an administrator through a provider's group, it belongs to an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -2235,7 +2235,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: already unlinking",
+            "description": "`conflict`: already unlinking, or, as an administrator through a provider's group, it belongs to an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {
@@ -6754,7 +6754,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved",
+            "description": "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`, or you are an administrator through a provider's group and the change sets or changes such a group, or the issuer or client id of a provider with one; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -7387,7 +7387,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: this person is not linked to this provider, or it is your own link",
+            "description": "`conflict`: this person is not linked to this provider, it is your own link, or, as an administrator through a provider's group, that of an administrator who is not",
             "content": {
               "application/json": {
                 "schema": {

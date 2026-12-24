@@ -427,12 +427,16 @@ Set it in First Time Setup, or later on the [Change Provider](#change-provider) 
 When a provider has an **Administrators Group**, WeMailIt reads the groups in the ID
 token (the `groups` claim) at every sign-in through it:
 
-- **In the group:** the person becomes an administrator, before the two-step rules are
-  applied, so a policy for administrators counts at that same sign-in. Their other
+- **In the group:** the person becomes an administrator before the two-step rules are
+  applied. A policy for administrators then counts at that same sign-in, but only while
+  **Ask after single sign-on** is on: it is off by default, and then they get in with no
+  second step from WeMailIt. Turn it on, or ask for one at the provider. Their other
   sessions and trusted browsers end. **Allow Administrators** is not needed for them.
 - **No longer in the group:** they are an ordinary person again **at their next sign-in**
-  through the provider. Until then an open session keeps the role. To take it away at
-  once, use Remove Link on the Single Sign-On page or Block in People.
+  through the provider. Until then an open session keeps the role (at most 7 days, or 12
+  hours unused). Somebody whose account at the provider is deleted has no next sign-in,
+  so they stay listed as an administrator. To take the role away at once, use Remove Link
+  on the Single Sign-On page or Block in People.
 - The name must match exactly, including capital letters. If the provider sends no
   `groups` claim, nobody is in the group.
 
@@ -450,10 +454,14 @@ Who is left alone:
   role at their next sign-in.
 
 An administrator through a group cannot block an administrator who is not, reset their
-two-step verification, remove their keys or link, allow them to re-link, or make or
-withdraw a password link for them (`409`). So whoever runs the provider cannot lock
-out or take over the administrator WeMailIt was set up with. In every other way they are
-full administrators: give the group only to people you would trust with the whole server.
+two-step verification, remove their keys or link, allow them to re-link, lock or unlink
+their desktop apps, or make or withdraw a password link for them (`409`). They also
+cannot set or change an administrators group, or the issuer or client ID of a provider
+that has one, so they cannot keep the role through a provider of their own; they can
+clear a group or remove a provider. So whoever runs the provider cannot take over the
+administrator WeMailIt was set up with. In every other way they are full administrators.
+For example, they can turn Local Accounts off, and that administrator then signs in with
+the administrator recovery sign-in, and they can manage every mailbox in Mailcow: give the group only to people you would trust with the whole server.
 
 Everyone who has the role through the group loses it at once when the provider is
 removed, its issuer or client id changes, or the group setting changes. Those still

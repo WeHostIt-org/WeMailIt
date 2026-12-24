@@ -785,7 +785,7 @@ export function ProviderForm({
                   set("adminGroup", x);
                 }}
                 error={errors.fields.adminGroup}
-                help="People in this group at your provider become administrators when they sign in, and stop being one at their next sign-in after they leave it."
+                help="People in this group at your provider become administrators when they sign in, and stop being one at their next sign-in after they leave it. People with a WeMailIt password do not get the role."
                 note={
                   start.adminGroup && group !== start.adminGroup ? (
                     <Note

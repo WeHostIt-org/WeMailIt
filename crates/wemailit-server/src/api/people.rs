@@ -2020,6 +2020,14 @@ async fn change_device(
             let Some(d) = pp::device(&tx, &device_id)? else {
                 return Ok(Err(not_found("device")));
             };
+            if change != DeviceChange::Unlock {
+                let owner = store::user_by_id(&tx, d.user_id)?;
+                if let Some(owner) = owner {
+                    if store::out_of_group_reach(&tx, current.session.user.id, &owner)? {
+                        return Ok(Err(super::admin::group_administrator_refused()));
+                    }
+                }
+            }
             if change != DeviceChange::Unlink && d.unlink_requested_at.is_some() {
                 // The unlink wins at the next check-in: a lock would do nothing.
                 return Ok(Err(conflict("This device unlinks at its next check-in.")));
@@ -2087,7 +2095,7 @@ async fn change_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: already locked, or it unlinks at its next check-in", body = ApiError),
+        (status = 409, description = "`conflict`: already locked, it unlinks at its next check-in, or, as an administrator through a provider's group, it belongs to an administrator who is not", body = ApiError),
     )
 )]
 pub async fn lock_device(
@@ -2139,7 +2147,7 @@ pub async fn unlock_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: already unlinking", body = ApiError),
+        (status = 409, description = "`conflict`: already unlinking, or, as an administrator through a provider's group, it belongs to an administrator who is not", body = ApiError),
     )
 )]
 pub async fn unlink_device(

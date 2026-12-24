@@ -1018,7 +1018,7 @@ fn provider_diff(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
-        (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
+        (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`, or you are an administrator through a provider's group and the change sets or changes such a group, or the issuer or client id of a provider with one; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -1038,6 +1038,9 @@ pub async fn change_provider(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(old) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1059,6 +1062,11 @@ pub async fn change_provider(
                 Ok(cfg) => cfg,
                 Err(fields) => return Ok(Err(AppError::validation(form_fields(fields, index)))),
             };
+            if let Some(refused) =
+                super::admin::refuse_new_group(&tx, current.session.user.id, &cfg)?
+            {
+                return Ok(Err(refused));
+            }
             let checks = super::admin::save_checks(&tx, &before, &cfg)?;
             let diff = provider_diff(&old, &cfg.providers[index], &checks);
             if checks.links_at_risk > 0 && !acknowledged {
@@ -1331,6 +1339,9 @@ pub async fn remove_provider(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(old) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1432,7 +1443,7 @@ pub async fn remove_provider(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
-        (status = 409, description = "`conflict`: this person is not linked to this provider, or it is your own link", body = ApiError),
+        (status = 409, description = "`conflict`: this person is not linked to this provider, it is your own link, or, as an administrator through a provider's group, that of an administrator who is not", body = ApiError),
     )
 )]
 pub async fn remove_link(
@@ -1452,6 +1463,9 @@ pub async fn remove_link(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(p) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
@@ -1486,6 +1500,8 @@ pub async fn remove_link(
                     "target": target.email,
                     "targetId": target.public_id,
                     "sessionsEnded": ended,
+                    "administratorTaken":
+                        target.sso_admin_provider.as_deref() == Some(p.public_id.as_str()),
                 }),
                 now,
             )?;

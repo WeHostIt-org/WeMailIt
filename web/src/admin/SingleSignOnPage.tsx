@@ -832,7 +832,9 @@ function ProviderCard({
             {p.adminGroup ? (
               <>
                 <span className="mono">{p.adminGroup}</span>
-                <span className="faint">People in this group are administrators.</span>
+                <span className="faint">
+                  People in this group are administrators, except those with a WeMailIt password.
+                </span>
               </>
             ) : (
               <>

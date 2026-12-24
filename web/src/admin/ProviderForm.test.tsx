@@ -111,7 +111,11 @@ describe("administration: change provider", () => {
     await backOnPage();
     const provider = screen.getByRole("region", { name: "Provider" });
     expect(within(provider).getByText("wemailit-admins")).toBeVisible();
-    expect(within(provider).getByText("People in this group are administrators.")).toBeVisible();
+    expect(
+      within(provider).getByText(
+        "People in this group are administrators, except those with a WeMailIt password.",
+      ),
+    ).toBeVisible();
     expect(puts(fake).at(-1)?.request).toMatchObject({ adminGroup: "wemailit-admins" });
 
     fireEvent.click(screen.getByRole("button", { name: "Change Provider" }));

@@ -5570,6 +5570,23 @@ async fn group_administrators_cannot_reach_the_one_from_setup() {
     }
     let status = g.get(&format!("{people}/{dana}/password-link")).await;
     assert_eq!(status.json()["refused"], "administrator_out_of_reach");
+    // Nor can they lock or unlink that administrator's desktop app.
+    sql(
+        &s,
+        "INSERT INTO devices (public_id, user_id, token_hash, name, platform, app_version, linked_at)
+         SELECT 'dev-' || split_part(email, '@', 1), id, decode(md5(email), 'hex'), 'PC', 'windows', '1', 1
+           FROM users WHERE role = 'administrator'",
+    )
+    .await;
+    let own = ADMIN_EMAIL.split('@').next().unwrap();
+    for change in ["lock", "unlink"] {
+        let url = |name: &str| format!("/api/v1/admin/devices/dev-{name}/{change}");
+        let r = g.post(&url(own), &json!({})).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{change}: {}", r.body);
+        assert!(r.body.contains("single sign-on group"), "{}", r.body);
+        let r = g.post(&url("lee"), &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{change}: {}", r.body);
+    }
     // The administrator from setup is untouched, and reaches them.
     assert_eq!(a.get(people).await.status, StatusCode::OK);
     // One through the group can block another one through it.
@@ -5579,6 +5596,62 @@ async fn group_administrators_cannot_reach_the_one_from_setup() {
     let sam = person_id(&s, "sam@example.net").await;
     let r = a.post(&format!("{people}/{sam}/block"), &block).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test]
+async fn group_administrators_cannot_make_a_group_of_their_own() {
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(role(&mut g).await, "administrator");
+    sql(&s, "UPDATE sessions SET confirmed_until = 9999999999").await;
+
+    // Another group, or the same group from another place.
+    for (field, value) in [("adminGroup", "other"), ("clientId", "another-client")] {
+        let r = edit(&mut g, |b| {
+            b[field] = json!(value);
+            b["removeIdentityLinks"] = json!(true);
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{field}: {}", r.body);
+        assert!(r.body.contains("single sign-on group"), "{}", r.body);
+    }
+    // A provider of their own with a group, through the sign-in settings.
+    let current = g.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    let mut own = setup_body(&idp)["signInMethods"]["singleSignOn"]["providers"][0].clone();
+    own["buttonName"] = json!("Mine");
+    own["adminGroup"] = json!("mine");
+    body["singleSignOn"]["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(own);
+    let r = g.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("single sign-on group"), "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 2);
+
+    // Everything else of the provider, and taking the group away, is allowed.
+    let r = edit(&mut g, |b| b["buttonName"] = json!("Staff")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = edit(&mut g, |b| b["adminGroup"] = json!("")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, ADMINS).await, 1);
+    assert_eq!(role(&mut g).await, "user");
+    // The log names who lost the role.
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM audit_log WHERE action = 'sso.provider_changed'
+                AND details::jsonb -> 'providers' -> 'groupAdministrators' = '[\"sam@example.net\"]'::jsonb"
+        )
+        .await,
+        1
+    );
 }
 
 #[tokio::test]
