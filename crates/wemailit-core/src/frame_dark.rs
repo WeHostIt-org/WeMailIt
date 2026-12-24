@@ -74,33 +74,33 @@ impl Rgb {
 
     /// Hue (0 to 360), saturation and lightness (0 to 1).
     fn hsl(self) -> (f64, f64, f64) {
-        let (r, g, b) = (
+        let (red, green, blue) = (
             f64::from(self.0) / 255.0,
             f64::from(self.1) / 255.0,
             f64::from(self.2) / 255.0,
         );
-        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-        let (l, d) = (f64::midpoint(max, min), max - min);
-        if d < 1e-9 {
-            return (0.0, 0.0, l);
+        let (max, min) = (red.max(green).max(blue), red.min(green).min(blue));
+        let (lightness, spread) = (f64::midpoint(max, min), max - min);
+        if spread < 1e-9 {
+            return (0.0, 0.0, lightness);
         }
-        let s = d / (1.0 - (2.0 * l - 1.0).abs());
-        let h = if self.0 >= self.1 && self.0 >= self.2 {
-            ((g - b) / d).rem_euclid(6.0)
+        let saturation = spread / (1.0 - (2.0 * lightness - 1.0).abs());
+        let sextant = if self.0 >= self.1 && self.0 >= self.2 {
+            ((green - blue) / spread).rem_euclid(6.0)
         } else if self.1 >= self.2 {
-            (b - r) / d + 2.0
+            (blue - red) / spread + 2.0
         } else {
-            (r - g) / d + 4.0
+            (red - green) / spread + 4.0
         };
-        (h * 60.0, s, l)
+        (sextant * 60.0, saturation, lightness)
     }
 
-    fn from_hsl(h: f64, s: f64, l: f64) -> Self {
-        let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
-        let a = s * l.min(1.0 - l);
-        let channel = |n: f64| {
-            let k = (n + h / 30.0).rem_euclid(12.0);
-            byte((l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0)
+    fn from_hsl(hue: f64, saturation: f64, lightness: f64) -> Self {
+        let (saturation, lightness) = (saturation.clamp(0.0, 1.0), lightness.clamp(0.0, 1.0));
+        let reach = saturation * lightness.min(1.0 - lightness);
+        let channel = |offset: f64| {
+            let step = (offset + hue / 30.0).rem_euclid(12.0);
+            byte((lightness - reach * (step - 3.0).min(9.0 - step).clamp(-1.0, 1.0)) * 255.0)
         };
         Self(channel(0.0), channel(8.0), channel(4.0))
     }
@@ -523,7 +523,7 @@ fn attribute_colour(value: &str) -> Option<Colour> {
                 .unwrap_or(0)
         })
         .collect();
-    while digits.is_empty() || digits.len() % 3 != 0 {
+    while digits.is_empty() || !digits.len().is_multiple_of(3) {
         digits.push(0);
     }
     let size = digits.len() / 3;
@@ -565,8 +565,7 @@ mod tests {
         style
             .split(';')
             .filter_map(|d| d.split_once(':'))
-            .filter(|(n, _)| *n == property)
-            .last()
+            .rfind(|(n, _)| *n == property)
             .and_then(|(_, v)| css_colour(v))
             .unwrap_or_else(|| panic!("no {property} in {html}"))
             .rgb
@@ -652,15 +651,15 @@ mod tests {
             "<div style=\"background-color:#ff6600\"><a href=\"https://example.com/\">Go</a></div>",
         );
         let on = colour_of(&out, "background-color");
-        let link = colour_of(&out[out.find("<a").unwrap()..], "color");
-        assert!(link.contrast(on) >= MIN_CONTRAST, "{out}");
+        let anchor = colour_of(&out[out.find("<a").unwrap()..], "color");
+        assert!(anchor.contrast(on) >= MIN_CONTRAST, "{out}");
         // `inherit` on a link is the text around it, not the link colour.
         let out = dark(
             "<p style=\"color:#ffffff;background-color:#000000\">\
              <a href=\"https://example.com/\" style=\"color:inherit\">Go</a></p>",
         );
-        let link = colour_of(&out[out.find("<a").unwrap()..], "color");
-        assert_eq!(link, Rgb(0xff, 0xff, 0xff), "{out}");
+        let anchor = colour_of(&out[out.find("<a").unwrap()..], "color");
+        assert_eq!(anchor, Rgb(0xff, 0xff, 0xff), "{out}");
     }
 
     #[test]
