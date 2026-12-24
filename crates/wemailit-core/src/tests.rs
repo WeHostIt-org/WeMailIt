@@ -7,13 +7,14 @@ use crate::engine::{Engine, EngineLimits, Scope};
 use crate::error::Error;
 use crate::imap::conn::{parse_response, MAX_NESTING};
 use crate::imap::fake::{
-    FakeConfig, FakeMailbox, FakeServer, FakeTls, Hold, SearchStyle, Spec, TestCert,
+    closed_port, FakeConfig, FakeMailbox, FakeServer, FakeTls, Hold, SearchStyle, Spec, TestCert,
 };
 use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
 use crate::model::{
     Account, AccountId, Folder, FolderRole, MessageId, MessageSummary, Paging, SearchQuery,
     SyncStrategy,
 };
+use crate::net::{ConnectPolicy, Dialer};
 use crate::owner::OwnerId;
 use crate::secret::{Secret, SecretKey, SecretKind};
 use crate::smtp::client::SmtpConnector;
@@ -949,10 +950,7 @@ async fn password_checks_report_how_far_they_got() {
     assert_eq!(check("guess").await, Err(Kind::NoAnswer));
 
     // Nothing listening: the password never left.
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     let nowhere = ServerEndpoint::new("127.0.0.1", closed, TransportSecurity::Tls);
     let failure = engine
         .verify_login_within(&nowhere, &user, &Secret::from("guess"), limit)
@@ -982,13 +980,23 @@ async fn probing_finds_a_server_without_signing_in() {
         "no password was offered"
     );
 
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     let nowhere = ServerEndpoint::new("127.0.0.1", closed, TransportSecurity::Tls);
     let err = engine.probe_imap(&nowhere, limit).await.unwrap_err();
     assert_eq!(err.code, crate::error::ErrorCode::ConnectionFailed);
+}
+
+/// The helper's own promise: refused, and nobody else can take the port meanwhile.
+#[tokio::test]
+async fn a_closed_port_refuses_connections_and_stays_taken() {
+    let port = closed_port();
+    let taken = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+    assert_eq!(taken.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+    let connected = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+    assert_eq!(
+        connected.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
 }
 
 fn tls_engine(cert: &TestCert) -> Scope {
@@ -1123,10 +1131,13 @@ fn engine_with_limits(limits: EngineLimits) -> Scope {
 }
 
 async fn setup_with_limits(limits: EngineLimits) -> Fixture {
+    setup_with_engine(engine_with_limits(limits)).await
+}
+
+async fn setup_with_engine(engine: Scope) -> Fixture {
     let config = FakeConfig::default();
     let password = config.password.clone();
     let server = FakeServer::start(config).await;
-    let engine = engine_with_limits(limits);
     let account = engine
         .add_account(
             account_config(server.port, TransportSecurity::None, "127.0.0.1"),
@@ -1465,21 +1476,53 @@ async fn sync_budget_defers_work_to_the_next_sync() {
 }
 
 /// Finding 5: a sync is aborted after the hard time limit, releasing the account.
+///
+/// The limit is long and the clock is moved past it once the server is known to
+/// hold the sync up, so a slow machine cannot stop the sync that must succeed.
+/// The limit stays below the 60 s the product's own connector waits for an answer
+/// (the one for tests waits 10 s), so only the sync's limit can end the held one.
 #[tokio::test]
 async fn sync_has_a_hard_time_limit() {
-    let f = setup_with_limits(EngineLimits {
-        sync_budget: Duration::ZERO,
-        sync_timeout: Duration::from_millis(300),
-        ..EngineLimits::default()
-    })
+    const LIMIT: Duration = Duration::from_secs(50);
+    let mut connector = Connector::default().with_dialer(Dialer::new(ConnectPolicy::desktop()));
+    connector.allow_plaintext = true;
+    let f = setup_with_engine(Engine::with_limits(
+        connector,
+        SmtpConnector::for_tests(TlsSource::Platform, false),
+        EngineLimits {
+            sync_budget: Duration::ZERO,
+            sync_timeout: LIMIT,
+            ..EngineLimits::default()
+        },
+    ))
     .await;
     let hold = Hold::new("SELECT");
     f.server.with(|s| s.hold = Some(hold.clone()));
-    let err = tokio::time::timeout(Duration::from_secs(30), f.engine.sync_account(f.account.id))
+    let started = tokio::time::Instant::now();
+    let running = tokio::spawn({
+        let (engine, account) = (f.engine.clone(), f.account.id);
+        async move { engine.sync_account(account).await }
+    });
+    tokio::time::timeout(LIMIT, hold.reached.notified())
+        .await
+        .expect("the sync reaches the server");
+    assert!(!running.is_finished(), "the server holds the sync up");
+
+    tokio::time::pause();
+    tokio::time::advance(LIMIT).await;
+    tokio::time::resume();
+    let err = tokio::time::timeout(Duration::from_secs(30), running)
         .await
         .expect("the sync time limit applies")
+        .unwrap()
         .unwrap_err();
-    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert!(
+        matches!(err, Error::Timeout(what) if what.contains("time limit reached")),
+        "{err:?}"
+    );
+    assert!(started.elapsed() >= LIMIT);
+
+    // The account is free again: the next sync runs to its end.
     hold.release.notify_one();
     f.engine.sync_account(f.account.id).await.unwrap();
 }

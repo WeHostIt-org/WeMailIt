@@ -705,6 +705,7 @@ export type MailAccess = "ask" | "automatic" | "off";
 export type SsoMailState =
   | "none"
   | "not_checked"
+  | "sign_in_again"
   | "connecting"
   | "connected"
   | "stopped"
@@ -804,6 +805,8 @@ export interface ProviderChange {
   privateNetwork: boolean;
   /** Left out: the stored one stays. */
   mailAccess?: MailAccess;
+  /** People cannot choose their own address there: needed when it becomes `automatic`. */
+  mailAddressesTrusted?: boolean;
   allowAdministrators: boolean;
   removeIdentityLinks?: boolean;
   /** The provider's `version` when the form was opened: a change saved meanwhile is refused. */

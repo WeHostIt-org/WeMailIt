@@ -397,12 +397,11 @@ impl Scope {
         let invite_version = (invite.sequence, invite.stamp);
         // Removed by the person (a copy under Recently Deleted that is not
         // older than this invitation): not new again.
-        let removed = if found.is_none() && invite.method == Method::Request {
-            self.removed_earlier(account, &own, &invite.uid, &invite.key, invite_version)
-                .await?
-        } else {
-            false
-        };
+        let removed = found.is_none()
+            && invite.method == Method::Request
+            && self
+                .removed_earlier(account, &own, &invite.uid, &invite.key, invite_version)
+                .await?;
         // The person's own copy added without answering (Meetings D3,
         // review L1): under a `UID` of its own, found again by it.
         let added = if found.is_none() && invite.method != Method::Reply && !invite.occurrence {

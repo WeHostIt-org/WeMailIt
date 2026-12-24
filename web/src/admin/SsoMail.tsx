@@ -107,9 +107,11 @@ function mailCell(
         kind: "",
         note: capitalise(`disconnected ${who(mail, person)}${when}`),
       };
+    case "sign_in_again":
+      return { tag: "Not Checked Yet", kind: "", note: "Known when they next sign in" };
     case "not_checked":
     case "none":
-      return { tag: "Not Checked Yet", kind: "", note: "Known when they next sign in" };
+      return { tag: "Not Checked Yet", kind: "", note: "Known when they next open Mail" };
   }
 }
 
@@ -158,6 +160,8 @@ export function MailActions({
   const mail = person.mail;
   if (!mail) return null;
   const { other } = mail;
+  // One they disconnected themselves: an administrator can make that final.
+  const theirs = mail.state === "disconnected" && mail.by !== "administrator";
   return (
     <>
       {mail.canConnect && (
@@ -172,15 +176,15 @@ export function MailActions({
           Connect Mailbox
         </button>
       )}
-      {(mail.state === "connected" || mail.state === "stopped") && (
+      {(mail.state === "connected" || mail.state === "stopped" || theirs) && (
         <button
           type="button"
           className="btn btn-secondary"
-          aria-label={`Disconnect Mailbox Of ${person.name}`}
+          aria-label={`${theirs ? "Keep Mailbox Disconnected For" : "Disconnect Mailbox Of"} ${person.name}`}
           onClick={onDisconnect}
         >
           <Icon name="x" size="sm" />
-          Disconnect
+          {theirs ? "Keep Disconnected" : "Disconnect"}
         </button>
       )}
       {mail.state === "blocked" && (
@@ -292,6 +296,7 @@ export function PersonMailboxDialog({
   const [error, setError] = useState<string | null>(null);
   const first = firstName(person.name);
   const connect = change === "connect";
+  const keep = !connect && mail.state === "disconnected";
 
   const go = async () => {
     setBusy(true);
@@ -325,7 +330,9 @@ export function PersonMailboxDialog({
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         {connect
           ? `Connect ${mail.mailbox} To ${person.name}?`
-          : `Disconnect ${mail.mailbox} From ${person.name}?`}
+          : keep
+            ? `Keep ${mail.mailbox} Disconnected?`
+            : `Disconnect ${mail.mailbox} From ${person.name}?`}
       </h2>
       {connect && (
         <div className="dlg-body">
@@ -345,11 +352,16 @@ export function PersonMailboxDialog({
               "Mailcow makes an app password that only WeMailIt knows.",
               "The mailbox’s own password does not change.",
             ]
-          : [
-              `${first} can still sign in, but has no mail in WeMailIt.`,
-              "WeMailIt erases its app password and turns it off in Mailcow.",
-              "No mail is deleted. It does not connect by itself again; you can connect it here.",
-            ]
+          : keep
+            ? [
+                `${first} can no longer connect it again; only an administrator can.`,
+                "No mail is deleted.",
+              ]
+            : [
+                `${first} can still sign in, but has no mail in WeMailIt.`,
+                "WeMailIt erases its app password and turns it off in Mailcow.",
+                "No mail is deleted. It does not connect by itself again; you can connect it here.",
+              ]
         ).map((text) => (
           <li key={text}>
             <Icon name="check" size="sm" />
@@ -378,7 +390,13 @@ export function PersonMailboxDialog({
             void go();
           }}
         >
-          {connect ? (busy ? "Connecting…" : "Connect Mailbox") : "Disconnect Mailbox"}
+          {connect
+            ? busy
+              ? "Connecting…"
+              : "Connect Mailbox"
+            : keep
+              ? "Keep Disconnected"
+              : "Disconnect Mailbox"}
         </button>
       </div>
     </Modal>

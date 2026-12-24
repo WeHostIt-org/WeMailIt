@@ -62,9 +62,11 @@ impl Rig {
             "DELETE FROM sso_providers;
              INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
                                         issuer, client_id, scopes, email_claim, new_people,
-                                        require_verified_email, mail_access, created_at, updated_at)
+                                        require_verified_email, mail_access, created_at, updated_at,
+                                        mail_automatic_since)
              VALUES ('p1', 'authentik', 0, 'authentik', 'Authentik', 'https://sso.example.com/',
-                     'wemailit', 'openid', 'email', 'create_automatically', FALSE, '{access}', 1, 1);
+                     'wemailit', 'openid', 'email', 'create_automatically', FALSE, '{access}', 1, 1,
+                     CASE WHEN '{access}' = 'automatic' THEN 1 END);
              INSERT INTO sign_in_methods (method, settings, updated_at)
              VALUES ('single_sign_on', '{{\"enabled\":true}}', 1)
              ON CONFLICT (method) DO UPDATE SET settings = excluded.settings"
@@ -101,6 +103,10 @@ impl Rig {
 
     /// What a sign-in leaves behind.
     fn signs_in(&self, email: &str, subject: &str, sent: &str) {
+        self.signs_in_at(email, subject, sent, 5);
+    }
+
+    fn signs_in_at(&self, email: &str, subject: &str, sent: &str, at: i64) {
         let (email, subject, sent) = (email.to_owned(), subject.to_owned(), sent.to_owned());
         self.s.dir.sql(move |c| {
             let user: i64 = c
@@ -116,7 +122,7 @@ impl Rig {
                 client_id: "wemailit",
                 subject: &subject,
             };
-            wemailit_server::store::sso_mail::record_sign_in(c, user, &id, Some(&sent), false, 5)
+            wemailit_server::store::sso_mail::record_sign_in(c, user, &id, Some(&sent), false, at)
                 .unwrap();
         });
     }
@@ -374,7 +380,7 @@ async fn only_the_address_the_provider_sent_counts() {
 
     // A sign-in of another provider account than the linked one is no sign-in.
     rig.signs_in(LEE, "sub-other", LEE);
-    assert_eq!(check(&mut lee).await["state"], "not_checked");
+    assert_eq!(check(&mut lee).await["state"], "sign_in_again");
     assert_eq!(rig.asked(), 0);
 }
 
@@ -401,6 +407,20 @@ async fn an_address_that_is_somebody_elses_is_never_connected() {
     let r = for_person(&mut a, LEE, "connect").await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(rig.asked(), 0);
+
+    // Listed once for WeMailIt's own tries, and for each of an administrator's.
+    check(&mut lee).await;
+    check(&mut lee).await;
+    let refused = rig.audit("mailcow.mailbox.connected");
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    for (r, by) in refused.iter().zip(["automatic", "administrator"]) {
+        assert_eq!(r["result"], "refused", "{r}");
+        assert_eq!(r["reason"], "belongs_to_other", "{r}");
+        assert_eq!(r["by"], by, "{r}");
+    }
+    // It is no answer of Mailcow: once it is settled, the next look connects.
+    rig.sql("DELETE FROM mail_account_links");
+    assert_eq!(check(&mut lee).await["state"], "connected");
 }
 
 #[tokio::test]
@@ -545,15 +565,16 @@ async fn automatically_needs_confirm_it_is_you_and_is_listed_under_changes() {
     let rig = Rig::start("ask").await;
     let mut a = rig.admin().await;
     let p = page(&mut a).await["providers"][0].clone();
-    let change = |access: Option<&str>| {
+    let change = |access: Option<&str>, trusted: bool| {
         json!({ "type": "authentik", "buttonName": "Authentik", "issuer": p["issuer"],
                 "clientId": "wemailit", "scopes": ["openid"], "emailClaim": "email",
                 "newPeople": "create_automatically", "requireVerifiedEmail": false,
-                "privateNetwork": false, "allowAdministrators": false, "mailAccess": access })
+                "privateNetwork": false, "allowAdministrators": false, "mailAccess": access,
+                "mailAddressesTrusted": trusted })
     };
     let url = format!("{PAGE}/providers/p1");
     rig.sql("UPDATE sessions SET confirmed_until = 0");
-    let r = a.put(&url, &change(Some("automatic"))).await;
+    let r = a.put(&url, &change(Some("automatic"), true)).await;
     assert_eq!(
         (r.status, r.code().as_str()),
         (StatusCode::FORBIDDEN, "confirm_required"),
@@ -561,18 +582,203 @@ async fn automatically_needs_confirm_it_is_you_and_is_listed_under_changes() {
         r.body
     );
     a.confirm_password(ADMIN_PASSWORD).await;
-    let r = a.put(&url, &change(Some("automatic"))).await;
+    // Not without the administrator's word for the addresses.
+    let r = a.put(&url, &change(Some("automatic"), false)).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["field"], "mailAddressesTrusted");
+    assert_eq!(r.json()["fields"][0]["code"], "required");
+    let r = a
+        .post(&format!("{url}/check"), &change(Some("automatic"), false))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a.put(&url, &change(Some("automatic"), true)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["providers"][0]["mailAccess"], "automatic");
     let set = rig.audit("mailcow.mailbox_access.set");
-    assert_eq!(set, [json!({ "target": "Authentik", "to": "automatic" })]);
+    assert_eq!(
+        set,
+        [
+            json!({ "target": "Authentik", "from": "ask", "to": "automatic", "addressesTrusted": true })
+        ]
+    );
 
     // Left out, it stays; turning it off needs no proof.
     rig.sql("UPDATE sessions SET confirmed_until = 0");
-    let r = a.put(&url, &change(None)).await;
+    let r = a.put(&url, &change(None, false)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["providers"][0]["mailAccess"], "automatic");
-    let r = a.put(&url, &change(Some("off"))).await;
+    let r = a.put(&url, &change(Some("off"), false)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["providers"][0]["mailAccess"], "off");
+}
+
+/// Change Provider with the settings of `Rig::start` and what `edit` changes.
+async fn change_provider(a: &mut Client<'_>, edit: impl FnOnce(&mut Value)) -> Value {
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let mut body = json!({
+        "type": "authentik", "buttonName": "Authentik", "issuer": "https://sso.example.com/",
+        "clientId": "wemailit", "scopes": ["openid"], "emailClaim": "email",
+        "newPeople": "create_automatically", "requireVerifiedEmail": false,
+        "privateNetwork": false, "allowAdministrators": false,
+    });
+    edit(&mut body);
+    let r = a.put(&format!("{PAGE}/providers/p1"), &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()
+}
+
+/// Security review of this feature, M1: an address the provider sent under other
+/// rules opens nothing.
+#[tokio::test]
+async fn only_a_sign_in_after_the_rules_were_set_counts() {
+    let rig = Rig::start("ask").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "waiting");
+    let mut a = rig.admin().await;
+    change_provider(&mut a, |b| {
+        b["mailAccess"] = "automatic".into();
+        b["mailAddressesTrusted"] = true.into();
+    })
+    .await;
+    rig.a_minute_later();
+    let v = check(&mut lee).await;
+    assert_eq!(v["state"], "sign_in_again", "{v}");
+    assert_eq!(rig.asked(), 0);
+    let now = rig.s.clock.now();
+    rig.signs_in_at(LEE, "sub-lee", LEE, now);
+    rig.a_minute_later();
+    assert_eq!(check(&mut lee).await["state"], "connected");
+
+    // Another claim: what was sent before says nothing any more. What is
+    // connected stays, but nobody connects anything on the old address.
+    change_provider(&mut a, |b| b["emailClaim"] = "mail".into()).await;
+    assert_eq!(own(&mut lee).await["state"], "connected");
+    assert_eq!(mail_of(&mut lee).await, [LEE]);
+    assert_eq!(
+        press(&mut lee, "disconnect").await["state"],
+        "sign_in_again"
+    );
+    assert_eq!(press(&mut lee, "connect").await["state"], "sign_in_again");
+    let r = for_person(&mut a, LEE, "connect").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(rig.asked(), 1);
+}
+
+/// M2: another spelling of the same issuer ends nothing.
+#[tokio::test]
+async fn a_trailing_slash_of_the_issuer_keeps_the_mailboxes() {
+    let rig = Rig::start("automatic").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "connected");
+    let mut a = rig.admin().await;
+    change_provider(&mut a, |b| b["issuer"] = "https://sso.example.com".into()).await;
+    rig.s.state.housekeeping_pass().await;
+    assert_eq!(own(&mut lee).await["state"], "connected");
+    assert_eq!(mail_of(&mut lee).await, [LEE]);
+    assert_eq!(rig.last_app_password()["active"], 1);
+}
+
+/// M3: app passwords made for nothing are made less and less often.
+#[tokio::test]
+async fn failing_tries_make_few_app_passwords() {
+    let rig = Rig::start("automatic").await;
+    rig.mailcow.app_passwords_do_not_work();
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "unavailable");
+    assert_eq!(rig.asked(), 1);
+    let wait = |rig: &Rig| {
+        rig.s.dir.sql(|c| {
+            c.query_row(
+                "SELECT next_try_at - checked_at FROM sso_mail_sign_ins",
+                [],
+                |r| r.get::<i64>(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(wait(&rig), 900);
+    rig.s.clock.advance(120);
+    assert_eq!(check(&mut lee).await["state"], "unavailable");
+    // Signing in again does not start over.
+    rig.signs_in(LEE, "sub-lee", LEE);
+    check(&mut lee).await;
+    assert_eq!(rig.asked(), 1);
+    rig.sql("UPDATE sso_mail_sign_ins SET next_try_at = 1, checked_at = 1");
+    assert_eq!(check(&mut lee).await["state"], "unavailable");
+    assert_eq!(rig.asked(), 2);
+    assert_eq!(wait(&rig), 1800);
+    assert_eq!(rig.last_app_password()["active"], "0");
+}
+
+/// L1: with Single Sign-On off a connection stays, and can be ended.
+#[tokio::test]
+async fn with_single_sign_on_off_it_can_still_be_disconnected() {
+    let rig = Rig::start("automatic").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "connected");
+    rig.sql(
+        "UPDATE sign_in_methods SET settings = '{\"enabled\":false}'
+          WHERE method = 'single_sign_on'",
+    );
+    let mut lee = rig.s.client();
+    lee.login(LEE, USER_PASSWORD).await;
+    assert_eq!(own(&mut lee).await["state"], "connected");
+    let mut a = rig.admin().await;
+    assert_eq!(row(&page(&mut a).await, LEE)["mail"]["state"], "connected");
+    let r = for_person(&mut a, LEE, "disconnect").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(mail_of(&mut lee).await, Vec::<String>::new());
+    // Nothing else is said, or connected, while it is off.
+    assert_eq!(own(&mut lee).await["state"], "none");
+    let r = for_person(&mut a, LEE, "connect").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(rig.asked(), 1);
+}
+
+/// L3: an administrator makes the person's own Disconnect final.
+#[tokio::test]
+async fn an_administrator_can_make_a_disconnect_final() {
+    let rig = Rig::start("automatic").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "connected");
+    assert_eq!(press(&mut lee, "disconnect").await["canConnect"], true);
+    let mut a = rig.admin().await;
+    let r = for_person(&mut a, LEE, "disconnect").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = press(&mut lee, "connect").await;
+    assert_eq!(v["state"], "disconnected", "{v}");
+    assert_eq!(v["canConnect"], false);
+    assert_eq!(rig.asked(), 1);
+    let ends = rig.audit("mailcow.mailbox.disconnected");
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert_eq!(ends[1]["why"], "administrator", "{ends:?}");
+    let r = for_person(&mut a, LEE, "disconnect").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+}
+
+/// L2: connected for one provider, it is connected for the other one too.
+#[tokio::test]
+async fn a_second_provider_shows_the_same_connection() {
+    let rig = Rig::start("automatic").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "connected");
+    rig.sql(&format!(
+        "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
+                                    client_id, scopes, email_claim, new_people,
+                                    require_verified_email, created_at, updated_at)
+         VALUES ('p2', 'other', 1, 'authentik', 'Other', 'https://other.example.com/', 'wemailit',
+                 'openid', 'email', 'create_automatically', FALSE, 1, 1);
+         INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+         SELECT id, 'p2', 'https://other.example.com/', 'wemailit', 'x', 1
+           FROM users WHERE email = '{LEE}';
+         UPDATE sessions SET method = 'sso:p2' WHERE method = 'sso:p1'"
+    ));
+    let v = own(&mut lee).await;
+    assert_eq!(v["state"], "connected", "{v}");
+    assert_eq!(v["providerName"], "Authentik");
+    let mut a = rig.admin().await;
+    let p = page(&mut a).await;
+    let mail = p["providers"][1]["people"][0]["mail"].clone();
+    assert_eq!(mail["state"], "connected", "{p}");
+    assert_eq!(mail["canConnect"], false);
 }

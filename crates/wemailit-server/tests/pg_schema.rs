@@ -516,7 +516,7 @@ fn a_first_start_creates_a_schema_that_does_not_exist_yet() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(pinned, 6, "every trigger function pins its search_path");
+    assert_eq!(pinned, 7, "every trigger function pins its search_path");
 }
 
 /// A login role of its own on the test server, dropped (with what it owns)

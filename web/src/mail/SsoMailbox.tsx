@@ -19,6 +19,7 @@ const LOOK_AGAIN_MS = 60_000;
 /** States in which looking in Mailcow again can change something. */
 const LOOKS: ReadonlySet<OwnSsoMailbox["state"]> = new Set([
   "not_checked",
+  "sign_in_again",
   "waiting",
   "off",
   "no_mailbox",
@@ -111,7 +112,8 @@ function Watched({ people, children, onConnected }: SsoMailboxProps & { people: 
 
   if (box === null || box.state === "none" || box.state === "connected") return children;
   const view = message(box);
-  const again = LOOKS.has(box.state) && box.state !== "not_checked";
+  const again =
+    LOOKS.has(box.state) && box.state !== "not_checked" && box.state !== "sign_in_again";
   return (
     <main className="workspace-message" id="main">
       <div className="module-empty" role="status">
@@ -176,6 +178,14 @@ function message(box: OwnSsoMailbox): Message {
         text: [
           `You are signed in. An administrator of this server has to connect ${address} to you first. They can see that you are waiting.`,
           "You can use the rest of WeMailIt in the meantime. Your mail appears here as soon as it is connected.",
+        ],
+      };
+    case "sign_in_again":
+      return {
+        icon: "mail",
+        title: "Sign In Again To Get Your Mail",
+        text: [
+          `Sign out, then sign in with ${provider} again. WeMailIt then looks for the mailbox ${address}.`,
         ],
       };
     case "off":

@@ -583,6 +583,9 @@ describe("administration: change provider", () => {
     save();
     await confirmWithPassword();
     await backOnPage();
-    expect(puts(fake).at(-1)?.request).toMatchObject({ mailAccess: "automatic" });
+    expect(puts(fake).at(-1)?.request).toMatchObject({
+      mailAccess: "automatic",
+      mailAddressesTrusted: true,
+    });
   });
 });

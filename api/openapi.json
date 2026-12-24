@@ -8485,7 +8485,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Disconnect Mailbox: the person keeps their sign-in, but has no mail. Only an\nadministrator connects it again. No mail is deleted.",
+        "summary": "Disconnect Mailbox: the person keeps their sign-in, but has no mail. Only an\nadministrator connects it again; for one the person disconnected, that is all\nthat changes. Also while Single Sign-On is off. No mail is deleted.",
         "operationId": "disconnect_person",
         "parameters": [
           {
@@ -40712,6 +40712,10 @@
               }
             ]
           },
+          "mailAddressesTrusted": {
+            "type": "boolean",
+            "description": "People cannot change or choose their own email address at the provider.\nMust be `true` when `mailAccess` becomes `automatic`, otherwise `422`\nwith the field code `required`. Ignored by the check. Default `false`."
+          },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
             "description": "Who gets in."
@@ -45291,6 +45295,7 @@
         "enum": [
           "none",
           "not_checked",
+          "sign_in_again",
           "connecting",
           "connected",
           "stopped",
@@ -45644,6 +45649,10 @@
                 "description": "How people who sign in with it get their mailbox. Omit or `null` to keep\nthe stored value (`ask` for a new provider). `automatic` on an existing\nprovider needs a fresh \"Confirm It Is You\"."
               }
             ]
+          },
+          "mailAddressesTrusted": {
+            "type": "boolean",
+            "description": "Accept that WeMailIt trusts every email address the provider sends: people\ncannot change or choose their own there. Must be `true` when `mailAccess`\nbecomes `automatic`; otherwise it is not needed. Default `false`."
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",

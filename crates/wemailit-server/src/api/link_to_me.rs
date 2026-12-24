@@ -748,7 +748,9 @@ pub(super) struct Failure {
     /// `refused` or `failed`.
     pub result: &'static str,
     /// The reason class.
-    pub reason: String,
+    pub reason: Box<str>,
+    /// Mailcow made an app password for it, or may have.
+    pub made: bool,
 }
 
 impl From<AppError> for Failure {
@@ -761,12 +763,13 @@ impl From<AppError> for Failure {
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .unwrap_or_default(),
             ),
-            AppError::Internal(_) => ("failed", "database".into()),
+            AppError::Internal(_) => ("failed", "database".to_owned()),
         };
         Self {
             error,
             result,
-            reason,
+            reason: reason.into(),
+            made: false,
         }
     }
 }
@@ -783,6 +786,7 @@ impl Failure {
             error,
             result: "refused",
             reason: reason.into(),
+            made: false,
         }
     }
 
@@ -791,7 +795,8 @@ impl Failure {
         Self {
             error: api_error(e),
             result,
-            reason,
+            reason: reason.into(),
+            made: false,
         }
     }
 
@@ -800,6 +805,7 @@ impl Failure {
             error: AppError::Internal(e),
             result: "failed",
             reason: "database".into(),
+            made: false,
         }
     }
 
@@ -813,6 +819,7 @@ impl Failure {
             ),
             result: "failed",
             reason: "not_accepted".into(),
+            made: true,
         }
     }
 
@@ -826,6 +833,7 @@ impl Failure {
             ),
             result: "failed",
             reason: "mail_server_unavailable".into(),
+            made: true,
         }
     }
 }
@@ -866,9 +874,10 @@ impl Job {
         let result = self.link(&mut made, &mut lock).await;
         // The new mailbox is read, or its accounts are looked at again.
         self.state.stop_background_sync_of(&self.user.public_id);
-        let Err(f) = result else {
+        let Err(mut f) = result else {
             return Ok(());
         };
+        f.made |= made.is_some();
         let off = match made {
             Some(row) => self.undo(row).await,
             None => None,
@@ -876,7 +885,7 @@ impl Job {
         drop(lock);
         let mut d = self.kind.details(&self.user, &self.mailbox);
         d["result"] = f.result.into();
-        d["reason"] = f.reason.as_str().into();
+        d["reason"] = (*f.reason).into();
         if let Some(off) = off {
             d["appPassword"] = if off { "turned_off" } else { "still_on" }.into();
         }
@@ -1009,7 +1018,9 @@ impl Job {
                     .db()
                     .call(move |c| slinks::app_password_ending(c, row, now + ASKED_SECONDS, now))
                     .await;
-                return Err(Failure::mailcow(e));
+                let mut f = Failure::mailcow(e);
+                f.made = true;
+                return Err(f);
             }
             Err(e) => {
                 // Certainly not made.
