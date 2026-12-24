@@ -282,6 +282,17 @@ describe("sign-in page", () => {
     }
   });
 
+  it("says once that the provider's groups do not let someone in", async () => {
+    window.history.replaceState(null, "", "/?sso=no_access");
+    await renderSignIn();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /You Do Not Have Access Yet\. .* signed you in, but your account there is not allowed to use WeMailIt/,
+    );
+    await waitFor(() => {
+      expect(window.location.search).toBe("");
+    });
+  });
+
   it("says once that single sign-on did not work", async () => {
     window.history.replaceState(null, "", "/?sso=failed");
     await renderSignIn();

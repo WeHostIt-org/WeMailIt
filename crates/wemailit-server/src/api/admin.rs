@@ -163,6 +163,7 @@ fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
                     || old.require_verified_email != p.require_verified_email
                     || old.new_people != p.new_people
                     || old.admin_group != p.admin_group
+                    || old.users_group != p.users_group
             })
     }))
 }
@@ -205,7 +206,8 @@ fn same_group_source(old: &StoredProvider, p: &SsoProvider) -> bool {
 /// would make administrators in a new way: one added with a group, a group set or
 /// changed, or another issuer or client id for a provider with a group. Otherwise
 /// they could keep the role after they leave the group, through a provider of
-/// their own. Taking a group or a provider away is allowed.
+/// their own. Taking a group or a provider away is allowed. A users group is
+/// theirs neither to set nor to change.
 pub(super) fn refuse_new_group(
     conn: &Connection,
     actor_id: i64,
@@ -217,19 +219,42 @@ pub(super) fn refuse_new_group(
         return Ok(None);
     }
     let stored = store::providers(conn)?;
-    let new_group = cfg
-        .providers
-        .iter()
-        .any(|p| p.admin_group.is_some() && !stored.iter().any(|old| same_group_source(old, p)));
+    let new_group = cfg.providers.iter().any(|p| {
+        let same_users_group = p.users_group.is_none()
+            || stored.iter().any(|old| {
+                p.existing_id.as_deref() == Some(old.public_id.as_str())
+                    && p.users_group == old.users_group
+            });
+        !same_users_group
+            || (p.admin_group.is_some() && !stored.iter().any(|old| same_group_source(old, p)))
+    });
     Ok(new_group.then(|| {
         AppError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "You are an administrator through a single sign-on group, so you cannot set or \
-             change an administrators group, or the issuer or client ID of a provider that \
-             has one. Another administrator can. Nothing was saved.",
+             change a users group or an administrators group, or the issuer or client ID of a provider that \
+             has an administrators group. Another administrator can. Nothing was saved.",
         )
     }))
+}
+
+/// Where the provider's groups decide who gets in, sessions from before they did
+/// last no longer than new ones.
+fn shorten_group_sessions(
+    conn: &Connection,
+    p: &SsoProvider,
+    public_id: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    if p.new_people == crate::settings::NewPeoplePolicy::GroupMembers {
+        store::shorten_method_sessions(
+            conn,
+            &store::session_method_sso(public_id),
+            now + super::auth::GROUPS_ABSOLUTE,
+        )?;
+    }
+    Ok(())
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -330,6 +355,7 @@ pub fn apply_sign_in(
                 scopes: p.scopes.clone(),
                 email_claim: p.email_claim.clone(),
                 admin_group: p.admin_group.clone(),
+                users_group: p.users_group.clone(),
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -337,6 +363,7 @@ pub fn apply_sign_in(
             i64::try_from(position)?,
             now,
         )?;
+        shorten_group_sessions(conn, p, &public_id, now)?;
         if let Some(secret) = &p.client_secret {
             let name = store::sso_secret_name(&public_id);
             store::put_secret(
@@ -421,6 +448,7 @@ pub(super) fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsVie
                 scopes: p.scopes,
                 email_claim: p.email_claim,
                 admin_group: p.admin_group,
+                users_group: p.users_group,
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -915,6 +943,7 @@ fn recovery_changes_single_sign_on(
                     && p.scopes == old.scopes
                     && p.email_claim == old.email_claim
                     && p.admin_group == old.admin_group
+                    && p.users_group == old.users_group
                     && p.new_people == old.new_people
                     && p.require_verified_email == old.require_verified_email
                     && p.private_network == old.private_network

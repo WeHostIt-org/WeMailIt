@@ -276,7 +276,7 @@ export type MailServerInput =
 export type TwoStepPolicy = "administrators_only" | "everyone" | "optional";
 
 /** Wire: `NewPeoplePolicy`. */
-export type NewPeoplePolicy = "create_automatically" | "administrator_added_only";
+export type NewPeoplePolicy = "create_automatically" | "administrator_added_only" | "group_members";
 
 /** Wire: `SsoProviderInput` (as sent during setup: no `id`). */
 export interface SsoProviderInput {
@@ -711,6 +711,10 @@ export interface SsoProviderPeople {
   emailClaim: string;
   /** The group at the provider whose members are administrators. */
   adminGroup: string | null;
+  /** The group whose members can sign in when `newPeople` is `group_members`. */
+  usersGroup: string | null;
+  /** The last sign-in had no list of groups and was refused (Unix seconds). */
+  groupsMissingAt: number | null;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -757,6 +761,8 @@ export interface ProviderChange {
   emailClaim: string;
   /** Empty: no group. Left out: the stored one stays. */
   adminGroup?: string;
+  /** Needed with `group_members`. Left out: the stored one stays. */
+  usersGroup?: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;

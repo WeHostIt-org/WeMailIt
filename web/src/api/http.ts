@@ -2217,6 +2217,7 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
     allowAdministrators: change.allowAdministrators,
   };
   if (change.adminGroup !== undefined) body.adminGroup = change.adminGroup;
+  if (change.usersGroup !== undefined) body.usersGroup = change.usersGroup;
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
   if (withSecret && change.version !== undefined) body.version = change.version;

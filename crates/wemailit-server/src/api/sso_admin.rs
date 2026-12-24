@@ -204,6 +204,12 @@ pub struct SsoProviderPeople {
     /// The group at the provider whose members are administrators; `null` when
     /// none is set.
     pub admin_group: Option<String>,
+    /// The group at the provider whose members can sign in when `newPeople` is
+    /// `group_members`; `null` when none is set.
+    pub users_group: Option<String>,
+    /// With `group_members`: when the last sign-in came without a list of groups
+    /// and was refused; `null` once a sign-in has one.
+    pub groups_missing_at: Option<i64>,
     /// Who gets in.
     pub new_people: NewPeoplePolicy,
     /// Require a verified email address (re-link always does).
@@ -369,6 +375,11 @@ fn page(
                     &store::sso_secret_name(&p.public_id),
                 )?,
                 redirect_uri: super::oidc::redirect_uri(state, &p.slug),
+                groups_missing_at: if p.new_people == NewPeoplePolicy::GroupMembers {
+                    store::groups_missing_at(conn, &p.public_id)?
+                } else {
+                    None
+                },
                 redirect_path: format!("/auth/oidc/{}/callback", p.slug),
                 id: p.public_id,
                 slug: p.slug,
@@ -379,6 +390,7 @@ fn page(
                 scopes: p.scopes,
                 email_claim: p.email_claim,
                 admin_group: p.admin_group,
+                users_group: p.users_group,
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -798,7 +810,13 @@ pub struct ProviderChangeInput {
     /// takes the role at once from everyone who had it through the old group.
     #[serde(default)]
     pub admin_group: Option<String>,
-    /// Who gets in.
+    /// The group at the provider whose members can sign in; required with
+    /// `newPeople` `group_members`, ignored otherwise. An empty string removes
+    /// it; omit or `null` to keep the stored one.
+    #[serde(default)]
+    pub users_group: Option<String>,
+    /// Who gets in. With `group_members` sign-ins through the provider last one
+    /// day at most, also those already open.
     pub new_people: NewPeoplePolicy,
     /// Require a verified email address to create a person (also one an
     /// administrator added).
@@ -897,6 +915,7 @@ fn stored_input(
             scopes: p.scopes,
             email_claim: Some(p.email_claim),
             admin_group: p.admin_group,
+            users_group: p.users_group,
             new_people: p.new_people,
             require_verified_email: p.require_verified_email,
             private_network: p.private_network,
@@ -940,6 +959,9 @@ fn changed_input(
     p.email_claim = Some(body.email_claim);
     if body.admin_group.is_some() {
         p.admin_group = body.admin_group;
+    }
+    if body.users_group.is_some() {
+        p.users_group = body.users_group;
     }
     p.new_people = body.new_people;
     p.require_verified_email = body.require_verified_email;
@@ -1007,7 +1029,7 @@ fn provider_diff(
 /// provider's invitations; of the issuer, client id or email claim, its
 /// permissions to re-link. Field errors name the form's fields (`buttonName`,
 /// `issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,
-/// `adminGroup`). Recorded as `sso.provider_changed` (never the secret).
+/// `adminGroup`, `usersGroup`). Recorded as `sso.provider_changed` (never the secret).
 #[utoipa::path(
     put,
     path = "/admin/single-sign-on/providers/{providerId}",

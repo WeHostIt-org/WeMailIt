@@ -749,6 +749,10 @@ pub enum NewPeoplePolicy {
     CreateAutomatically,
     /// Only people an administrator has added.
     AdministratorAddedOnly,
+    /// Only people in the provider's users group or its administrators group,
+    /// checked at every sign-in (the ID token's `groups` claim). New people in a
+    /// group get an account.
+    GroupMembers,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -801,6 +805,12 @@ pub struct SsoProviderInput {
     /// everyone who had it through the old group.
     #[serde(default)]
     pub admin_group: Option<String>,
+    /// Users group: with `newPeople` `group_members` (then required), whoever the
+    /// provider says is in it can sign in with it. Compared exactly, like the
+    /// administrators group; other choices ignore it. Changing it on an existing
+    /// provider needs a fresh "Confirm It Is You".
+    #[serde(default)]
+    pub users_group: Option<String>,
     /// Default `create_automatically`. Changing it on an existing provider needs
     /// a fresh "Confirm It Is You".
     #[serde(default)]
@@ -887,6 +897,8 @@ pub struct SsoProvider {
     pub email_claim: String,
     /// Admin group.
     pub admin_group: Option<String>,
+    /// Users group.
+    pub users_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,
     /// Require verified email.
@@ -1213,6 +1225,19 @@ fn validate_provider(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| text(errors, &format!("{pf}.adminGroup"), s, 256));
+    let users_group = p
+        .users_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| text(errors, &format!("{pf}.usersGroup"), s, 256));
+    if p.new_people == NewPeoplePolicy::GroupMembers && users_group.is_none() {
+        errors.add(
+            format!("{pf}.usersGroup"),
+            "required",
+            "Enter the group's name.",
+        );
+    }
 
     SsoProvider {
         existing_id,
@@ -1224,6 +1249,7 @@ fn validate_provider(
         scopes,
         email_claim,
         admin_group,
+        users_group,
         new_people: p.new_people,
         require_verified_email: p.require_verified_email,
         private_network: p.private_network,
@@ -1260,6 +1286,8 @@ pub struct SsoProviderView {
     pub email_claim: String,
     /// Administrators group: whoever is in it is an administrator.
     pub admin_group: Option<String>,
+    /// Users group: who can sign in when `newPeople` is `group_members`.
+    pub users_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,
     /// Require verified email.

@@ -45,6 +45,14 @@
 //!    claim gives the person the administrator role, or takes away a role it gave
 //!    ([`apply_admin_group`]), before the second step is decided.
 //!
+//!    **Groups decide.** For a provider set to "Only People In A Group", before
+//!    anything below: a token whose `groups` name neither the users group nor the
+//!    administrators group is refused (`not_in_group`), and one without a list of
+//!    groups too (`groups_missing`, shown on the provider's card). Someone linked
+//!    loses their sessions through this provider and a role its group gave. The
+//!    browser comes back to [`NO_ACCESS_PATH`]. Sessions through such a provider
+//!    last [`super::auth::GROUPS_ABSOLUTE`] at most.
+//!
 //!    **Re-link.** Before that, when no link matches and the token's standard
 //!    `email` claim (whatever claim the provider is set to read) is ASCII only,
 //!    with `email_verified` exactly `true` (whatever "require verified email"
@@ -112,6 +120,8 @@ use crate::AppState;
 pub const SIGNED_IN_PATH: &str = "/";
 /// Where the browser goes after any refusal.
 pub const FAILED_PATH: &str = "/?sso=failed";
+/// Where someone comes back to whom the provider's groups do not let in.
+pub const NO_ACCESS_PATH: &str = "/?sso=no_access";
 /// The page a self-link comes back to (Settings → Sign-In Methods).
 pub const SIGN_IN_METHODS_PATH: &str = "/settings/sign-in-methods";
 /// Longest query string read on the callback.
@@ -161,6 +171,10 @@ async fn refuse(
     reason: &'static str,
     email: Option<&str>,
 ) -> Response {
+    let path = match reason {
+        NOT_IN_GROUP | GROUPS_MISSING => NO_ACCESS_PATH,
+        _ => FAILED_PATH,
+    };
     tracing::info!(provider = slug, reason, "single sign-on refused");
     let now = state.clock().now();
     let target = super::auth::audit_target(&match email {
@@ -189,7 +203,7 @@ async fn refuse(
     if let Err(e) = result {
         tracing::error!(error = %e, "cannot record a single sign-on refusal");
     }
-    see_other(FAILED_PATH, vec![clear_cookie(oidc_cookie(state))])
+    see_other(path, vec![clear_cookie(oidc_cookie(state))])
 }
 
 fn throttled(state: &AppState, ip: std::net::IpAddr) -> bool {
@@ -482,6 +496,34 @@ fn in_group(claims: &serde_json::Map<String, Value>, group: &str) -> bool {
     }
 }
 
+/// The reason class of someone in neither of the groups that let people in.
+const NOT_IN_GROUP: &str = "not_in_group";
+/// The reason class of a sign-in without a list of groups where groups decide.
+const GROUPS_MISSING: &str = "groups_missing";
+
+/// Why the provider's groups do not let this sign-in in, when they decide
+/// ([`NewPeoplePolicy::GroupMembers`]): being in the users group or in the
+/// administrators group is enough. No list at all lets nobody in.
+fn group_refusal(
+    prov: &StoredProvider,
+    claims: &serde_json::Map<String, Value>,
+) -> Option<&'static str> {
+    if prov.new_people != NewPeoplePolicy::GroupMembers {
+        return None;
+    }
+    if !matches!(
+        claims.get(GROUPS_CLAIM),
+        Some(Value::Array(_) | Value::String(_))
+    ) {
+        return Some(GROUPS_MISSING);
+    }
+    let member = [&prov.users_group, &prov.admin_group]
+        .into_iter()
+        .flatten()
+        .any(|g| in_group(claims, g));
+    (!member).then_some(NOT_IN_GROUP)
+}
+
 /// The administrators group rule, at every sign-in through `prov` (in its
 /// transaction): someone in the group becomes an administrator, and someone who
 /// is one only through this provider's group and has left it is a person again.
@@ -766,6 +808,26 @@ async fn finish(
                 (None, Some(email)) => store::find_relink(&tx, &id, email, now)?,
                 _ => None,
             };
+            // Where the provider's groups decide: whoever is in none of them does
+            // not get in, and what they still have through this provider ends (its
+            // sessions, and the role its administrators group gave).
+            if prov.new_people == NewPeoplePolicy::GroupMembers {
+                let refusal = group_refusal(&prov, &claims);
+                let missing = (refusal == Some(GROUPS_MISSING)).then_some(now);
+                store::set_groups_missing(&tx, &prov.public_id, missing)?;
+                if let Some(reason) = refusal {
+                    if let Some(user) = linked {
+                        store::delete_user_method_sessions(
+                            &tx,
+                            user.id,
+                            &store::session_method_sso(&prov.public_id),
+                        )?;
+                        apply_admin_group(&tx, user, &prov, &claims, &ip_for_tx, now)?;
+                    }
+                    tx.commit()?;
+                    return refused(reason);
+                }
+            }
             let mut added = false;
             let (user, created, relink) = if let Some((user, r)) = relink {
                 (user, false, Some(r))
@@ -1036,6 +1098,10 @@ fn decide_self_link(
     // Security review M2: checked again here, in the transaction that links.
     if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
         return refused("not_added", "not_added");
+    }
+    // Linked, they could not sign in with it, and Mailbox Login would stop too.
+    if let Some(reason) = group_refusal(&prov, claims) {
+        return refused(reason, "no_access");
     }
     if !store::links::self_link_allowed_after_removal(
         tx,

@@ -1229,7 +1229,7 @@ async fn check_link_proof(
     params(("providerId" = String, Path, description = "The provider id")),
     request_body = SsoLinkRequest,
     responses(
-        (status = 200, description = "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|failed`", body = SsoLinkStartResponse),
+        (status = 200, description = "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|no_access|failed`", body = SsoLinkStartResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`: not signed in with the WeMailIt password, an administrator while administrators do not use single sign-on, a provider only for people an administrator added, or a link an administrator removed without a re-link permission; `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: single sign-on is off or the provider cannot be used", body = ApiError),

@@ -5842,6 +5842,199 @@ async fn change_provider_sets_keeps_and_clears_the_group() {
     assert_eq!(role(&mut g).await, "user");
 }
 
+const USERS: &str = "wemailit-users";
+
+fn assert_no_access(r: &Res, c: &Client<'_>) {
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(location(r), "/?sso=no_access");
+    assert!(!c.cookies.contains_key(SESSION));
+    assert!(!c.cookies.contains_key(PENDING));
+}
+
+/// "Only People In A Group", saved by the administrator from setup.
+async fn let_groups_decide(a: &mut Client<'_>) {
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(a, |b| {
+        b["newPeople"] = json!("group_members");
+        b["usersGroup"] = json!(format!(" {USERS} "));
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["providers"][0]["usersGroup"], USERS);
+}
+
+#[tokio::test]
+async fn groups_decide_who_gets_in_and_as_what() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    let_groups_decide(&mut a).await;
+    let missing = |r: Res| r.json()["providers"][0]["groupsMissingAt"].clone();
+
+    // In neither group, or with a near miss: refused, and nobody is created.
+    for (n, groups) in [
+        json!([]),
+        json!(["staff", "WeMailIt-Users"]),
+        json!("staff"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut c = browser(&s, 1 + u8::try_from(n).unwrap());
+        let r = sign_in(
+            &mut c,
+            &idp,
+            with_groups("sub-sam", "sam@example.net", groups),
+        )
+        .await;
+        assert_no_access(&r, &c);
+        assert_eq!(refusals(&s).await[0], "not_in_group", "{groups}");
+    }
+    assert_eq!(missing(a.get(PAGE).await), Value::Null);
+    // No list of groups: refused too, and the page says so until one arrives.
+    for (n, groups) in [Value::Null, json!({ USERS: true })].iter().enumerate() {
+        let mut c = browser(&s, 5 + u8::try_from(n).unwrap());
+        let r = sign_in(
+            &mut c,
+            &idp,
+            with_groups("sub-sam", "sam@example.net", groups),
+        )
+        .await;
+        assert_no_access(&r, &c);
+        assert_eq!(refusals(&s).await[0], "groups_missing", "{groups}");
+    }
+    assert!(missing(a.get(PAGE).await).is_i64());
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+
+    // The users group: a user. The administrators group alone: an administrator.
+    let mut c = browser(&s, 10);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!(["staff", USERS]));
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(role(&mut c).await, "user");
+    assert_eq!(missing(a.get(PAGE).await), Value::Null);
+    let mut g = browser(&s, 11);
+    let spec = with_groups("sub-lee", "lee@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(role(&mut g).await, "administrator");
+
+    // Out of both: refused at the next sign-in, which ends the other sessions
+    // and the role; the account stays. The administrator from setup is not touched.
+    for (n, (sub, email)) in [
+        ("sub-sam", "sam@example.net"),
+        ("sub-lee", "lee@example.net"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut out = browser(&s, 20 + u8::try_from(n).unwrap());
+        let r = sign_in(&mut out, &idp, with_groups(sub, email, &json!([]))).await;
+        assert_no_access(&r, &out);
+    }
+    assert_eq!(session(&mut c).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(session(&mut g).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 3);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM users WHERE role = 'administrator'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(a.get(PAGE).await.status, StatusCode::OK);
+
+    // Back in the group: the same person again.
+    let mut back = browser(&s, 30);
+    let spec = with_groups("sub-sam", "sam@example.net", &json!([USERS]));
+    let r = sign_in(&mut back, &idp, spec).await;
+    assert_signed_in(&r, &back);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 3);
+}
+
+#[tokio::test]
+async fn where_groups_decide_a_sign_in_lasts_one_day() {
+    const LONGEST: &str = "SELECT max(expires_at - created_at) FROM sessions
+         WHERE starts_with(method, 'sso')";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let spec = || with_groups("sub-sam", "sam@example.net", &json!([USERS]));
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, spec()).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(count(&s, LONGEST).await, 7 * 86_400);
+    // Saving signs nobody out, but a session from before ends within a day too.
+    let mut a = admin(&s).await;
+    let_groups_decide(&mut a).await;
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    assert!(count(&s, LONGEST).await <= 86_400 + 60);
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, spec()).await;
+    assert_signed_in(&r, &d);
+    for _ in 0..2 {
+        s.clock.advance(11 * 3600);
+        assert_eq!(session(&mut d).await.status, StatusCode::OK);
+    }
+    s.clock.advance(3 * 3600);
+    assert_eq!(session(&mut d).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_users_group_is_needed_confirmed_and_not_for_group_administrators() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    for group in [Value::Null, json!(" ")] {
+        let r = edit(&mut a, |b| {
+            b["newPeople"] = json!("group_members");
+            b["usersGroup"] = group;
+        })
+        .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+        assert_eq!(r.json()["fields"][0]["field"], "usersGroup", "{}", r.body);
+    }
+    let r = edit(&mut a, |b| b["usersGroup"] = json!(USERS)).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+
+    // An administrator through the group cannot change either group.
+    let_groups_decide(&mut a).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-lee", "lee@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    assert_eq!(role(&mut g).await, "administrator");
+    sql(&s, "UPDATE sessions SET confirmed_until = 9999999999").await;
+    let r = edit(&mut g, |b| b["usersGroup"] = json!("mine")).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.code(), "conflict");
+    assert_eq!(
+        a.get(PAGE).await.json()["providers"][0]["usersGroup"],
+        USERS
+    );
+}
+
+#[tokio::test]
+async fn a_self_link_needs_a_group_where_groups_decide() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let mut a = admin(&s).await;
+    let_groups_decide(&mut a).await;
+    let mut c = lee(&s, 1).await;
+    for (groups, why) in [
+        (json!(["staff"]), Some("no_access")),
+        (json!([USERS]), None),
+    ] {
+        c.confirm_password(common::USER_PASSWORD).await;
+        let to = start_link(&mut c).await;
+        let r = finish_link(&mut c, &idp, &to, with_groups("sub-lee", LEE, &groups)).await;
+        match why {
+            Some(why) => link_failed(&r, why),
+            None => assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn administrators_test_a_saved_provider() {
     let idp = FakeIdp::start().await;

@@ -97,6 +97,30 @@ describe("administration: change provider", () => {
     expect(puts(fake)).toEqual([]);
   });
 
+  it("lets only people in a group in: needs its name, says who is kept out, and shows it", async () => {
+    const { fake } = await openForm();
+    expect(within(form()).queryByLabelText("Users Group")).toBeNull();
+    fireEvent.click(within(form()).getByRole("radio", { name: "Only People In A Group" }));
+    save();
+    expect(await within(form()).findByText("Enter the group's name.")).toBeVisible();
+    type("Users Group", " wemailit-users ");
+    expect(within(form()).getByText(/People In Neither Group Cannot Sign In/)).toBeVisible();
+    expect(
+      await screen.findByText("Saving asks Confirm It Is You, because you changed who can get in."),
+    ).toBeVisible();
+    save();
+    await confirmWithPassword();
+    await backOnPage();
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).getByText("Only People In A Group")).toBeVisible();
+    expect(within(provider).getByText("wemailit-users")).toBeVisible();
+    expect(within(provider).queryByText(/Sends No Groups/)).toBeNull();
+    expect(puts(fake).at(-1)?.request).toMatchObject({
+      newPeople: "group_members",
+      usersGroup: "wemailit-users",
+    });
+  });
+
   it("sets the administrators group after Confirm It Is You, and warns before it changes", async () => {
     const { fake } = await openForm();
     const group = "Administrators Group (Optional)";
