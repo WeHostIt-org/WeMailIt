@@ -2996,6 +2996,7 @@ impl Engine {
             imap_only: None,
             hidden: None,
             before_added: None,
+            any_number: false,
         }
     }
 
@@ -3541,6 +3542,9 @@ pub(crate) struct Scope {
     /// Called with the id of an account [`Scope::add_account`] is about to
     /// store (see [`OwnerHandle::before_account_added`]).
     before_added: Option<BeforeAdded>,
+    /// [`Scope::add_account`] ignores `max_accounts_per_owner` (see
+    /// [`OwnerHandle::with_any_number_of_accounts`]).
+    any_number: bool,
 }
 
 /// The hook of [`OwnerHandle::before_account_added`].
@@ -4319,7 +4323,11 @@ impl Scope {
         if password.is_empty() {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
-        let max = self.inner().limits.max_accounts_per_owner;
+        let max = if self.any_number {
+            u32::MAX
+        } else {
+            self.inner().limits.max_accounts_per_owner
+        };
         let too_many = || {
             Error::Busy(format!(
                 "the most accounts allowed per user ({max}) are already set up"
@@ -6737,6 +6745,15 @@ impl OwnerHandle {
         hook: impl Fn(AccountId) -> Result<()> + Send + Sync + 'static,
     ) -> Self {
         self.scope.before_added = Some(BeforeAdded(Arc::new(hook)));
+        self
+    }
+
+    /// This handle, adding accounts whatever
+    /// [`EngineLimits::max_accounts_per_owner`] says. For accounts whose number
+    /// somebody else decides, such as mailboxes an administrator gave the owner.
+    #[must_use]
+    pub fn with_any_number_of_accounts(mut self) -> Self {
+        self.scope.any_number = true;
         self
     }
 

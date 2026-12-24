@@ -48,8 +48,8 @@ use super::mailcow::{
     actor, api_error, audit_detail, current_mailbox, field, mailbox_param, require_change,
 };
 use crate::mail;
-use crate::mailcow::client;
 use crate::mailcow;
+use crate::mailcow::client;
 use crate::settings::MailServer;
 use crate::store::shared_mailboxes as shared;
 use crate::store::{self, SessionKind};
@@ -294,11 +294,7 @@ fn unknown_person() -> AppError {
 }
 
 fn too_many() -> AppError {
-    field(
-        "people",
-        "too_many",
-        "Pick at most 500 people at a time.",
-    )
+    field("people", "too_many", "Pick at most 500 people at a time.")
 }
 
 /// Whose own mailbox `mailbox` is, if anybody's: their WeMailIt address, or a
@@ -354,10 +350,7 @@ enum Changed {
     Refused(AppError),
 }
 
-async fn answer(
-    state: &AppState,
-    changed: Changed,
-) -> ApiResult<Json<SharedMailboxesResponse>> {
+async fn answer(state: &AppState, changed: Changed) -> ApiResult<Json<SharedMailboxesResponse>> {
     match changed {
         Changed::Refused(e) => Err(e),
         Changed::Done(view, ended) => {

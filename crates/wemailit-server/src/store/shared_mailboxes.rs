@@ -267,12 +267,7 @@ pub fn given_to(conn: &Conn, user_id: i64) -> Result<Vec<String>> {
 /// # Errors
 ///
 /// Database errors.
-pub fn end_link(
-    conn: &Conn,
-    user_id: i64,
-    mailbox: &str,
-    now: i64,
-) -> Result<Vec<(String, i64)>> {
+pub fn end_link(conn: &Conn, user_id: i64, mailbox: &str, now: i64) -> Result<Vec<(String, i64)>> {
     let ended = conn.query_map(
         "UPDATE mail_account_links
             SET state = 'unlinked', unlinked_at = ?3, changed_at = ?3

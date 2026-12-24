@@ -318,8 +318,8 @@ you included.
 Several people can use one mailbox, such as `support@`, without knowing its password. An
 administrator picks the people under **Administration → Shared Mailboxes**; each of them
 then adds it under Settings → Mail Accounts with **Add Another Mailbox** and one press.
-There is no limit on how many mailboxes a person is given, only the server's limit on mail
-accounts per person (`WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER`, 20 unless you raise it).
+There is no limit on how many mailboxes a person is given: these do not count against
+`WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` when they are added.
 
 - **Share A Mailbox** takes the address of a mailbox on your Mailcow and the people who may
   open it. It needs the Mailcow connection with a read-write key and changes allowed. Every
