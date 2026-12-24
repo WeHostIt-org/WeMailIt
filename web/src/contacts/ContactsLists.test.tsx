@@ -357,7 +357,7 @@ describe("Contacts round three: lists", () => {
     expect(sent).toEqual([]);
     // Over 500 rows are rendered, and every choice renders them again: about 1 s on an
     // idle machine, several times that on a busy one, so this one test has more time.
-  }, 15_000);
+  }, 30_000);
 
   it("has no New Message To List without an account to send from", async () => {
     const { client } = await signedIn();
