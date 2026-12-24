@@ -71,8 +71,8 @@ use crate::store::{self, NewAudit, User};
 use crate::throttle::Scope;
 use crate::AppState;
 
-/// How long the request waits for the link before it answers `running` (under
-/// the server's 30-second request limit).
+/// How long after its start the request answers `running` when the link is not
+/// made yet (under the server's 30-second request limit, the checks included).
 const ANSWER_WAIT: Duration = Duration::from_secs(24);
 /// How long an app password may be "asked for" before the background treats it
 /// as left over.
@@ -884,6 +884,7 @@ pub async fn link_to_me(
     Path(address): Path<String>,
     ApiJson(input): ApiJson<LinkToMeInput>,
 ) -> ApiResult<Json<LinkToMeResponse>> {
+    let answer_by = tokio::time::Instant::now() + ANSWER_WAIT;
     let mailbox = mailbox_param(&address)?;
     let loaded = require_change(&state, &current, ip).await?;
     let now = state.clock().now();
@@ -900,7 +901,7 @@ pub async fn link_to_me(
         return Err(AppError::confirm_required());
     }
     let task = state.mailcow_change_tasks().spawn(job.run());
-    let result = match tokio::time::timeout(ANSWER_WAIT, task).await {
+    let result = match tokio::time::timeout_at(answer_by, task).await {
         Ok(Ok(done)) => {
             done?;
             LinkToMeResult::Linked
@@ -951,6 +952,7 @@ pub async fn unlink_from_me(
     ClientIp(ip): ClientIp,
     Path(address): Path<String>,
 ) -> ApiResult<Json<UnlinkFromMeResponse>> {
+    let answer_by = tokio::time::Instant::now() + ANSWER_WAIT;
     refuse_from_recovery(&current, "Mailcow")?;
     let mailbox = mailbox_param(&address)?;
     let now = state.clock().now();
@@ -1032,7 +1034,7 @@ pub async fn unlink_from_me(
             .await?;
         anyhow::Ok(off)
     });
-    let off = match tokio::time::timeout(ANSWER_WAIT, task).await {
+    let off = match tokio::time::timeout_at(answer_by, task).await {
         Ok(Ok(off)) => off?,
         Ok(Err(e)) => {
             return Err(AppError::Internal(anyhow::anyhow!(

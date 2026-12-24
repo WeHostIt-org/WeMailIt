@@ -137,8 +137,23 @@ async fn link_unconfirmed(c: &mut Client<'_>, mailbox: &str, allowed: bool) -> R
 
 async fn linked(c: &mut Client<'_>, mailbox: &str, allowed: bool) {
     let r = link(c, mailbox, allowed).await;
+    done(c, mailbox, &r).await;
+}
+
+/// The link `r` answers for is made. A slow machine may answer `running` first.
+async fn done(c: &mut Client<'_>, mailbox: &str, r: &Res) {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.json(), json!({ "result": "linked" }));
+    if r.json() == json!({ "result": "running" }) {
+        for _ in 0..240 {
+            if access(c, mailbox).await["state"] != "linking" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert_eq!(access(c, mailbox).await["state"], "linked");
+    } else {
+        assert_eq!(r.json(), json!({ "result": "linked" }));
+    }
 }
 
 async fn unlink(c: &mut Client<'_>, mailbox: &str) -> Res {
@@ -455,6 +470,61 @@ async fn a_link_whose_password_is_gone_shows_stopped_and_can_be_linked_again() {
 }
 
 #[tokio::test]
+async fn two_administrators_use_the_same_mailbox_and_one_unlinking_leaves_the_other() {
+    let rig = Rig::start().await;
+    rig.s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET role = 'administrator' WHERE email = ?1",
+            wemailit_sql::params![LEE],
+        )
+        .unwrap();
+    });
+    let mut a = rig.admin().await;
+    let mut lee = rig.s.client();
+    lee.login(LEE, USER_PASSWORD).await;
+    linked(&mut a, SHARED, false).await;
+    lee.confirm_password(USER_PASSWORD).await;
+    let r = link_unconfirmed(&mut lee, SHARED, false).await;
+    done(&mut lee, SHARED, &r).await;
+
+    // Each has their own app password, and sees the other.
+    assert_eq!(rig.asked(), 2);
+    let on = || -> Vec<bool> {
+        let all = rig.mailcow.app_passwords();
+        all[all.len() - 2..]
+            .iter()
+            .map(|p| p["active"] == 1 || p["active"] == "1")
+            .collect()
+    };
+    assert_eq!(on(), [true, true]);
+    for c in [&mut a, &mut lee] {
+        assert_eq!(my_mail(c).await, [SHARED]);
+        let v = access(c, SHARED).await;
+        assert_eq!(v["state"], "linked", "{v}");
+        assert_eq!(v["others"].as_array().unwrap().len(), 1, "{v}");
+    }
+
+    // The first one unlinks: only that app password is turned off.
+    let r = unlink(&mut a, SHARED).await;
+    assert_eq!(
+        r.json(),
+        json!({ "appPassword": "turned_off" }),
+        "{}",
+        r.body
+    );
+    assert_eq!(on(), [false, true]);
+    assert_eq!(my_mail(&mut a).await, Vec::<String>::new());
+    assert_eq!(my_mail(&mut lee).await, [SHARED]);
+    let id = lee.first_account().await;
+    let r = lee
+        .post(&format!("/api/v1/mail/accounts/{id}/sync"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(access(&mut lee, SHARED).await["state"], "linked");
+    rig.assert_nothing_deleted();
+}
+
+#[tokio::test]
 async fn links_end_with_the_administrators_role() {
     let rig = Rig::start().await;
     // Lee, an administrator for now, links the shared mailbox.
@@ -472,7 +542,7 @@ async fn links_end_with_the_administrators_role() {
     lee.login(LEE, USER_PASSWORD).await;
     lee.confirm_password(USER_PASSWORD).await;
     let r = link_unconfirmed(&mut lee, SHARED, false).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    done(&mut lee, SHARED, &r).await;
     let mut a = rig.admin().await;
     assert_eq!(
         access(&mut a, SHARED).await["others"][0]["name"],
@@ -497,7 +567,7 @@ async fn links_end_with_the_administrators_role() {
     lee.login(LEE, USER_PASSWORD).await;
     lee.confirm_password(USER_PASSWORD).await;
     let r = link_unconfirmed(&mut lee, SHARED, false).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    done(&mut lee, SHARED, &r).await;
     a.confirm_password(ADMIN_PASSWORD).await;
     let r = a
         .post(
