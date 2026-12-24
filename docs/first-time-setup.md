@@ -439,7 +439,9 @@ opening a message or checking Server Settings is never removed.
   from WeMailIt itself, outside the app window, so nothing shown in the window can send
   your saved password to another server without you agreeing. If you choose Cancel,
   nothing is contacted or changed, and Server Settings says so.
-- **Appearance** has the theme and density, as in First Time Setup.
+- **Appearance** has the theme and density, as in First Time Setup. In the dark theme the
+  messages you read are dark too: WeMailIt changes the sender's colours only as far as
+  needed to keep the text readable, and leaves pictures as they are.
 
 Passwords are never written to the mail database, to logs or to error messages, and
 WeMailIt never shows a saved password.

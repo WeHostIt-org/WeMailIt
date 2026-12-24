@@ -19851,6 +19851,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "dark",
+            "in": "query",
+            "description": "The reader's theme is dark: the document is dark too, with the\nmessage's own colours changed to stay readable on it. The policy and\neverything else about the document are the same.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -20023,6 +20032,15 @@
             "name": "inside",
             "in": "query",
             "description": "Show Pictures Sent Inside: in Junk, the pictures sent inside the\nmessage are held back unless this is `true`. Remote images are never\nloaded in Junk, whatever this says.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "dark",
+            "in": "query",
+            "description": "The reader's theme is dark: the document is dark too, with the\nmessage's own colours changed to stay readable on it. The policy and\neverything else about the document are the same.",
             "required": false,
             "schema": {
               "type": "boolean"

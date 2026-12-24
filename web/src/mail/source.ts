@@ -146,8 +146,8 @@ export interface MailSource {
   /**
    * Pictures in mail (design/mockups/pictures-in-mail.html). The address of the frame
    * document as asked for: with the pictures Load Images fetched, Show Large Pictures,
-   * Show Pictures Sent Inside (Junk). null: the source cannot serve one. Sources without it
-   * show no picture actions.
+   * Show Pictures Sent Inside (Junk), for the dark theme. null: the source cannot serve
+   * one. Sources without it show no picture actions, and their frames are always light.
    */
   frameSrc?(messageId: string, options: FrameOptions): string | null;
 

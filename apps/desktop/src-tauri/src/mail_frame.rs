@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use tauri::http::{HeaderName, HeaderValue, Method, Response, StatusCode, Uri};
 use wemailit_core::frame_document::{
-    document, frame_csp_for, notice_document, problem_notice, text_document, FRAME_HEADERS,
+    document, frame_csp_for, notice_document, problem_notice, text_document, Page, FRAME_HEADERS,
 };
 use wemailit_core::pictures::FrameOptions;
 use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, MessageId};
@@ -98,16 +98,23 @@ pub const LARGE_SUFFIX: &str = "-large";
 /// it shown (Show Pictures Sent Inside; the server's `?inside=true`).
 pub const INSIDE_SUFFIX: &str = "-inside";
 
+/// The path suffix of the document for the dark theme (the server's
+/// `?dark=true`).
+pub const DARK_SUFFIX: &str = "-dark";
+
 /// The message a request asks for and how its document is wanted, or the
 /// status of its refusal: `400` for another method or a query, `404` for
 /// anything else that is not `/{messageId}` followed by none, some or all of
-/// [`IMAGES_SUFFIX`], [`LARGE_SUFFIX`] and [`INSIDE_SUFFIX`], each at most once
-/// and in that order, on the scheme's host.
+/// [`IMAGES_SUFFIX`], [`LARGE_SUFFIX`], [`INSIDE_SUFFIX`] and [`DARK_SUFFIX`],
+/// each at most once and in that order, on the scheme's host.
 ///
 /// # Errors
 ///
 /// The refusal's status.
-pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, FrameOptions), StatusCode> {
+pub fn parse_request(
+    method: &Method,
+    uri: &Uri,
+) -> Result<(MessageId, FrameOptions, Page), StatusCode> {
     if method != Method::GET || uri.query().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -123,8 +130,10 @@ pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, FrameOpti
     // From the end, in reverse order: a suffix out of order or given twice
     // leaves something that is not digits.
     let mut options = FrameOptions::default();
+    let mut dark = false;
     let mut digits = path;
     for (suffix, flag) in [
+        (DARK_SUFFIX, &mut dark),
         (INSIDE_SUFFIX, &mut options.inside),
         (LARGE_SUFFIX, &mut options.large),
         (IMAGES_SUFFIX, &mut options.with_images),
@@ -139,7 +148,7 @@ pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, FrameOpti
         && digits.bytes().all(|b| b.is_ascii_digit())
         && !digits.starts_with('0');
     match digits.parse::<i64>() {
-        Ok(id) if plain && id > 0 => Ok((MessageId(id), options)),
+        Ok(id) if plain && id > 0 => Ok((MessageId(id), options, Page::dark_if(dark))),
         _ => Err(StatusCode::NOT_FOUND),
     }
 }
@@ -190,14 +199,14 @@ pub async fn answer(
     method: &Method,
     uri: &Uri,
 ) -> Response<Vec<u8>> {
-    let (id, options) = match parse_request(method, uri) {
+    let (id, options, page) = match parse_request(method, uri) {
         Ok(request) => request,
         Err(status) => return refusal(status),
     };
     let Some(host) = host else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    let built = match tokio::time::timeout(DEADLINE, build(host, id, options)).await {
+    let built = match tokio::time::timeout(DEADLINE, build(host, id, options, page)).await {
         Ok(built) => built,
         Err(_) => Err(CommandError::new(
             504,
@@ -223,7 +232,7 @@ pub async fn answer(
             }
             let status =
                 StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            frame_response(status, notice_document(&err.message), ancestor)
+            frame_response(status, notice_document(&err.message, page), ancestor)
         }
     }
 }
@@ -235,6 +244,7 @@ async fn build(
     host: &MailHost,
     id: MessageId,
     options: FrameOptions,
+    page: Page,
 ) -> Result<String, CommandError> {
     let mail = host.mail()?;
     // The single owner-scoped lookup.
@@ -242,7 +252,7 @@ async fn build(
     let rendered = mail.render_frame_html(id, options).await;
     let notice = match rendered {
         Ok(r) => match r.outcome {
-            HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),
+            HtmlOutcome::Shown(safe) => return Ok(document(&safe.html, page)),
             HtmlOutcome::NoHtml => None,
             HtmlOutcome::NotShown(problem) => Some(problem_notice(problem)),
         },
@@ -251,7 +261,7 @@ async fn build(
         Err(e) => return Err(mail_error(&e)),
     };
     let body = mail.fetch_body(id).await.map_err(|e| mail_error(&e))?;
-    Ok(text_document(notice, body.text.as_deref()))
+    Ok(text_document(notice, body.text.as_deref(), page))
 }
 
 #[cfg(test)]
@@ -296,7 +306,21 @@ mod tests {
                     &Method::GET,
                     &uri(&format!("http://wemailit-mail.localhost/{path}"))
                 ),
-                Ok((MessageId(42), wanted)),
+                Ok((MessageId(42), wanted, Page::Light)),
+                "{path}"
+            );
+        }
+        // The dark theme's, last.
+        for (path, wanted) in [
+            ("42-dark", options(false, false, false)),
+            ("42-images-large-inside-dark", options(true, true, true)),
+        ] {
+            assert_eq!(
+                parse_request(
+                    &Method::GET,
+                    &uri(&format!("http://wemailit-mail.localhost/{path}"))
+                ),
+                Ok((MessageId(42), wanted, Page::Dark)),
                 "{path}"
             );
         }
@@ -312,6 +336,9 @@ mod tests {
             "-inside",
             "0-large",
             "42-LARGE",
+            "42-dark-images",
+            "42-dark-dark",
+            "-dark",
             "42-big",
             "42-large/",
         ] {
@@ -408,7 +435,7 @@ mod tests {
     fn documents_have_the_servers_headers_and_name_the_window_as_ancestor() {
         let res = frame_response(
             StatusCode::OK,
-            document("<p>Hi</p>"),
+            document("<p>Hi</p>", Page::Light),
             "http://tauri.localhost",
         );
         assert_eq!(res.status(), 200);
@@ -428,7 +455,7 @@ mod tests {
         assert!(!csp.contains("allow-scripts") && !csp.contains("allow-same-origin"));
         assert!(res.headers().get("x-frame-options").is_none());
         // An ancestor that is not one source is no ancestor at all.
-        let res = frame_response(StatusCode::OK, document(""), "a; script-src *");
+        let res = frame_response(StatusCode::OK, document("", Page::Light), "a; script-src *");
         let csp = res.headers()["content-security-policy"].to_str().unwrap();
         assert!(csp.contains("frame-ancestors 'none';"), "{csp}");
     }

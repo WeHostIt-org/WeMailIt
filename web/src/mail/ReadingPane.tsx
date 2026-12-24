@@ -53,6 +53,7 @@ import {
   trustedStrip,
 } from "./pictures.ts";
 import { LookAlikeNote, SenderLine } from "./SenderCard.tsx";
+import { useDarkTheme } from "../preferences/useDarkTheme.ts";
 import { givenName, useSenderFacts } from "./senderFacts.ts";
 import { useContactsNav } from "../contacts/contactsClient.ts";
 import { senderLabel } from "../contacts/names.ts";
@@ -1516,6 +1517,8 @@ function WithRemoteImages({
 }) {
   const source = useMailSource();
   const { state, shown, load } = useRemoteImages(messageId, inJunk, html.src);
+  const dark = useDarkTheme();
+  const src = source.frameSrc?.(messageId, { withImages: shown.loads > 0, dark }) ?? shown.src;
   return (
     <MessageContent
       messageId={messageId}
@@ -1535,9 +1538,9 @@ function WithRemoteImages({
         />
       }
       frame={{
-        src: shown.src,
+        src,
         title: frameTitle(sender),
-        key: `${shown.src}#${String(shown.loads)}`,
+        key: `${src}#${String(shown.loads)}`,
       }}
     />
   );
@@ -1646,7 +1649,9 @@ function PicturedContent({
   const held = inJunk && !inside;
   const shownInside = pictures.filter((p) => isShown(p, large)).length;
   const loads = shown.loads;
-  const src = source.frameSrc?.(messageId, { withImages: loads > 0, large, inside }) ?? shown.src;
+  const dark = useDarkTheme();
+  const src =
+    source.frameSrc?.(messageId, { withImages: loads > 0, large, inside, dark }) ?? shown.src;
 
   // Each picture is asked for once, for its tile and the viewer alike (each request takes one
   // of the person's two download slots). A failed one is forgotten, so it can be asked again.
@@ -2055,6 +2060,7 @@ function LoadedContent({
   const load = useCallback(() => source.getBody(messageId), [source, messageId]);
   const state = useAsync(load);
   const body = asyncValue(state);
+  const dark = useDarkTheme();
   if (state.status === "error")
     return (
       <div className="mail-body" id={bodyId}>
@@ -2101,7 +2107,10 @@ function LoadedContent({
         text=""
         attachments={body.attachments}
         note={imagesNote(html)}
-        frame={{ src: html.src, title: frameTitle(sender) }}
+        frame={{
+          src: source.frameSrc?.(messageId, { dark }) ?? html.src,
+          title: frameTitle(sender),
+        }}
       />
     );
   }
