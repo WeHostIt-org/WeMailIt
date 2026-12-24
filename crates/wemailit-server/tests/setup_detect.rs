@@ -11,7 +11,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{default_setup, TestServer};
 use serde_json::{json, Value};
-use wemailit_core::testing::{FakeContacts, FakeImap};
+use wemailit_core::testing::{closed_port, FakeContacts, FakeImap};
 use wemailit_core::TestHooks;
 use wemailit_server::mail::MailOptions;
 use wemailit_server::throttle::{Policies, Scope, WindowLimit};
@@ -53,16 +53,6 @@ async fn silent_port() -> u16 {
             open.push(tcp);
         }
     });
-    port
-}
-
-/// A port on 127.0.0.1 where nothing listens for the rest of the test run:
-/// bound, never listening, so no other test's listener can take it.
-fn held_closed_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    std::mem::forget(socket);
     port
 }
 
@@ -323,7 +313,7 @@ async fn one_detection_at_a_time() {
 fn detect_server(roots: &[Vec<u8>], imap: u16, smtp: u16, dav: u16) -> TestServer {
     let hooks = TestHooks::trust_roots(roots)
         .unwrap()
-        .with_sieve_port(held_closed_port())
+        .with_sieve_port(closed_port())
         .with_dav_port(dav)
         .with_detect_ports(imap, smtp);
     TestServer::builder()
@@ -344,7 +334,7 @@ async fn reports_what_was_found_and_what_was_not() {
             contacts.certificate_der().to_vec(),
         ],
         imap.port(),
-        held_closed_port(),
+        closed_port(),
         contacts.port(),
     );
     let mut c = s.client();
@@ -371,9 +361,9 @@ async fn nothing_listening_finds_nothing_and_setup_still_completes() {
     let other = FakeContacts::start("x@example.com", "unused-password").await;
     let s = detect_server(
         &[other.certificate_der().to_vec()],
-        held_closed_port(),
-        held_closed_port(),
-        held_closed_port(),
+        closed_port(),
+        closed_port(),
+        closed_port(),
     );
     let mut c = s.client();
     c.start_setup(&s.code()).await;
@@ -395,8 +385,8 @@ async fn an_untrusted_certificate_is_a_certificate_problem() {
     let s = detect_server(
         &[other.certificate_der().to_vec()],
         imap.port(),
-        held_closed_port(),
-        held_closed_port(),
+        closed_port(),
+        closed_port(),
     );
     let mut c = s.client();
     c.start_setup(&s.code()).await;
@@ -478,8 +468,8 @@ async fn new_outcomes_and_findings_are_in_the_wire_shape() {
     let s = detect_server(
         &[other.certificate_der().to_vec()],
         plain_port,
-        held_closed_port(),
-        held_closed_port(),
+        closed_port(),
+        closed_port(),
     );
     let mut c = s.client();
     c.start_setup(&s.code()).await;

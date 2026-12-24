@@ -8,7 +8,7 @@ use crate::config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecuri
 use crate::engine::{Engine, OwnerHandle, Scope};
 use crate::error::ErrorCode;
 use crate::filters::{FilterContent, FilterSet, FiltersSave, FiltersState, SaveOutcome};
-use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, TestCert};
+use crate::imap::fake::{closed_port, FakeConfig, FakeServer, FakeTls, TestCert};
 use crate::imap::session::Connector;
 use crate::managesieve::fake::{FakeSieve, FakeSieveConfig};
 use crate::managesieve::{ManageSieveConnector, PREVIOUS_SCRIPT, WEMAILIT_SCRIPT};
@@ -31,11 +31,6 @@ struct Setup {
     imap: FakeServer,
     sieve: FakeSieve,
     account: AccountId,
-}
-
-fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 /// An account on fake IMAP and ManageSieve servers. `policy`: the dialer of

@@ -1056,11 +1056,17 @@ async fn the_choice_decides_what_syncs_by_itself_and_the_status_says_when() {
     // Bea made no choice: she syncs as often as the server.
     assert_eq!(bea.get(STATUS).await.json()["intervalMinutes"], 1);
     // A sync of Ada's account by itself (planned before she chose) is skipped,
-    // not attempted.
+    // not attempted. Only sign-ins with her password count, accepted or not:
+    // Bea's own sync goes on every second and may sign in meanwhile.
     let ada_key = *both.iter().find(|k| **k != list[0].key).unwrap();
-    let logins = fake.logins();
+    let ada_sign_ins = || {
+        let offered = fake.passwords_offered();
+        offered.iter().filter(|p| *p == ADA_PASSWORD).count()
+    };
+    let before = ada_sign_ins();
+    assert!(before > 0, "her earlier sign-ins are counted");
     assert_eq!(host.sync(ada_key).await, Attempt::Skipped);
-    assert_eq!(fake.logins(), logins);
+    assert_eq!(ada_sign_ins(), before, "no sign-in was tried for Ada");
     // Sync pressed still works.
     let r = sync_account(&mut ada).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
