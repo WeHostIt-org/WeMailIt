@@ -105,23 +105,32 @@ async fn failures_are_uniform_for_unknown_users_and_wrong_passwords() {
 
     // Timing: unknown accounts are verified against a dummy hash, so they take about
     // as long as wrong passwords (lenient bound to stay robust on busy machines).
+    // Other work on the machine only ever adds time, so the fastest of several
+    // samples of each is compared, taken in turns. Twelve stay below the known
+    // account's budget of 20 checks from new addresses.
     let mut known = Vec::new();
     let mut unknown = Vec::new();
-    for i in 0..4 {
+    for i in 0..12 {
         let mut c = s.client();
         c.ip = format!("198.51.100.{i}:1").parse().unwrap();
-        let t = Instant::now();
-        c.login("user@example.com", &format!("Wrong-{i}-xxxxxxxx"))
-            .await;
-        known.push(t.elapsed());
-        let t = Instant::now();
-        c.login(&format!("ghost{i}@example.com"), "Wrong-xxxxxxxx")
-            .await;
-        unknown.push(t.elapsed());
+        let ghost = format!("ghost{i}@example.com");
+        let mut pair = [
+            ("user@example.com", &mut known),
+            (ghost.as_str(), &mut unknown),
+        ];
+        if i % 2 == 1 {
+            pair.reverse();
+        }
+        for (email, times) in pair {
+            let t = Instant::now();
+            let r = c.login(email, "Wrong-xxxxxxxx").await;
+            times.push(t.elapsed());
+            // A password check, not a throttle's refusal (`429`), which is quick.
+            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{email}: {}", r.body);
+            assert_eq!(r.body, wrong.body, "{email}");
+        }
     }
-    known.sort();
-    unknown.sort();
-    let (k, u) = (known[1], unknown[1]);
+    let (k, u) = (*known.iter().min().unwrap(), *unknown.iter().min().unwrap());
     assert!(u * 3 >= k && k * 3 >= u, "known {k:?} vs unknown {u:?}");
     assert!(
         u >= Duration::from_millis(1),
