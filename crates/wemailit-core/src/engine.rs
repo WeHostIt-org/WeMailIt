@@ -334,10 +334,10 @@ pub struct EngineLimits {
     /// ([`OwnerHandle::watch_inbox`]), counted apart from `max_connections`:
     /// a watcher, which holds its connection for as long as it watches, never
     /// takes one from syncs, sending or reading. Default:
-    /// [`crate::watch::MAX_WATCHERS`] (64).
+    /// [`crate::watch::MAX_WATCHERS`] (256).
     pub max_watchers: usize,
     /// Such connections per owner; at most `max_watchers`. Default:
-    /// [`crate::watch::MAX_WATCHERS_PER_OWNER`] (8).
+    /// [`crate::watch::MAX_WATCHERS_PER_OWNER`] (32).
     pub max_watchers_per_owner: usize,
     /// How long an operation waits for a free connection slot before failing as
     /// busy. Default: 10 seconds.

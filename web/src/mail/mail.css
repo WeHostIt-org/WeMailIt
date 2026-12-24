@@ -722,8 +722,8 @@
   font-size: var(--font-size-sm);
 }
 
-/* HTML mail: the server's sanitised document in a sandboxed frame. Mail is designed for
-   a light page, so the frame stays light in the dark theme too. No script sizes it: it
+/* HTML mail: the server's sanitised document in a sandboxed frame. In the
+   dark theme the server makes that document dark too. No script sizes it: it
    has a set least height, grows into the pane's free room (below), scrolls inside, and
    can be dragged taller. */
 .mail-frame {

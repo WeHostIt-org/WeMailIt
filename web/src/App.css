@@ -35,7 +35,7 @@
   margin-bottom: var(--space-4);
 }
 
-.rail-logo svg.icon {
+.rail-logo .icon {
   width: var(--avatar-sm);
   height: var(--avatar-sm);
 }
@@ -112,6 +112,11 @@
 .topbar .new-msg {
   min-width: calc(var(--folders-w) - var(--space-9));
   justify-content: center;
+}
+
+.topbar .send-receive {
+  flex: none;
+  white-space: nowrap;
 }
 
 .search-wrap {

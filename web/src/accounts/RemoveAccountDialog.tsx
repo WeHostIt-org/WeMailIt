@@ -26,7 +26,7 @@ const ITEMS: { icon: IconName; text: string; keep?: boolean }[] = [
   },
   {
     icon: "check",
-    text: "You can add the account again later. Its mail is downloaded again when you press Sync.",
+    text: "You can add the account again later. Its mail is downloaded again when you press Send And Receive.",
     keep: true,
   },
 ];

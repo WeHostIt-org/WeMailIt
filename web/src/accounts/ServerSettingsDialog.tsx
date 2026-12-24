@@ -163,7 +163,7 @@ const CONFIRM_ITEMS: { icon: IconName; text: string; keep?: boolean }[] = [
   { icon: "trash", text: "The mail downloaded to this computer for this account is removed." },
   {
     icon: "refresh",
-    text: "It is downloaded again from the new server the next time you press Sync.",
+    text: "It is downloaded again from the new server the next time you press Send And Receive.",
   },
   { icon: "check", text: "Nothing is deleted on either mail server.", keep: true },
   {

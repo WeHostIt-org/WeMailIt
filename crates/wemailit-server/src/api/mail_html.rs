@@ -67,7 +67,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use wemailit_core::frame_document::{document, notice_document, text_document, FRAME_HEADERS};
+use wemailit_core::frame_document::{
+    document, notice_document, text_document, Page, FRAME_HEADERS,
+};
 use wemailit_core::pictures::FrameOptions;
 use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, MessageId};
 
@@ -105,14 +107,14 @@ fn respond(status: StatusCode, html: String) -> Response {
 }
 
 /// An error shown inside the frame: its status, and its fixed message as text.
-fn error_document(err: AppError) -> Response {
+fn error_document(err: AppError, page: Page) -> Response {
     match err.calm() {
-        AppError::Api { status, body } => respond(status, notice_document(&body.message)),
+        AppError::Api { status, body } => respond(status, notice_document(&body.message, page)),
         AppError::Internal(err) => {
             tracing::error!(error = %format!("{err:#}"), "request failed");
             respond(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                notice_document("Something went wrong on the server."),
+                notice_document("Something went wrong on the server.", page),
             )
         }
     }
@@ -172,7 +174,15 @@ pub async fn message_document(
     Path(message): Path<String>,
     Query(query): Query<FrameQuery>,
 ) -> Response {
-    serve(&method, &headers, &mail, &message, query.options(false)).await
+    serve(
+        &method,
+        &headers,
+        &mail,
+        &message,
+        query.options(false),
+        query.page(),
+    )
+    .await
 }
 
 /// How the document is asked for (pictures in mail).
@@ -186,9 +196,17 @@ pub struct FrameQuery {
     /// message are held back unless this is `true`. Remote images are never
     /// loaded in Junk, whatever this says.
     pub inside: Option<bool>,
+    /// The reader's theme is dark: the document is dark too, with the
+    /// message's own colours changed to stay readable on it. The policy and
+    /// everything else about the document are the same.
+    pub dark: Option<bool>,
 }
 
 impl FrameQuery {
+    fn page(self) -> Page {
+        Page::dark_if(self.dark.unwrap_or(false))
+    }
+
     fn options(self, with_images: bool) -> FrameOptions {
         FrameOptions {
             with_images,
@@ -238,7 +256,15 @@ pub async fn message_document_with_images(
     Path(message): Path<String>,
     Query(query): Query<FrameQuery>,
 ) -> Response {
-    serve(&method, &headers, &mail, &message, query.options(true)).await
+    serve(
+        &method,
+        &headers,
+        &mail,
+        &message,
+        query.options(true),
+        query.page(),
+    )
+    .await
 }
 
 async fn serve(
@@ -247,6 +273,7 @@ async fn serve(
     mail: &MailAccess,
     message: &str,
     options: FrameOptions,
+    page: Page,
 ) -> Response {
     if *method == Method::HEAD {
         let mut res = Response::new(Body::empty());
@@ -263,9 +290,9 @@ async fn serve(
         )
         .into_response();
     }
-    match build(mail, message, options).await {
+    match build(mail, message, options, page).await {
         Ok(html) => respond(StatusCode::OK, html),
-        Err(err) => error_document(err),
+        Err(err) => error_document(err, page),
     }
 }
 
@@ -273,6 +300,7 @@ async fn build(
     mail: &MailAccess,
     message: &str,
     options: FrameOptions,
+    page: Page,
 ) -> Result<String, AppError> {
     let id = MessageId(parse_id(message).map_err(|_| super::mail::not_found())?);
     // The single owner-scoped lookup; also tells which account a rejected
@@ -282,7 +310,7 @@ async fn build(
     let rendered = mail.mail().render_frame_html(id, options).await;
     let notice = match rendered {
         Ok(r) => match r.outcome {
-            HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),
+            HtmlOutcome::Shown(safe) => return Ok(document(&safe.html, page)),
             HtmlOutcome::NoHtml => None,
             HtmlOutcome::NotShown(problem) => Some(problem_notice(problem)),
         },
@@ -296,7 +324,7 @@ async fn build(
         Err(e) if rejected(&e) => return Err(mail.password_rejected(summary.account_id, &e).await),
         Err(e) => return Err(mail_error(&e)),
     };
-    Ok(text_document(notice, body.text.as_deref()))
+    Ok(text_document(notice, body.text.as_deref(), page))
 }
 
 #[cfg(test)]
@@ -305,13 +333,17 @@ mod tests {
 
     #[test]
     fn text_is_escaped_and_never_markup() {
-        let doc = text_document(Some("<b>"), Some("<script>alert(1)</script> & \"x\" 'y'\0"));
+        let doc = text_document(
+            Some("<b>"),
+            Some("<script>alert(1)</script> & \"x\" 'y'\0"),
+            Page::Light,
+        );
         assert!(!doc.contains("<script"), "{doc}");
         assert!(doc.contains(
             "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot; &#39;y&#39;\u{FFFD}"
         ));
         assert!(doc.contains("<p class=\"wm-notice\">&lt;b&gt;</p>"));
-        assert!(text_document(None, None).contains("This message has no text."));
+        assert!(text_document(None, None, Page::Light).contains("This message has no text."));
     }
 
     #[test]
@@ -323,7 +355,7 @@ mod tests {
         assert!(!csp.contains("script-src"));
         assert!(!csp.contains("allow-scripts") && !csp.contains("allow-same-origin"));
         // The hash is of the exact text inside <style>.
-        let doc = document("");
+        let doc = document("", Page::Light);
         let inner = doc
             .split("<style>")
             .nth(1)
