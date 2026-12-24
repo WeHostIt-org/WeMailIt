@@ -117,6 +117,11 @@ fn change_requests() -> Vec<(Method, String, Option<Value>)> {
         ),
         (
             Method::POST,
+            format!("{lee}/link-to-me"),
+            Some(json!({ "allowed": true })),
+        ),
+        (
+            Method::POST,
             format!("{BASE}/aliases"),
             Some(json!({ "address": "jobs@example.com", "goto": ["dana@example.com"] })),
         ),
@@ -445,6 +450,10 @@ async fn every_change_route_works_and_none_deletes() {
     connect(&mut c, &fake, RW_KEY, true).await;
     fake.clear_seen();
     for (method, path, body) in change_requests() {
+        // Link To Me needs a mail server as well: tests/link_to_me.rs.
+        if path.ends_with("/link-to-me") {
+            continue;
+        }
         let r = c.send(method.clone(), &path, body.as_ref(), &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{method} {path}: {}", r.body);
     }

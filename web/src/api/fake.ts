@@ -1923,6 +1923,11 @@ export class FakeServer implements ApiClients {
           email: a.email,
           administrator: a.role === "administrator",
         })),
+      linkedMailboxes: () => this.linksState.mailboxes.filter((m) => !m.hidden),
+      useUpProof: (sessionId) => {
+        const session = [...this.sessions.values()].find((x) => x.id === sessionId);
+        if (session) session.confirmedUntil = 0;
+      },
       addPerson: (name, email) => {
         if (this.accounts.some((a) => a.email === email)) return "exists";
         this.accounts.push({
@@ -3309,6 +3314,7 @@ export class FakeServer implements ApiClients {
       ssoOn: this.signIn.sso.length > 0,
       ssoProviders: this.signIn.sso.map((p) => ({ id: p.slug, name: p.buttonName })),
       administratorsMayUseSso: this.ssoAllowAdministrators,
+      linkToMe: this.mailcowServer.mailAccountsOf(account.email),
       otherAddresses: this.accounts.filter((a) => a !== account).map((a) => a.email),
       checkLinkProof: (password, code) => this.linkProofProblem(account, password, code),
     });

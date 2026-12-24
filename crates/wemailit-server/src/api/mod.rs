@@ -61,6 +61,7 @@ pub mod error;
 pub mod extract;
 pub mod filters;
 pub mod later;
+pub mod link_to_me;
 pub mod links;
 pub mod mail;
 pub mod mail_actions;
@@ -837,6 +838,18 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
             Administrator,
             mailcow::set_app_password_state,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/link-to-me",
+            Administrator,
+            link_to_me::link_to_me,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/unlink-from-me",
+            Administrator,
+            link_to_me::unlink_from_me,
         )
         .add(
             Method::GET,
@@ -2164,6 +2177,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mailcow::set_alias_state,
         mailcow::create_app_password,
         mailcow::set_app_password_state,
+        link_to_me::link_to_me,
+        link_to_me::unlink_from_me,
         mailcow::release_quarantine,
         mailcow::retry_queue,
         mailcow::check_link,

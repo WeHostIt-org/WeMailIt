@@ -14,6 +14,7 @@ import type {
   ChangeEntry,
   KeyAccess,
   KeyRefusal,
+  LinkToMe,
   LogKind,
   MailboxState,
   MailcowAlias,
@@ -115,6 +116,10 @@ export interface MailcowPerson {
 export interface FakeMailcowHost {
   now(): number;
   people(): MailcowPerson[];
+  /** The mailboxes people linked with their password: the person's address and the mailbox. */
+  linkedMailboxes(): { owner: string; email: string }[];
+  /** Uses up the session's Confirm It Is You (Link To Me). */
+  useUpProof(sessionId: string): void;
   /** Adds a person with role User and no password; returns why not, or null. */
   addPerson(name: string, email: string): string | null;
 }
@@ -147,6 +152,16 @@ interface Box {
   messages: number;
   lastSignIn: { service: string; at: number }[];
   protocols: Protocols;
+}
+
+/** A Link To Me link: `stopped`: the mail server no longer accepts its app password. */
+interface AdministratorLink {
+  owner: string;
+  mailbox: string;
+  accountId: string;
+  linkedAt: number;
+  appPasswordId: number;
+  stopped: boolean;
 }
 
 interface Link {
@@ -186,6 +201,11 @@ export class FakeMailcow {
   linkBase: string | null = null;
   /** Tests: mailboxes Mailcow lists whose address WeMailIt cannot read (`skipped`). */
   skippedMailboxes = 0;
+  /** Tests: Link To Me's new app password is not accepted by the mail server. */
+  linkNotAccepted = false;
+  /** Tests: Link To Me answers `running` (it takes longer than the request waits). */
+  linkSlow = false;
+  readonly administratorLinks: AdministratorLink[] = [];
   /** One-time password links by token (the server keeps only a hash). */
   private readonly links = new Map<string, Link>();
   /**
@@ -533,7 +553,7 @@ export class FakeMailcow {
       case "GET overview":
         return this.read(() => this.overview());
       case "GET mailboxes":
-        return this.read(() => this.mailboxList());
+        return this.read(() => this.mailboxList(caller));
       case "GET aliases":
         return this.read(() =>
           ok({ aliases: this.aliases.map((a) => ({ ...a })), aliasDomains: 1, readAt: this.now }),
@@ -623,6 +643,11 @@ export class FakeMailcow {
               )
             : null) ?? this.withdrawLink(caller, box)
         );
+      if (method === "POST" && rest === "link-to-me")
+        return this.change(caller, () => this.linkToMe(caller, box, body));
+      // Always works: with changes off or Mailcow silent the app password stays on there.
+      if (method === "POST" && rest === "unlink-from-me")
+        return caller.recovery ? this.recoveryRefused() : this.unlinkFromMe(caller, address);
       if (method === "POST" && rest === "app-passwords")
         return this.change(caller, () => this.createAppPassword(caller, box, body));
       if (method === "POST" && parts[2] === "app-passwords" && parts[4] === "state")
@@ -1063,7 +1088,169 @@ export class FakeMailcow {
     return p ? { id: p.id, name: p.name, administrator: p.administrator } : null;
   }
 
-  private view(b: Box): MailcowMailbox {
+  /** Whose mailbox it is: the person with its address, or who linked it with its password. */
+  private personOf(address: string): MailcowPerson | undefined {
+    const people = this.host.people();
+    const linked = this.host.linkedMailboxes().find((m) => m.email.toLowerCase() === address);
+    return (
+      people.find((p) => p.email.toLowerCase() === address) ??
+      people.find((p) => p.email === linked?.owner)
+    );
+  }
+
+  private linkToMeView(caller: MailcowCaller, address: string): LinkToMe {
+    const person = this.personOf(address);
+    const links = this.administratorLinks.filter((l) => l.mailbox === address);
+    const mine = links.find((l) => l.owner === caller.email);
+    const ownLinked = this.host
+      .linkedMailboxes()
+      .some((m) => m.owner === caller.email && m.email.toLowerCase() === address);
+    const state = ownLinked
+      ? "own_linked"
+      : person?.email === caller.email
+        ? "own"
+        : mine
+          ? mine.stopped
+            ? "stopped"
+            : "linked"
+          : "none";
+    return {
+      state,
+      linkedAt: mine?.linkedAt ?? null,
+      personName: person?.name ?? null,
+      others: links
+        .filter((l) => l !== mine)
+        .map((l) => ({
+          name: this.host.people().find((p) => p.email === l.owner)?.name ?? l.owner,
+          linkedAt: l.linkedAt,
+        })),
+    };
+  }
+
+  /** Settings → Mail Accounts: `administratorMailboxes` and `openedBy` of a person. */
+  mailAccountsOf(email: string) {
+    const people = this.host.people();
+    return {
+      administratorMailboxes: this.administratorLinks
+        .filter((l) => l.owner === email)
+        .map((l) => ({
+          accountId: l.accountId,
+          email: l.mailbox,
+          personName: this.personOf(l.mailbox)?.name ?? null,
+          linkedAt: l.linkedAt,
+          passwordSaved: !l.stopped,
+        })),
+      openedBy: this.administratorLinks
+        .filter((l) => l.owner !== email && this.personOf(l.mailbox)?.email === email)
+        .map((l) => ({
+          administrator: people.find((p) => p.email === l.owner)?.name ?? l.owner,
+          email: l.mailbox,
+          linkedAt: l.linkedAt,
+        })),
+    };
+  }
+
+  private linkToMe(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
+    if (!fieldsOnly(body, ["allowed"], []) || (body.allowed ?? false) !== Boolean(body.allowed))
+      return badBody();
+    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
+    if (!box) return this.noMailbox();
+    const now = this.linkToMeView(caller, box.address);
+    if (now.state === "own" || now.state === "own_linked")
+      return err(
+        409,
+        "conflict",
+        "This is your own mailbox. Link it with its password under Settings, Mail Accounts.",
+      );
+    if (now.personName !== null && body.allowed !== true)
+      return invalid("allowed", "required", "Tick that you are allowed to open this mailbox.");
+    if (box.state !== "allowed")
+      return err(
+        409,
+        "conflict",
+        "Sign-in is blocked for this mailbox, so WeMailIt could not open it. Allow sign-in first.",
+      );
+    if (now.state === "linked")
+      return err(409, "conflict", "This mailbox is already linked to you.");
+    // One confirmation, one link.
+    this.host.useUpProof(caller.sessionId);
+    const people = this.host.people();
+    const administrator = people.find((p) => p.email === caller.email)?.name ?? caller.email;
+    const details = {
+      administrator,
+      ...(now.personName !== null ? { person: now.personName, allowed: true } : {}),
+    };
+    const action = "mailcow.mailbox.linked_to_me";
+    const list = this.appPasswords.get(box.address) ?? [];
+    const app: MailcowAppPassword = {
+      id: this.nextId++,
+      name: `WeMailIt: ${administrator} 2026-11-30 12:00:00`,
+      protocols: ["imap", "smtp", "dav", "sieve"],
+      created: "2026-11-30 12:00:00",
+      active: true,
+    };
+    const sent = this.send(caller, action, box.address, () => {
+      list.push(app);
+      this.appPasswords.set(box.address, list);
+    });
+    if (sent) return sent;
+    if (this.linkNotAccepted) {
+      app.active = false;
+      this.record(caller.email, action, {
+        target: box.address,
+        result: "failed",
+        reason: "not_accepted",
+        appPassword: "turned_off",
+        ...details,
+      });
+      return err(
+        422,
+        "mail_authentication_failed",
+        "Mailcow made the app password, but the mail server did not accept it. Nothing was kept. Mailcow may need a minute before a new app password works.",
+      );
+    }
+    const mine = this.administratorLinks.find(
+      (l) => l.owner === caller.email && l.mailbox === box.address,
+    );
+    if (mine) Object.assign(mine, { linkedAt: this.now, appPasswordId: app.id, stopped: false });
+    else
+      this.administratorLinks.push({
+        owner: caller.email,
+        mailbox: box.address,
+        accountId: String(this.nextId++),
+        linkedAt: this.now,
+        appPasswordId: app.id,
+        stopped: false,
+      });
+    this.done(caller, action, box.address, details);
+    return ok({ result: this.linkSlow ? "running" : "linked" });
+  }
+
+  private unlinkFromMe(caller: MailcowCaller, address: string): Answer {
+    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
+    const i = this.administratorLinks.findIndex(
+      (l) => l.owner === caller.email && l.mailbox === address,
+    );
+    const link = this.administratorLinks[i];
+    if (!link) return err(404, "not_found", "This mailbox is not linked to you.");
+    const person = this.personOf(address)?.name;
+    this.administratorLinks.splice(i, 1);
+    const c = this.connection;
+    const mayChange =
+      c !== null && !c.keyRefused && c.keyAccess === "read_write" && c.changesAllowed;
+    const off = mayChange && this.contact(c.key, `edit app-passwd ${address}`, true) === null;
+    const app = (this.appPasswords.get(address) ?? []).find((p) => p.id === link.appPasswordId);
+    if (off && app) app.active = false;
+    const appPassword = off ? "turned_off" : "still_on";
+    this.done(caller, "mailcow.mailbox.unlinked_from_me", address, {
+      administrator: this.host.people().find((p) => p.email === caller.email)?.name ?? caller.email,
+      appPassword,
+      ...(person === undefined ? {} : { person }),
+    });
+    return ok({ appPassword });
+  }
+
+  private view(caller: MailcowCaller, b: Box): MailcowMailbox {
     const link = [...this.links.values()].find(
       (l) => l.mailbox === b.address && !l.used && l.expiresAt > this.now,
     );
@@ -1080,12 +1267,13 @@ export class FakeMailcow {
       person: this.person(b.address),
       resetLinkExpiresAt: link ? link.expiresAt : null,
       blockedForLink: b.state === "sign_in_blocked" && this.linkBlocks.has(b.address),
+      linkToMe: this.linkToMeView(caller, b.address),
     };
   }
 
-  private mailboxList(): Answer {
+  private mailboxList(caller: MailcowCaller): Answer {
     return ok({
-      mailboxes: this.mailboxes.map((b) => this.view(b)),
+      mailboxes: this.mailboxes.map((b) => this.view(caller, b)),
       skipped: this.skippedMailboxes,
       domains: this.domains.map((d) => ({
         name: d.name,

@@ -2288,6 +2288,33 @@ describe("contract with api/openapi.json", () => {
     expect(await mailcow.setAppPasswordState("admin@example.test", 2, true)).toMatchObject({
       kind: "ok",
     });
+    // Link To Me: a shared mailbox, a person's (needs the tick) and Unlink.
+    const shared = "info@example.test";
+    expect(await mailcow.linkToMe(shared, false)).toMatchObject({
+      kind: "ok",
+      value: { result: "linked" },
+    });
+    // The confirmation is used up: the next link needs its own.
+    expect(await mailcow.linkToMe("person@example.test", true)).toEqual({
+      kind: "confirmRequired",
+    });
+    await account.confirm({ password: FAKE_ADMIN.password });
+    expect(await mailcow.linkToMe("person@example.test", false)).toMatchObject({
+      kind: "failed",
+      failure: { code: "validation_failed", fields: [{ field: "allowed" }] },
+    });
+    expect(await mailcow.linkToMe("person@example.test", true)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.mailboxes()).toMatchObject({ kind: "ok" });
+    expect((await fake.people.mailbox()).administratorMailboxes).toHaveLength(2);
+    await account.confirm({ password: FAKE_ADMIN.password });
+    expect(await mailcow.unlinkFromMe(shared)).toEqual({
+      kind: "ok",
+      value: { appPassword: "turned_off" },
+    });
+    expect(await mailcow.unlinkFromMe(shared)).toMatchObject({
+      kind: "failed",
+      failure: { code: "not_found" },
+    });
     expect(await mailcow.releaseQuarantine(1)).toMatchObject({ kind: "ok" });
     expect(await mailcow.retryQueue("4A7F21C9E3")).toMatchObject({ kind: "ok" });
     expect(await mailcow.retryQueue(null)).toMatchObject({ kind: "ok" });

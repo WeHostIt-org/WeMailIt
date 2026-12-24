@@ -74,7 +74,12 @@ pub struct McState {
     /// The aliases (the usual one first).
     pub aliases: Vec<Value>,
     next_app_password: i64,
+    /// Told the mailbox and the password (`None`: turned off) whenever an app
+    /// password changes: how a fake IMAP server learns which passwords work.
+    pub on_app_password: Option<OnAppPassword>,
 }
+
+type OnAppPassword = Box<dyn Fn(&str, Option<&str>) + Send>;
 
 pub struct FakeMailcow {
     pub port: u16,
@@ -257,6 +262,32 @@ impl FakeMailcow {
         limits: wemailit_server::mailcow_control::MailcowLimits,
     ) -> TestServer {
         self.builder().mailcow_limits(limits).build()
+    }
+
+    /// A server whose mail engine reaches `imap` when it asks this Mailcow's
+    /// host for IMAP on 993, and which accepts the app passwords made here.
+    pub fn server_with_imap(&self, imap: &Arc<wemailit_core::testing::FakeImap>) -> TestServer {
+        let accounts = imap.clone();
+        self.state.lock().unwrap().on_app_password =
+            Some(Box::new(move |user, password| match password {
+                Some(p) => accounts.add_user(user, p),
+                None => accounts.remove_user(user),
+            }));
+        let roots = [self.cert.clone(), imap.certificate_der().to_vec()];
+        let closed = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        TestServer::builder()
+            .mail(wemailit_server::mail::MailOptions {
+                test_hooks: wemailit_core::TestHooks::trust_roots(&roots)
+                    .unwrap()
+                    .with_sieve_port(closed())
+                    .with_dav_port(closed())
+                    .with_mailcow_ports(imap.port(), closed()),
+                ..wemailit_server::mail::MailOptions::default()
+            })
+            .build()
     }
 
     fn builder(&self) -> super::Builder {
@@ -541,6 +572,9 @@ fn write(s: &mut McState, path: &str, body: &Value) -> Value {
                 }
                 if let Some(on) = attr.get("active").and_then(num) {
                     p["active"] = json!(on.to_string());
+                    if let (0, Some(tell)) = (on, &s.on_app_password) {
+                        tell(attr["username"].as_str().unwrap_or_default(), None);
+                    }
                 }
             }
             success(&json!(["app_passwd_modified", ids]))
@@ -570,6 +604,12 @@ fn write(s: &mut McState, path: &str, body: &Value) -> Value {
                 p[k] = json!(i64::from(list.iter().any(|v| v.as_str() == Some(k))));
             }
             s.app_passwords.push(p);
+            if let Some(tell) = &s.on_app_password {
+                tell(
+                    body["username"].as_str().unwrap_or_default(),
+                    body["app_passwd"].as_str(),
+                );
+            }
             success(&json!(["app_passwd_added", id]))
         }
         _ => success(&json!(["ok"])),

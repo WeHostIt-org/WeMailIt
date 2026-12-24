@@ -272,6 +272,12 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   does not wait for a link or unlink running in another window; if the two meet, the
   mailbox can end up shown without a saved password, which Replace Password (or the
   next Mailbox Login) mends.
+- **Mailboxes an administrator linked with Link To Me** (see
+  [Link To Me](install.md#link-to-me)) are separate: they do not count as the person's own
+  mailbox, are listed under `administratorMailboxes`, and Replace Password and Unlink above
+  answer `409` for them. They are unlinked with
+  `POST /api/v1/admin/mailcow/mailboxes/{address}/unlink-from-me`. The person whose mailbox
+  it is sees who can open it under `openedBy`.
 - Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
   `mail.mailbox_link_refused`.
 
@@ -1647,7 +1653,7 @@ read-only.
 - Mail for people signed in with Single Sign-On who have not linked a mailbox (their
   sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
 - More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
-  usable).
+  usable). Administrators can open more with [Link To Me](install.md#link-to-me).
 - An administrator linking another person to a single sign-on identity by hand (people
   link themselves, see [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself);
   administrators can re-link people whose link was removed, see

@@ -1105,6 +1105,19 @@ Tests: `people_can_block_and_allow_sign_in`, `people_block_in_mailcow_in_each_st
 `a_change_still_running_answers_running_and_records_later`,
 `a_mixed_case_mailbox_matches_its_person`.
 
+**Link To Me** (`api/link_to_me.rs`; its module docs give the order of the steps). An
+administrator's link is a `mail_account_links` row with `linked_by` set; the queries for a
+person's own mailbox leave those rows out, and `hidden_accounts` hides them as soon as the
+person is blocked or no longer an administrator. Every app password it asks Mailcow for has a
+row in `mailbox_app_passwords`, written **before** Mailcow is asked: `asked`, `in_use`,
+`ending` (to be turned off) and `ended`. `link_to_me::tidy`, part of the housekeeping pass,
+ends the links of people who may not have them any more and turns off what is `ending` or was
+asked for more than 3 minutes ago, only while changes are allowed. Turning off is an edit to
+`active: 0`, never a delete. `tests/link_to_me.rs` runs it against the fake Mailcow together
+with the engine's fake IMAP server, which accepts exactly the app passwords made in the fake
+Mailcow (`FakeMailcow::server_with_imap`; `TestHooks::with_mailcow_ports` sends Mailcow's
+ports 993 and 587 to the fakes).
+
 **Tests never contact a real Mailcow.** `tests/common/mailcowfake.rs` is a local HTTPS
 fake (127.0.0.1 with a test certificate trusted only through the engine's dev-only
 `test-support` hooks). The web tests (`web/src/admin/mailcow/MailcowPage.test.tsx`,

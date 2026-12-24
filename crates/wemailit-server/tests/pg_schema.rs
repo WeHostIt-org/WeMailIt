@@ -30,7 +30,7 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
     assert_eq!(
-        migrations, 7,
+        migrations, 8,
         "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, passkeys, and \
          administrator password links"
     );
@@ -44,7 +44,7 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 37,
+        tables, 38,
         "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, 1 of Link Mailbox, \
          1 of Tags, 2 of passkeys (passkeys, passkey_people), 1 of password links \
          (account_password_links), and schema_version"

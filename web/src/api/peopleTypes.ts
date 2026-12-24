@@ -248,6 +248,18 @@ export interface MailboxLink {
   /** This session was signed in with the WeMailIt password. */
   canLink: boolean;
   mailboxes: LinkedMailbox[];
+  /** The mailboxes you linked as an administrator with Link To Me. */
+  administratorMailboxes: {
+    accountId: string;
+    email: string;
+    /** Whose mailbox it is; null: a shared one. */
+    personName: string | null;
+    linkedAt: number;
+    /** false: its app password no longer works. */
+    passwordSaved: boolean;
+  }[];
+  /** Administrators who can open your own mailbox. */
+  openedBy: { administrator: string; email: string; linkedAt: number }[];
 }
 
 /** The answers of Link Mailbox and Replace Password. */

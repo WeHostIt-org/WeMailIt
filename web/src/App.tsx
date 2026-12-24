@@ -439,6 +439,11 @@ export function App({
     return report;
   }, [serverSource]);
 
+  /** Link To Me added a mailbox to Mail, or Unlink took one out: every view reads again. */
+  const mailChanged = useCallback(() => {
+    setSyncRevision((n) => n + 1);
+  }, []);
+
   const signOut = useCallback(async () => {
     dropPendingReturn();
     // Recent Folders in Move To belong to the person signing out.
@@ -615,7 +620,14 @@ export function App({
             ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
               <SingleSignOnPage toast={showToast} you={user.email} recovery={user.recovery} />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
-              <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
+              <MailcowPage
+                toast={showToast}
+                onOpenPeople={openInPeople}
+                onOpenMail={() => {
+                  setPage("mail");
+                }}
+                onMailChanged={mailChanged}
+              />
             ) : page === "admin" && user.administrator && adminPage === "general" ? (
               <GeneralPage toast={showToast} />
             ) : page === "admin" && user.administrator ? (
@@ -627,7 +639,7 @@ export function App({
                 recovery={user.recovery}
               />
             ) : ownPage === "mail-accounts" ? (
-              <MailAccountsPage toast={showToast} />
+              <MailAccountsPage toast={showToast} onMailChanged={mailChanged} />
             ) : ownPage === "sign-in-methods" ? (
               <SignInMethodsPage
                 toast={showToast}

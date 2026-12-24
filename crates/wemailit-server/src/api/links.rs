@@ -137,8 +137,43 @@ pub struct MailboxLinkResponse {
     pub allowed_domains: Vec<String>,
     /// This session can link (it was signed in with the WeMailIt password).
     pub can_link: bool,
-    /// The shown mailboxes at the Mail Server (at most one for now).
+    /// The shown mailboxes at the Mail Server (at most one for now), without
+    /// those linked with Link To Me.
     pub mailboxes: Vec<LinkedMailboxView>,
+    /// The mailboxes the person linked as an administrator with Link To Me.
+    pub administrator_mailboxes: Vec<AdministratorMailboxView>,
+    /// Administrators who linked the person's own mailbox with Link To Me: they
+    /// can read it and send from it.
+    pub opened_by: Vec<OpenedByView>,
+}
+
+/// A mailbox linked with Link To Me (Administration, Mailcow).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdministratorMailboxView {
+    /// The mail account id.
+    pub account_id: String,
+    /// The mailbox address.
+    pub email: String,
+    /// Whose mailbox it is; `null` for a shared one.
+    pub person_name: Option<String>,
+    /// When it was linked.
+    pub linked_at: i64,
+    /// Its app password is stored (`false`: the mail server refused it, link it
+    /// again).
+    pub password_saved: bool,
+}
+
+/// An administrator who can open the person's mailbox.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedByView {
+    /// The administrator's name.
+    pub administrator: String,
+    /// The mailbox.
+    pub email: String,
+    /// When they linked it.
+    pub linked_at: i64,
 }
 
 /// `POST /account/mailbox`.
@@ -248,7 +283,7 @@ fn forbidden(message: &str) -> AppError {
     AppError::new(StatusCode::FORBIDDEN, ErrorCode::Forbidden, message)
 }
 
-fn conflict(message: &str) -> AppError {
+pub(super) fn conflict(message: &str) -> AppError {
     AppError::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
 }
 
@@ -302,7 +337,7 @@ fn require_standard_session(current: &CurrentSession) -> ApiResult<()> {
     }
 }
 
-fn throttle_hit(state: &AppState, scope: Scope, user: &User) -> ApiResult<()> {
+pub(super) fn throttle_hit(state: &AppState, scope: Scope, user: &User) -> ApiResult<()> {
     let limit = match scope {
         Scope::SsoSelfLink => state.throttle().policies.sso_self_link,
         _ => state.throttle().policies.mailbox_link_requests,
@@ -338,13 +373,13 @@ fn audit_self(
 /// changed right now (`AppState::linking_mailbox`): a second request of the
 /// same person waits for nothing and gets `409` instead of racing the first
 /// (two accounts for one mailbox). Freed when dropped.
-struct OwnerGuard {
+pub(super) struct OwnerGuard {
     busy: Arc<Mutex<HashSet<String>>>,
     owner: String,
 }
 
 impl OwnerGuard {
-    fn take(state: &AppState, owner: &str) -> ApiResult<Self> {
+    pub(super) fn take(state: &AppState, owner: &str) -> ApiResult<Self> {
         let busy = Arc::clone(state.linking_mailbox());
         let inserted = busy
             .lock()
@@ -424,7 +459,8 @@ fn view(
     }
 }
 
-/// The person's shown accounts at the Mail Server.
+/// The person's shown accounts at the Mail Server, without those linked with
+/// Link To Me (somebody else's mailbox).
 async fn shown_mailboxes(
     state: &AppState,
     user: &User,
@@ -450,6 +486,9 @@ async fn shown_mailboxes(
             .db()
             .call(move |c| store::links::account_link(c, &o, id))
             .await?;
+        if link.as_ref().is_some_and(|l| l.by_administrator) {
+            continue;
+        }
         out.push(view(
             user,
             id,
@@ -655,7 +694,45 @@ pub async fn get_mailbox(
         }
         None => (None, Vec::new()),
     };
+    let uid = user.id;
+    let (links, people) = state
+        .db()
+        .call(|c| {
+            Ok((
+                store::links::administrator_links(c)?,
+                store::links::people_with_mailboxes(c)?,
+            ))
+        })
+        .await?;
+    let person_of = |mailbox: &str| people.iter().find(|p| same_address(&p.mailbox, mailbox));
+    let administrator_mailboxes = links
+        .iter()
+        .filter(|l| l.user_id == uid)
+        .map(|l| AdministratorMailboxView {
+            account_id: l.account_id.to_string(),
+            email: l.mailbox.clone(),
+            person_name: person_of(&l.mailbox).map(|p| p.name.clone()),
+            linked_at: l.linked_at,
+            password_saved: facts.passwords.contains(&l.account_id),
+        })
+        .collect();
+    let opened_by = links
+        .iter()
+        .filter(|l| l.user_id != uid)
+        .filter(|l| {
+            people
+                .iter()
+                .any(|p| p.user_id == uid && same_address(&p.mailbox, &l.mailbox))
+        })
+        .map(|l| OpenedByView {
+            administrator: l.name.clone(),
+            email: l.mailbox.clone(),
+            linked_at: l.linked_at,
+        })
+        .collect();
     Ok(Json(MailboxLinkResponse {
+        administrator_mailboxes,
+        opened_by,
         address: user.email.clone(),
         administrator: user.role == Role::Administrator,
         mail_server,
@@ -913,6 +990,19 @@ async fn own_shown_account(
         .into_iter()
         .find(|a| a.id.0 == id && a.config.imap == imap)
         .ok_or_else(not_found)?;
+    let o = owner.as_str().to_owned();
+    if state
+        .db()
+        .call(move |c| store::links::account_link(c, &o, id))
+        .await?
+        .is_some_and(|l| l.by_administrator)
+    {
+        // Its app password is in Mailcow: only Link To Me's own Unlink turns
+        // it off there.
+        return Err(conflict(
+            "This mailbox was linked with Link To Me. Unlink it there.",
+        ));
+    }
     Ok((account, facts))
 }
 

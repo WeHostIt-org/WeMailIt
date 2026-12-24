@@ -68,6 +68,8 @@ const MAILCOW_ADMIN: &[(&str, &str)] = &[
         "POST",
         "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
     ),
+    ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/unlink-from-me"),
     ("GET", "/admin/mailcow/aliases"),
     ("POST", "/admin/mailcow/aliases"),
     ("PUT", "/admin/mailcow/aliases/{id}"),
@@ -886,6 +888,8 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/mailcow/mailboxes/{address}"),
     ("POST", "/admin/mailcow/mailboxes/{address}/state"),
     ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/unlink-from-me"),
     ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     (
         "POST",
@@ -1084,6 +1088,7 @@ fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
         ("POST", "/admin/mailcow/mailboxes/{address}/state") => {
             json!({ "state": "sign_in_blocked" })
         }
+        ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me") => json!({ "allowed": true }),
         ("PUT", "/admin/mailcow/mailboxes/{address}/protocols") => {
             json!({ "imap": true, "pop3": false })
         }

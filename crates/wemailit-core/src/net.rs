@@ -1045,6 +1045,11 @@ pub(crate) struct Dialer {
     /// [`Dialer::with_dav_test_port`]).
     #[cfg(any(test, feature = "test-support"))]
     dav_test_port: Option<u16>,
+    /// Where connections to Mailcow's own IMAP and SMTP ports (993 and 587)
+    /// go after every check passed (a test's listeners;
+    /// [`Dialer::with_mailcow_test_ports`]).
+    #[cfg(any(test, feature = "test-support"))]
+    mailcow_test_ports: Option<(u16, u16)>,
 }
 
 /// A dialer's policy: the one set, the public-only holds counted per host
@@ -1104,6 +1109,8 @@ impl Dialer {
             resolver: Resolver::default(),
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
+            #[cfg(any(test, feature = "test-support"))]
+            mailcow_test_ports: None,
         }
     }
 
@@ -1115,6 +1122,8 @@ impl Dialer {
             resolver,
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
+            #[cfg(any(test, feature = "test-support"))]
+            mailcow_test_ports: None,
         }
     }
 
@@ -1226,7 +1235,32 @@ impl Dialer {
     pub async fn connect(&self, host: &str, port: u16, limit: Duration) -> Result<TcpStream> {
         let deadline = Instant::now() + limit;
         let addrs = self.vet_until(host.trim(), port, deadline).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        let addrs = self.to_test_ports(addrs);
         connect_vetted(addrs, deadline).await
+    }
+
+    /// Vetted addresses on 993 or 587 with the test's ports instead, if set.
+    #[cfg(any(test, feature = "test-support"))]
+    fn to_test_ports(&self, mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+        if let Some((imap, smtp)) = self.mailcow_test_ports {
+            for a in &mut addrs {
+                match a.port() {
+                    993 => a.set_port(imap),
+                    587 => a.set_port(smtp),
+                    _ => {}
+                }
+            }
+        }
+        addrs
+    }
+
+    /// Connections to 993 and 587 go to these ports of the same, vetted host
+    /// (a test's fakes cannot listen on Mailcow's own ports).
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_mailcow_test_ports(mut self, imap: u16, smtp: u16) -> Self {
+        self.mailcow_test_ports = Some((imap, smtp));
+        self
     }
 
     /// Connects to the ManageSieve service of an account's mail server: only

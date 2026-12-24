@@ -130,6 +130,30 @@ export interface MailcowMailbox {
   resetLinkExpiresAt: number | null;
   /** Sign-in is blocked by WeMailIt for a password link (not by an administrator): a new link keeps the block and allows sign-in when used. */
   blockedForLink: boolean;
+  /** "Your Access" (Link To Me). */
+  linkToMe: LinkToMe;
+}
+
+/**
+ * How a mailbox stands to you: `own` (your address, not linked), `own_linked` (linked with
+ * its password), `linking`, `linked` (with Link To Me) or `stopped` (its app password no
+ * longer works).
+ */
+export type LinkToMeState = "none" | "own" | "own_linked" | "linking" | "linked" | "stopped";
+
+/** Wire: `LinkToMeView`. */
+export interface LinkToMe {
+  state: LinkToMeState;
+  linkedAt: number | null;
+  /** Whose mailbox it is; null: a shared one. Linking a person's needs `allowed`. */
+  personName: string | null;
+  /** Other administrators who linked it. */
+  others: { name: string; linkedAt: number }[];
+}
+
+/** Wire: `UnlinkFromMeResponse`. */
+export interface Unlinked {
+  appPassword: "turned_off" | "still_on";
 }
 
 /** Wire: `DomainChoice`. */
@@ -390,6 +414,13 @@ export interface MailcowClient {
     id: number,
     active: boolean,
   ): Promise<MailcowResult<ChangeDone>>;
+  /** Link To Me: needs its own Confirm It Is You every time. `running`: not finished yet. */
+  linkToMe(
+    address: string,
+    allowed: boolean,
+  ): Promise<MailcowResult<{ result: "linked" | "running" }>>;
+  /** Unlink a mailbox linked with Link To Me; works with changes off too. */
+  unlinkFromMe(address: string): Promise<MailcowResult<Unlinked>>;
   releaseQuarantine(id: number): Promise<MailcowResult<ChangeDone>>;
   /** One message (`queueId`), or every waiting message (null). */
   retryQueue(queueId: string | null): Promise<MailcowResult<ChangeDone>>;
@@ -614,6 +645,24 @@ export class HttpMailcowClient implements MailcowClient {
     return this.change(
       `/admin/mailcow/mailboxes/${enc(mailbox)}/app-passwords/${String(id)}/state`,
       { active },
+    );
+  }
+  linkToMe(address: string, allowed: boolean) {
+    return this.call(
+      "POST",
+      `/admin/mailcow/mailboxes/${enc(address)}/link-to-me`,
+      { allowed },
+      200,
+      (b) => shape<{ result: "linked" | "running" }>(b, "the link"),
+    );
+  }
+  unlinkFromMe(address: string) {
+    return this.call(
+      "POST",
+      `/admin/mailcow/mailboxes/${enc(address)}/unlink-from-me`,
+      undefined,
+      200,
+      (b) => shape<Unlinked>(b, "the unlink"),
     );
   }
   releaseQuarantine(id: number) {

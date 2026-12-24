@@ -512,7 +512,7 @@ fn float(v: Option<&Value>) -> Option<f64> {
 /// Invisible formatting characters that can make text look like something else
 /// (direction overrides and isolates, zero-width characters, the byte order
 /// mark, the soft hyphen).
-fn is_format(c: char) -> bool {
+pub(crate) fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

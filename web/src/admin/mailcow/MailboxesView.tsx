@@ -36,6 +36,7 @@ import {
   TurnOffMailboxDialog,
 } from "./MailboxDialogs.tsx";
 import { ShownOnceDialog } from "./Dialog.tsx";
+import { LinkingDialog, LinkToMeDialog, UnlinkFromMeDialog, YourAccess } from "./LinkToMe.tsx";
 import {
   CardFoot,
   CardHead,
@@ -55,6 +56,8 @@ import {
   bytes,
   clock,
   firstName,
+  isLinkedToMe,
+  modeOf,
   passwordLink,
   percent,
   PROTOCOLS,
@@ -64,10 +67,11 @@ import {
   when,
 } from "./text.ts";
 
-type Filter = "all" | "blocked" | "off" | "quota";
+type Filter = "all" | "mine" | "blocked" | "off" | "quota";
 
 const FILTERS: { f: Filter; label: string }[] = [
   { f: "all", label: "All" },
+  { f: "mine", label: "Linked To You" },
   { f: "blocked", label: "Sign-In Blocked" },
   { f: "off", label: "Turned Off" },
   { f: "quota", label: "Near Quota" },
@@ -82,11 +86,12 @@ function colour(address: string): 1 | 2 | 3 | 4 | 5 {
 /** From this much of its quota a mailbox is near it, as the filter and the bar say. */
 const NEAR_QUOTA_PERCENT = 90;
 
-/** What stands out about a mailbox: turned off or blocked, and near its quota. */
+/** What stands out about a mailbox: linked to you, turned off or blocked, near its quota. */
 function StateTags({ box }: { box: MailcowMailbox }) {
   const t = STATE_TAG[box.state];
   return (
     <>
+      {isLinkedToMe(box) && <span className="tag tag-accent">Linked To You</span>}
       {t && <span className={`tag ${t.kind}`}>{t.text}</span>}
       {percent(box.usedBytes, box.quotaBytes) >= NEAR_QUOTA_PERCENT && (
         <span className="tag tag-warn">Near Quota</span>
@@ -111,6 +116,9 @@ type Dialog =
   | { kind: "reset" }
   | { kind: "name" }
   | { kind: "quota" }
+  | { kind: "linkToMe" }
+  | { kind: "linking"; address: string }
+  | { kind: "unlinkFromMe" }
   | {
       kind: "link";
       mailbox: MailcowMailbox | { address: string; name: string };
@@ -132,6 +140,42 @@ export function MailboxesView({ section }: { section: Section }) {
   const [selected, setSelected] = useState<string | null>(section.select);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const { setCount } = section;
+  /** Link To Me runs for these; it goes on when its dialog is closed. */
+  const [linking, setLinking] = useState<string[]>([]);
+  const [linkFailures, setLinkFailures] = useState<
+    Partial<Record<string, { failure: MailcowFailure; allowed: boolean }>>
+  >({});
+
+  const linkToMe = async (address: string, allowed: boolean) => {
+    setLinkFailures((all) => ({ ...all, [address]: undefined }));
+    const r = await section.changeAsking(`link ${address} to you`, async () => {
+      setLinking((all) => [...all, address]);
+      setDialog({ kind: "linking", address });
+      const answer = await section.client.linkToMe(address, allowed);
+      setLinking((all) => all.filter((a) => a !== address));
+      if (answer.kind === "confirmRequired") setDialog(null);
+      return answer;
+    });
+    // Only this link's own dialog: another may be open by now.
+    setDialog((d) => (d?.kind === "linking" && d.address === address ? null : d));
+    if (!r || r.kind === "confirmRequired") return;
+    if (r.kind === "failed") {
+      if (r.failure.code !== "mail_authentication_failed") section.noteFailure(r.failure);
+      setLinkFailures((all) => ({ ...all, [address]: { failure: r.failure, allowed } }));
+      return;
+    }
+    reload();
+    if (r.value.result === "running") {
+      section.toast(`${address} is still being linked to you. Refresh shows the result.`);
+      return;
+    }
+    section.mailChanged();
+    section.toast(
+      `Done: ${address} is linked to you. Its mail is being downloaded. Recorded under Changes.`,
+      "ok",
+      section.openMail && { label: "Open Mail", run: section.openMail },
+    );
+  };
   /**
    * In a narrow window the list and the mailbox take turns: the mailbox is open in the
    * list's place. Beside each other, this changes nothing.
@@ -178,6 +222,7 @@ export function MailboxesView({ section }: { section: Section }) {
     if (!data) return [];
     const q = search.trim().toLowerCase();
     return data.mailboxes.filter((b) => {
+      if (filter === "mine" && !isLinkedToMe(b)) return false;
       if (filter === "blocked" && b.state !== "sign_in_blocked") return false;
       if (filter === "off" && b.state !== "turned_off") return false;
       if (filter === "quota" && percent(b.usedBytes, b.quotaBytes) < NEAR_QUOTA_PERCENT)
@@ -299,6 +344,11 @@ export function MailboxesView({ section }: { section: Section }) {
                 setOpened(false);
               }}
               onDialog={openDialog}
+              linking={linking.includes(box.address)}
+              linkFailure={linkFailures[box.address]?.failure ?? null}
+              onLinkRetry={() => {
+                void linkToMe(box.address, linkFailures[box.address]?.allowed ?? false);
+              }}
               onChanged={() => {
                 setSelected(box.address);
                 reload();
@@ -321,6 +371,9 @@ export function MailboxesView({ section }: { section: Section }) {
             setDialog(null);
           }}
           onDialog={setDialog}
+          onLinkToMe={(allowed) => {
+            if (box) void linkToMe(box.address, allowed);
+          }}
           onChanged={(select) => {
             setSelected(select ?? box?.address ?? null);
             reload();
@@ -338,6 +391,7 @@ function MailboxDialogs({
   section,
   onClose,
   onDialog,
+  onLinkToMe,
   onChanged,
 }: {
   dialog: Dialog;
@@ -346,6 +400,7 @@ function MailboxDialogs({
   section: Section;
   onClose: () => void;
   onDialog: (d: Dialog) => void;
+  onLinkToMe: (allowed: boolean) => void;
   onChanged: (select?: string) => void;
 }) {
   const { client, change, toast } = section;
@@ -405,8 +460,31 @@ function MailboxDialogs({
         }}
       />
     );
+  if (dialog.kind === "linking")
+    return <LinkingDialog address={dialog.address} onClose={onClose} />;
   if (!box) return null;
   switch (dialog.kind) {
+    case "linkToMe":
+      return (
+        <LinkToMeDialog box={box} hidden={section.asking} onCancel={onClose} onLink={onLinkToMe} />
+      );
+    case "unlinkFromMe":
+      return (
+        <UnlinkFromMeDialog
+          address={box.address}
+          changesOn={!section.connection.keyRefused && modeOf(section.connection) === "rw"}
+          unlink={() =>
+            change(`unlink ${box.address} from you`, () => client.unlinkFromMe(box.address))
+          }
+          onCancel={onClose}
+          onDone={(message) => {
+            onClose();
+            onChanged();
+            section.mailChanged();
+            toast(message);
+          }}
+        />
+      );
     case "block":
       return (
         <BlockSignInDialog
@@ -522,6 +600,9 @@ function MailboxDetail({
   backRef,
   onBack,
   onDialog,
+  linking,
+  linkFailure,
+  onLinkRetry,
   onChanged,
 }: {
   box: MailcowMailbox;
@@ -530,6 +611,10 @@ function MailboxDetail({
   /** Back To Mailboxes, shown when the mailbox took the list's place. */
   onBack: () => void;
   onDialog: (d: Dialog) => void;
+  /** Link To Me is running for this mailbox. */
+  linking: boolean;
+  linkFailure: MailcowFailure | null;
+  onLinkRetry: () => void;
   onChanged: () => void;
 }) {
   const id = useId();
@@ -782,6 +867,19 @@ function MailboxDetail({
             </div>
           )}
         </div>
+        <YourAccess
+          box={box}
+          section={section}
+          linking={linking}
+          failure={linkFailure}
+          onLink={() => {
+            onDialog({ kind: "linkToMe" });
+          }}
+          onRetry={onLinkRetry}
+          onUnlink={() => {
+            onDialog({ kind: "unlinkFromMe" });
+          }}
+        />
         <div className="mc-det-sec">
           <h3>Details</h3>
           <dl className="mc-kv">

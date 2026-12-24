@@ -78,10 +78,11 @@ describe("settings: mail accounts", () => {
 
     typePassword(FAKE_LINK_PASSWORD);
     expect(await screen.findByText("Mailbox Linked. Your mail starts syncing.")).toBeVisible();
-    const linked = await screen.findByRole("region", { name: /^admin@example\.test/ });
+    const linked = await screen.findByRole("region", { name: "Your Mailbox" });
+    expect(within(linked).getByText(FAKE_ADMIN.email)).toBeVisible();
     expect(within(linked).getByText("Main Mailbox")).toBeVisible();
-    expect(within(linked).getByText("Password Saved")).toBeVisible();
-    expect(within(linked).getByText(/Never shown again/)).toBeVisible();
+    expect(within(linked).getByText("Linked")).toBeVisible();
+    expect(within(linked).getByText(/never shown again/)).toBeVisible();
     expect(screen.queryByText(FAKE_LINK_PASSWORD)).toBeNull();
     expect(fake.linksState.audit.map((a) => a.action)).toEqual(["mail.mailbox_linked"]);
   });
@@ -89,7 +90,7 @@ describe("settings: mail accounts", () => {
   it("unlinks without touching the mail server and shows the mailbox again on a new link", async () => {
     const fake = await openConfirmed();
     typePassword(FAKE_LINK_PASSWORD);
-    const linked = await screen.findByRole("region", { name: /^admin@example\.test/ });
+    const linked = await screen.findByRole("region", { name: "Your Mailbox" });
     fireEvent.click(within(linked).getByRole("button", { name: "Unlink" }));
     const dialog = await screen.findByRole("dialog", { name: `Unlink ${FAKE_ADMIN.email}?` });
     expect(within(dialog).getByText("The mail on the mail server is not touched.")).toBeVisible();
@@ -114,7 +115,7 @@ describe("settings: mail accounts", () => {
   it("replaces the password only when the mail server accepts the new one", async () => {
     const fake = await openConfirmed();
     typePassword(FAKE_LINK_PASSWORD);
-    const linked = await screen.findByRole("region", { name: /^admin@example\.test/ });
+    const linked = await screen.findByRole("region", { name: "Your Mailbox" });
     fireEvent.click(within(linked).getByRole("button", { name: "Replace Password" }));
     const dialog = await screen.findByRole("dialog", { name: "Replace Password" });
     const input = within(dialog).getByLabelText("New Mailbox Password");
@@ -158,6 +159,88 @@ describe("settings: mail accounts", () => {
       await screen.findByText(/Your administrator has not set up a mail server yet/),
     ).toBeVisible();
     expect(screen.queryByLabelText("Mailbox Password")).toBeNull();
+  });
+
+  it("lists the mailboxes you linked as administrator and unlinks one", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    const link = (mailbox: string, accountId: string) => {
+      fake.mailcowServer.administratorLinks.push({
+        owner: FAKE_ADMIN.email,
+        mailbox,
+        accountId,
+        linkedAt: Math.floor(Date.now() / 1000) - 60 * 86_400,
+        appPasswordId: 0,
+        stopped: false,
+      });
+    };
+    link("info@example.test", "901");
+    link(FAKE_USER.email, "902");
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", {
+        name: "Account Security",
+      }),
+    );
+    const nav = await screen.findByRole("navigation", { name: "Your Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    const card = await screen.findByRole("region", {
+      name: "Mailboxes You Linked As Administrator",
+    });
+    expect(within(card).getByText(/^Shared mailbox\. Linked on /)).toBeVisible();
+    expect(within(card).getByText(/can see that you have access\./)).toBeVisible();
+    // They do not take the place of your own mailbox.
+    expect(linkCard()).toBeVisible();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Unlink info@example.test" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unlink info@example.test From You?",
+    });
+    expect(
+      within(dialog).getByText(/WeMailIt turns off its app password in Mailcow/),
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unlink Mailbox" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.change(within(confirm).getByLabelText("Password"), {
+      target: { value: FAKE_ADMIN.password },
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText(
+        "Done: info@example.test is unlinked from you, and its app password is turned off in Mailcow.",
+      ),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByText("info@example.test")).toBeNull();
+    });
+    expect(screen.getByText(FAKE_USER.email)).toBeVisible();
+  });
+
+  it("tells a person which administrator can open their mailbox", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    fake.mailcowServer.administratorLinks.push({
+      owner: FAKE_ADMIN.email,
+      mailbox: FAKE_USER.email,
+      accountId: "901",
+      linkedAt: Math.floor(Date.now() / 1000) - 60 * 86_400,
+      appPasswordId: 0,
+      stopped: false,
+    });
+    await fake.auth.getSession();
+    await fake.auth.logout();
+    await fake.auth.login("local", FAKE_USER.email, FAKE_USER.password);
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_USER.name}` }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", {
+        name: "Account Security",
+      }),
+    );
+    const nav = await screen.findByRole("navigation", { name: "Your Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    expect(await screen.findByText(`${FAKE_ADMIN.name} Can Also Open This Mailbox`)).toBeVisible();
+    expect(screen.getByText(/They can read this mailbox and send from it\./)).toBeVisible();
+    expect(screen.queryByText("Mailboxes You Linked As Administrator")).toBeNull();
   });
 
   it("refuses another person's address, even with the right password", async () => {

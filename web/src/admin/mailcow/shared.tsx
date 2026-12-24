@@ -15,6 +15,7 @@ import {
   type MailcowStatus,
 } from "../../api/mailcow.ts";
 import { Icon, type IconName } from "../../ui/Icon.tsx";
+import type { ToastAction, ToastTone } from "../../twostep/useToast.tsx";
 import { failureText } from "./text.ts";
 
 export type Tab =
@@ -51,7 +52,18 @@ export interface Section {
     action: string,
     fn: () => Promise<MailcowResult<T>>,
   ) => Promise<MailcowResult<T> | null>;
-  toast: (message: string) => void;
+  /** As `change`, but asks Confirm It Is You every time (Link To Me uses it up). */
+  changeAsking: <T>(
+    action: string,
+    fn: () => Promise<MailcowResult<T>>,
+  ) => Promise<MailcowResult<T> | null>;
+  /** Confirm It Is You is open. */
+  asking: boolean;
+  toast: (message: string, tone?: ToastTone, action?: ToastAction) => void;
+  /** Opens Mail. */
+  openMail?: (() => void) | undefined;
+  /** A mailbox was added to or left your Mail. */
+  mailChanged: () => void;
   /** A read or change failed: the page notes Mailcow is down or the key was refused. */
   noteFailure: (f: MailcowFailure) => void;
   /** A read worked: Mailcow answers. */

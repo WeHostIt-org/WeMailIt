@@ -1022,6 +1022,10 @@ pub struct TestHooks {
     /// fake cannot listen on Mailcow's own ports).
     #[cfg(feature = "test-support")]
     mailcow_accounts: bool,
+    /// Mail connections to 993 and 587 go to these ports of the same host
+    /// (a test's fakes for a Mail Server set up as Mailcow).
+    #[cfg(feature = "test-support")]
+    mailcow_ports: Option<(u16, u16)>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -1104,6 +1108,7 @@ impl TestHooks {
             detect_ports: None,
             sqlite_store: None,
             mailcow_accounts: false,
+            mailcow_ports: None,
         })
     }
 
@@ -1122,6 +1127,15 @@ impl TestHooks {
     #[must_use]
     pub fn with_mailcow_accounts(mut self) -> Self {
         self.mailcow_accounts = true;
+        self
+    }
+
+    /// Mail connections to Mailcow's own ports (993 and 587) go to `imap` and
+    /// `smtp` of the same host instead: a test's local listeners for a Mail
+    /// Server set up as Mailcow. Every check is still made for 993 and 587.
+    #[must_use]
+    pub fn with_mailcow_ports(mut self, imap: u16, smtp: u16) -> Self {
+        self.mailcow_ports = Some((imap, smtp));
         self
     }
 
@@ -2713,6 +2727,11 @@ impl Engine {
                 Dialer::with_resolver(options.policy, crate::net::Resolver::Table(names))
             }
             None => Dialer::new(options.policy),
+        };
+        #[cfg(feature = "test-support")]
+        let dialer = match options.test_hooks.mailcow_ports {
+            Some((imap, smtp)) => dialer.with_mailcow_test_ports(imap, smtp),
+            None => dialer,
         };
         #[cfg(not(feature = "test-support"))]
         let dialer = Dialer::new(options.policy);
