@@ -1079,13 +1079,10 @@ export function FiltersPage({
         </p>
       ) : (
         <>
+          <p>Filters are kept in your mailbox, and no mailbox is connected to your account yet.</p>
           <p>
-            You signed in with single sign-on. These sessions cannot open mail yet, so WeMailIt
-            cannot read or change your filters either.
-          </p>
-          <p>
-            To manage filters now, sign out and sign in with your mail account (Mailbox Login), if
-            your administrator allows it.
+            If you have a WeMailIt password, sign in with it and add your mailbox in Settings, Mail
+            Accounts. Otherwise ask your administrator for help.
           </p>
         </>
       )}

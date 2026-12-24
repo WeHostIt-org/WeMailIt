@@ -26,9 +26,12 @@
 //!   administrator able to sign in: whoever blocks is one, and is not the one
 //!   blocked. Two administrators blocking each other at once: the second
 //!   transaction finds its actor blocked (or its session gone) and is refused.
-//!   This build has no other way to take sign-in or the administrator role
-//!   away, so there is no separate "last administrator" rule; one is needed
-//!   with a role change or a system actor.
+//!   Single sign-on takes the administrator role away only from those a
+//!   provider's administrators group gave it to, and they cannot block an
+//!   administrator who is not one of them ([`store::out_of_group_reach`]). So at
+//!   least one administrator of the other kind always remains, and there is no
+//!   separate "last administrator" rule; one is needed with any other role
+//!   change or a system actor.
 //! - Blocking an already blocked person is refused (`409`) and records
 //!   nothing, unless the Mailcow block is asked too.
 //! - Mailcow changes of one person run one at a time (a per-person lock: Try
@@ -825,12 +828,24 @@ fn mailbox_key(address: &str) -> String {
 
 const BLOCK_YOURSELF: &str = "You cannot block yourself. Another administrator can.";
 
-/// Why `target` cannot be blocked by `actor`, if they cannot: only themselves.
+/// Why `target` cannot be blocked by `actor`, if they cannot: themselves, and,
+/// for an administrator through a provider's group, an administrator who is not
+/// ([`store::out_of_group_reach`]).
 /// No "last administrator" rule is needed here: the actor is an administrator
 /// who can sign in (checked again inside the write transaction) and is not the
 /// target, so one always remains (see the module text).
-fn block_refusal(actor_id: i64, target: &store::User) -> Option<String> {
-    (target.id == actor_id).then(|| BLOCK_YOURSELF.to_owned())
+fn block_refusal(
+    conn: &Conn,
+    actor_id: i64,
+    target: &store::User,
+) -> anyhow::Result<Option<String>> {
+    Ok(if target.id == actor_id {
+        Some(BLOCK_YOURSELF.to_owned())
+    } else if store::out_of_group_reach(conn, actor_id, target)? {
+        Some(super::admin::OUT_OF_GROUP_REACH.to_owned())
+    } else {
+        None
+    })
 }
 
 fn person_detail(
@@ -874,7 +889,7 @@ fn person_detail(
     let block_refusal = if p.user.disabled {
         None
     } else {
-        block_refusal(you, &p.user)
+        block_refusal(conn, you, &p.user)?
     };
     Ok(PersonDetail {
         person: summary(p, mailboxes),
@@ -1493,7 +1508,7 @@ fn block_in_tx(
     let Some(target) = store::user_by_public_id(&tx, user_id)? else {
         return Ok(Err(not_found("person")));
     };
-    if let Some(why) = block_refusal(cur.session.user.id, &target) {
+    if let Some(why) = block_refusal(&tx, cur.session.user.id, &target)? {
         return Ok(Err(conflict(&why)));
     }
     let mut counts = pp::BlockCounts::default();
@@ -1834,8 +1849,10 @@ async fn mailcow_route(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
-            if block && target.id == cur.session.user.id {
-                return Ok(Err(conflict(BLOCK_YOURSELF)));
+            if block {
+                if let Some(why) = block_refusal(&tx, cur.session.user.id, &target)? {
+                    return Ok(Err(conflict(&why)));
+                }
             }
             if !block {
                 // Read in the transaction, under the person's lock: what
@@ -2019,6 +2036,14 @@ async fn change_device(
             let Some(d) = pp::device(&tx, &device_id)? else {
                 return Ok(Err(not_found("device")));
             };
+            if change != DeviceChange::Unlock {
+                let owner = store::user_by_id(&tx, d.user_id)?;
+                if let Some(owner) = owner {
+                    if store::out_of_group_reach(&tx, current.session.user.id, &owner)? {
+                        return Ok(Err(super::admin::group_administrator_refused()));
+                    }
+                }
+            }
             if change != DeviceChange::Unlink && d.unlink_requested_at.is_some() {
                 // The unlink wins at the next check-in: a lock would do nothing.
                 return Ok(Err(conflict("This device unlinks at its next check-in.")));
@@ -2086,7 +2111,7 @@ async fn change_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: already locked, or it unlinks at its next check-in", body = ApiError),
+        (status = 409, description = "`conflict`: already locked, it unlinks at its next check-in, or, as an administrator through a provider's group, it belongs to an administrator who is not", body = ApiError),
     )
 )]
 pub async fn lock_device(
@@ -2138,7 +2163,7 @@ pub async fn unlock_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: already unlinking", body = ApiError),
+        (status = 409, description = "`conflict`: already unlinking, or, as an administrator through a provider's group, it belongs to an administrator who is not", body = ApiError),
     )
 )]
 pub async fn unlink_device(

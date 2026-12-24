@@ -711,6 +711,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .add(
             Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/test",
+            Administrator,
+            sso_admin::test_provider,
+        )
+        .add(
+            Method::POST,
             "/admin/single-sign-on/providers/{providerId}/remove",
             Administrator,
             sso_admin::remove_provider,
@@ -2147,6 +2153,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::allow_relink_all,
         sso_admin::change_provider,
         sso_admin::check_provider,
+        sso_admin::test_provider,
         sso_admin::remove_provider,
         sso_admin::remove_link,
         sso_admin::add_person,

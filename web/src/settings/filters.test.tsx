@@ -668,7 +668,7 @@ describe("Settings → Filters: problem states", () => {
     const { c } = stub(new ApiError("Not allowed.", 403, "forbidden"));
     render(<FiltersPage client={c} session="single_sign_on" />);
     await screen.findByRole("heading", { name: "Filters Need Your Mail Account" });
-    expect(screen.getByText(/single sign-on/)).toBeInTheDocument();
+    expect(screen.getByText(/no mailbox is connected to your account/)).toBeInTheDocument();
   });
 
   it("the filter service failing: its own message and Try Again", async () => {

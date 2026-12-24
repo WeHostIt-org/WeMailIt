@@ -38,6 +38,7 @@ describe("sign-in page", () => {
     const sso = screen.getByRole("button", { name: "Sign In With Example SSO" });
     expect(sso).toHaveAttribute("aria-disabled", "true");
     expect(sso).toHaveAccessibleDescription("Not Available Yet");
+    expect(screen.getByText(/Single sign-on is not finished on this server/)).toBeInTheDocument();
     expect(within(form()).getByLabelText("Email Address")).toHaveAttribute(
       "autocomplete",
       "username",

@@ -501,7 +501,7 @@ export function VacationPage({
           <>
             {onSignInWithMail && (
               <button type="button" className="btn btn-primary" onClick={onSignInWithMail}>
-                Sign In With Mail Account
+                Sign Out
               </button>
             )}
             {backToMail}
@@ -517,14 +517,12 @@ export function VacationPage({
       ) : (
         <>
           <p>
-            A vacation reply is kept with your filters on the mail server and uses your mail
-            account’s password. You signed in with single sign-on, which cannot open the mail
-            server’s filter service.
+            A vacation reply is kept in your mailbox, and no mailbox is connected to your account
+            yet. Nothing has been changed.
           </p>
           <p>
-            Sign in with your mail account (Mailbox Login) to set a vacation reply, if your
-            administrator allows it. Nothing has been changed.
-            {onSignInWithMail && " Sign In With Mail Account signs you out of this session first."}
+            If you have a WeMailIt password, sign in with it and add your mailbox in Settings, Mail
+            Accounts. Otherwise ask your administrator for help.
           </p>
         </>
       )}

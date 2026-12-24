@@ -763,6 +763,7 @@ mod tests {
             two_step_setup_required: flag,
             two_step_enabled: enabled,
             provisional: false,
+            sso_admin_provider: None,
         }
     }
 
