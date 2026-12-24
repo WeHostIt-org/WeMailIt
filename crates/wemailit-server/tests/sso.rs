@@ -4848,13 +4848,7 @@ async fn a_self_link_needs_no_verified_address() {
     // After an administrator removed the link and allowed it again, it does.
     let mut a = admin(&s).await;
     a.confirm_password(ADMIN_PASSWORD).await;
-    let (provider, id) = row(&mut a, LEE).await;
-    let r = a
-        .post(
-            &format!("{PAGE}/providers/{provider}/people/{id}/remove-link"),
-            &json!({}),
-        )
-        .await;
+    let r = remove_link(&mut a, &s, LEE).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(allow(&mut a, &s, LEE).await.status, StatusCode::OK);
     let mut as_text = token(&s, "sub-lee", LEE);
