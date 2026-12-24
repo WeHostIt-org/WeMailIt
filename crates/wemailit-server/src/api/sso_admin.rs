@@ -350,6 +350,7 @@ fn page(
 ) -> anyhow::Result<SingleSignOnAdminResponse> {
     let sign_in = store::sign_in(conn)?;
     let allow_admins = sign_in.as_ref().is_some_and(|s| s.sso_allow_administrators);
+    let mail = store::sso_mail::shared(conn)?;
     let providers = store::providers(conn)?
         .into_iter()
         .map(|p| {
@@ -361,7 +362,8 @@ fn page(
                     let (user_id, linked) = (row.user.id, row.link.is_some());
                     let mut view = person_view(row, allow_admins, now);
                     if linked {
-                        view.mail = super::sso_mail::person_mail(conn, user_id, &p.public_id, now)?;
+                        view.mail =
+                            super::sso_mail::person_mail(conn, &mail, user_id, &p.public_id, now)?;
                     }
                     Ok(view)
                 })
@@ -839,6 +841,11 @@ pub struct ProviderChangeInput {
     /// the stored value. Changing it ends no connection.
     #[serde(default)]
     pub mail_access: Option<MailAccess>,
+    /// People cannot change or choose their own email address at the provider.
+    /// Must be `true` when `mailAccess` becomes `automatic`, otherwise `422`
+    /// with the field code `required`. Ignored by the check. Default `false`.
+    #[serde(default)]
+    pub mail_addresses_trusted: bool,
     /// Let administrators sign in through single sign-on. A server setting, the
     /// same for every provider.
     pub allow_administrators: bool,
@@ -935,6 +942,7 @@ fn stored_input(
             require_verified_email: p.require_verified_email,
             private_network: p.private_network,
             mail_access: Some(p.mail_access),
+            mail_addresses_trusted: false,
             version: None,
         })
         .collect();
@@ -982,6 +990,7 @@ fn changed_input(
     if body.mail_access.is_some() {
         p.mail_access = body.mail_access;
     }
+    p.mail_addresses_trusted = body.mail_addresses_trusted;
     Ok((input, index))
 }
 
@@ -1197,6 +1206,7 @@ pub async fn check_provider(
 ) -> ApiResult<Json<ProviderChangeEffects>> {
     let now = state.clock().now();
     body.client_secret = None;
+    body.mail_addresses_trusted = true;
     let effects = state
         .db()
         .call(move |c| {

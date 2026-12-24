@@ -99,20 +99,29 @@ pub(super) fn same_issuer(a: &str, b: &str) -> bool {
 
 /// Adds `resend_required` errors for existing providers whose issuer changes while
 /// no new client secret is sent: a stored secret is never sent to a new address
-/// unless the administrator enters it again.
-fn check_provider_secrets(
+/// unless the administrator enters it again. And `required` ones for those that
+/// start to connect mailboxes by themselves without the administrator's word for
+/// their addresses.
+fn check_existing_providers(
     conn: &Connection,
     errors: &mut Errors,
     cfg: &SignInConfig,
 ) -> anyhow::Result<()> {
     let stored = store::providers(conn)?;
     for (i, p) in cfg.providers.iter().enumerate() {
-        let (Some(id), None) = (&p.existing_id, &p.client_secret) else {
+        let Some(id) = &p.existing_id else {
             continue;
         };
         let Some(old) = stored.iter().find(|s| &s.public_id == id) else {
             continue;
         };
+        if mail_becomes_automatic(old, p) {
+            let field = format!("singleSignOn.providers[{i}]");
+            crate::settings::require_trusted_addresses(errors, &field, p.mail_addresses_trusted);
+        }
+        if p.client_secret.is_some() {
+            continue;
+        }
         if !same_issuer(&old.issuer, &p.issuer)
             && store::secret_exists(conn, &store::sso_secret_name(id))?
         {
@@ -350,6 +359,7 @@ pub fn apply_sign_in(
                             .map(|e| e.mail_access)
                     })
                     .unwrap_or_default(),
+                mail_automatic_since: None, // kept by the database
             },
             i64::try_from(position)?,
             now,
@@ -973,7 +983,7 @@ pub(super) fn validate_save(
         .collect();
     let mut errors = Errors::default();
     let cfg = validate_sign_in(&mut errors, "", body, mail_configured, &existing);
-    check_provider_secrets(conn, &mut errors, &cfg)?;
+    check_existing_providers(conn, &mut errors, &cfg)?;
     if errors.is_empty() {
         return Ok(Ok(cfg));
     }
@@ -1207,14 +1217,14 @@ fn record_mail_access(
             .find(|o| o.id == p.id)
             .map_or(MailAccess::default(), |o| o.mail_access);
         if p.mail_access != old {
-            audit_admin(
-                conn,
-                current,
-                ip,
-                "mailcow.mailbox_access.set",
-                serde_json::json!({ "target": p.button_name, "to": p.mail_access }),
-                now,
-            )?;
+            let mut d = serde_json::json!({
+                "target": p.button_name, "from": old, "to": p.mail_access,
+            });
+            if p.mail_access == MailAccess::Automatic {
+                // Not saved without it (`validate_save`).
+                d["addressesTrusted"] = true.into();
+            }
+            audit_admin(conn, current, ip, "mailcow.mailbox_access.set", d, now)?;
         }
     }
     Ok(())

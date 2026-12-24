@@ -602,7 +602,11 @@ export function ProviderForm({
     setErrors(NO_ERRORS);
     // `version`: the settings this form was opened with, so a change someone else saved
     // meanwhile is refused instead of overwritten.
-    const base: ProviderChange = { ...change, version: provider.version };
+    const base: ProviderChange = {
+      ...change,
+      ...(turnsAutomatic ? { mailAddressesTrusted: vouched } : {}),
+      version: provider.version,
+    };
     const sent: ProviderChange = secretOpen ? { ...base, clientSecret: secret } : base;
     setBusy(true);
     try {

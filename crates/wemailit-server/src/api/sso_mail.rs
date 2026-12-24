@@ -49,7 +49,7 @@ use super::sso_admin::SingleSignOnAdminResponse;
 use crate::mail;
 use crate::mailcow::client::MailboxState;
 use crate::mailcow::{self, Actor};
-use crate::settings::MailServer;
+use crate::settings::{MailAccess, MailServer};
 use crate::store::links::{self as slinks, LinkedBy};
 use crate::store::sso_mail::{self as smail, ConnectedBy, DisconnectedBy, Facts, Refused};
 use crate::store::{self, SessionKind, User};
@@ -61,9 +61,6 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// How long the answer of the last look in Mailcow counts, for looks nobody
 /// pressed a button for.
 const LOOK_AGAIN_SECONDS: i64 = 45;
-/// The same after Mailcow made an app password that did not work: each try makes
-/// another one.
-const TRY_AGAIN_SECONDS: i64 = 900;
 
 pub(super) const CONNECTED: &str = "mailcow.mailbox.connected";
 
@@ -78,8 +75,10 @@ pub enum SsoMailState {
     /// Nothing to say: they do not sign in with single sign-on, or they linked
     /// the mailbox with its password.
     None,
-    /// Not looked at yet: known after their next sign-in or look at Mail.
+    /// Not looked at yet: known after their next look at Mail.
     NotChecked,
+    /// Known after their next sign-in through the provider.
+    SignInAgain,
     /// Being connected now.
     Connecting,
     /// Connected.
@@ -258,7 +257,8 @@ fn state_of(f: &Facts, link: LinkNow) -> (SsoMailState, Option<String>) {
     let refused = f.allowed(ConnectedBy::Automatic).err();
     let state = match refused {
         Some(Refused::NotSignedIn) => S::NotChecked,
-        Some(Refused::Off) => S::Off,
+        Some(Refused::SignInAgain) => S::SignInAgain,
+        Some(Refused::Off | Refused::SingleSignOnOff) => S::Off,
         Some(Refused::AddressDiffers) => S::NoMailbox,
         Some(Refused::BelongsToOther | Refused::ConnectedElsewhere) => S::NotConnected,
         Some(Refused::DisconnectedByPerson | Refused::DisconnectedByAdministrator) => {
@@ -266,9 +266,9 @@ fn state_of(f: &Facts, link: LinkNow) -> (SsoMailState, Option<String>) {
         }
         Some(Refused::LinkedWithPassword) => S::None,
         None | Some(Refused::AskAnAdministrator) => {
-            return match problem.as_deref() {
-                Some(p) => (state_of_problem(p), problem),
-                None if !looked => (S::NotChecked, None),
+            return match problem.as_deref().filter(|p| !is_refusal(p)) {
+                Some(p) => (state_of_problem(p), Some(p.to_owned())),
+                None if !looked || problem.is_some() => (S::NotChecked, None),
                 // Found. Automatically: something stopped it half-way.
                 None => (S::Waiting, refused.map(|r| r.as_str().to_owned())),
             };
@@ -276,6 +276,20 @@ fn state_of(f: &Facts, link: LinkNow) -> (SsoMailState, Option<String>) {
     };
     (state, refused.map(|r| r.as_str().to_owned()))
 }
+
+/// A refusal that was remembered so that it is recorded once ([`record_refused`]).
+/// It says nothing once it does not hold any more.
+fn is_refusal(problem: &str) -> bool {
+    RECORDED.iter().any(|r| r.as_str() == problem)
+}
+
+/// The refusals worth an entry in the Changes list: somebody's address is not
+/// what it should be.
+const RECORDED: [Refused; 3] = [
+    Refused::AddressDiffers,
+    Refused::BelongsToOther,
+    Refused::ConnectedElsewhere,
+];
 
 /// The state of a remembered problem.
 fn state_of_problem(problem: &str) -> SsoMailState {
@@ -294,11 +308,12 @@ fn state_of_problem(problem: &str) -> SsoMailState {
 /// The Mail column for one person of a provider.
 pub(super) fn person_mail(
     c: &wemailit_sql::Conn,
+    shared: &smail::Shared,
     user_id: i64,
     provider_id: &str,
     now: i64,
 ) -> anyhow::Result<Option<SsoPersonMail>> {
-    let Some(f) = smail::facts(c, user_id, provider_id)? else {
+    let Some(f) = smail::facts_with(c, shared, user_id, provider_id)? else {
         return Ok(None);
     };
     let link = link_now(c, &f, now)?;
@@ -346,8 +361,12 @@ pub(super) fn person_mail(
     }))
 }
 
-/// The person's provider: the one this session signed in with, or the last one.
+/// The person's provider: the one their mailbox is connected for, else the one
+/// this session signed in with, or the last one.
 fn provider_of(c: &wemailit_sql::Conn, current: &CurrentSession) -> anyhow::Result<Option<String>> {
+    if let Some(id) = smail::live_provider(c, current.session.user.id)? {
+        return Ok(Some(id));
+    }
     if let Some(id) = current
         .session
         .method
@@ -369,7 +388,15 @@ fn own_view(
         Some(p) => smail::facts(c, user.id, &p)?,
         None => None,
     };
-    let Some(f) = facts else {
+    let known = match facts {
+        Some(f) => {
+            let link = link_now(c, &f, now)?;
+            // While Single Sign-On is off only what is connected is said.
+            (f.enabled || link != LinkNow::Nothing).then_some((f, link))
+        }
+        None => None,
+    };
+    let Some((f, link)) = known else {
         return Ok((
             SsoMailView {
                 state: SsoMailState::None,
@@ -383,7 +410,6 @@ fn own_view(
             None,
         ));
     };
-    let link = link_now(c, &f, now)?;
     let (state, _) = state_of(&f, link);
     let connected = matches!(state, SsoMailState::Connected | SsoMailState::Stopped);
     let record = f.connected.as_ref();
@@ -444,6 +470,16 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    fn new(f: &Facts, by: ConnectedBy, administrator: Option<Box<CurrentSession>>) -> Self {
+        Self {
+            provider_id: f.provider.public_id.clone(),
+            provider_slug: f.provider.slug.clone(),
+            verified: f.sign_in.as_ref().is_some_and(|s| s.email_verified),
+            by,
+            administrator,
+        }
+    }
+
     /// The audit details, without the result.
     pub(super) fn details(&self, user: &User, mailbox: &str) -> Value {
         json!({
@@ -480,7 +516,7 @@ impl Grant {
             }
         }
         let Some(f) = smail::facts(tx, user_id, &self.provider_id)? else {
-            return Ok(Some(not_allowed(Refused::NotSignedIn)));
+            return Ok(Some(not_allowed(Refused::SignInAgain)));
         };
         if !f.user.email.eq_ignore_ascii_case(mailbox) {
             return Ok(Some(not_allowed(Refused::AddressDiffers)));
@@ -501,7 +537,9 @@ impl Grant {
 /// why).
 pub(super) fn not_allowed(why: Refused) -> Failure {
     let message = match why {
-        Refused::NotSignedIn => {
+        Refused::SingleSignOnOff => "Single Sign-On is off. Turn it on first.",
+        Refused::NotSignedIn => "This person is blocked, or has not finished signing in yet.",
+        Refused::SignInAgain => {
             "This person has not signed in with this provider since mailboxes can be connected. \
              Ask them to sign in once."
         }
@@ -534,6 +572,58 @@ async fn remember(
         .await
 }
 
+/// Remembers why a try failed, and that an app password was made for nothing.
+async fn remember_failure(
+    state: &AppState,
+    user_id: i64,
+    provider_id: &str,
+    failure: &Failure,
+) -> anyhow::Result<()> {
+    let (p, now) = (provider_id.to_owned(), state.clock().now());
+    let (reason, made) = (failure.reason.clone(), failure.made);
+    state
+        .db()
+        .call(move |c| {
+            smail::set_problem(c, user_id, &p, Some(&reason), now)?;
+            if made {
+                smail::made_for_nothing(c, user_id, &p, now)?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+/// Lists a refusal under Changes: somebody's address is not what it should be.
+/// `who`: the administrator who tried; `None`, WeMailIt, and then only once until
+/// something changes.
+async fn record_refused(
+    state: &AppState,
+    f: &Facts,
+    who: Option<Actor>,
+    by: ConnectedBy,
+    why: Refused,
+) -> anyhow::Result<()> {
+    let before = f.sign_in.as_ref().and_then(|s| s.problem.as_deref());
+    if !RECORDED.contains(&why) || (who.is_none() && before == Some(why.as_str())) {
+        return Ok(());
+    }
+    let grant = Grant::new(f, by, None);
+    let mut d = grant.details(&f.user, &f.user.email);
+    d["result"] = "refused".into();
+    d["reason"] = why.as_str().into();
+    let (user_id, provider) = (f.user.id, f.provider.public_id.clone());
+    let now = state.clock().now();
+    state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            smail::set_problem(&tx, user_id, &provider, Some(why.as_str()), now)?;
+            link_to_me::audit_by(&tx, who.as_ref(), CONNECTED, d, now)?;
+            Ok(tx.commit()?)
+        })
+        .await
+}
+
 /// Ask An Administrator: only looks whether the mailbox is there.
 async fn look(state: &AppState, mailbox: &str) -> Option<String> {
     let loaded = match mailcow::load(state, false).await {
@@ -563,13 +653,7 @@ async fn connect(
     let owner = mail::owner_of(&user.public_id)?;
     let guard = OwnerGuard::take(state, owner.as_str())?;
     let provider = f.provider.public_id.clone();
-    let grant = Grant {
-        provider_id: provider.clone(),
-        provider_slug: f.provider.slug.clone(),
-        verified: f.sign_in.as_ref().is_some_and(|s| s.email_verified),
-        by,
-        administrator,
-    };
+    let grant = Grant::new(f, by, administrator);
     let (user_id, mailbox) = (user.id, user.email.clone());
     let details = grant.details(&user, &mailbox);
     let who = asked.0.clone();
@@ -587,17 +671,17 @@ async fn connect(
         Err(failure) => {
             // Recorded, but not again for every look that ends the same way.
             let before = f.sign_in.as_ref().and_then(|s| s.problem.as_deref());
-            if by != ConnectedBy::Automatic || before != Some(failure.reason.as_str()) {
+            if by != ConnectedBy::Automatic || before != Some(&*failure.reason) {
                 let mut d = details;
                 d["result"] = failure.result.into();
-                d["reason"] = failure.reason.as_str().into();
+                d["reason"] = (*failure.reason).into();
                 let now = state.clock().now();
                 state
                     .db()
                     .call(move |c| link_to_me::audit_by(c, who.as_ref(), CONNECTED, d, now))
                     .await?;
             }
-            remember(state, user_id, &provider, Some(failure.reason.clone())).await?;
+            remember_failure(state, user_id, &provider, &failure).await?;
             return Err(failure);
         }
     };
@@ -605,7 +689,7 @@ async fn connect(
     let task = state.mailcow_change_tasks().spawn(async move {
         let done = job.run().await;
         if let Err(failure) = &done {
-            if let Err(e) = remember(&st, user_id, &provider, Some(failure.reason.clone())).await {
+            if let Err(e) = remember_failure(&st, user_id, &provider, failure).await {
                 tracing::error!(error = %e, "why a mailbox was not connected could not be kept");
             }
         }
@@ -643,17 +727,22 @@ async fn try_own(
         return Ok(view);
     }
     let allowed = f.allowed(by);
-    if !matches!(allowed, Ok(()) | Err(Refused::AskAnAdministrator)) {
-        return Ok(view);
+    match allowed {
+        Ok(()) | Err(Refused::AskAnAdministrator) => {}
+        Err(why) => {
+            // Only what WeMailIt would have done by itself was refused.
+            if !pressed && f.provider.mail_access == MailAccess::Automatic {
+                record_refused(state, &f, None, by, why).await?;
+            }
+            return Ok(view);
+        }
     }
     if let (false, Some(s)) = (pressed, &f.sign_in) {
-        let wait = match s.problem.as_deref() {
-            Some("not_accepted") => TRY_AGAIN_SECONDS,
-            _ => LOOK_AGAIN_SECONDS,
-        };
-        if s.checked_at
-            .is_some_and(|at| state.clock().now() < at + wait)
-        {
+        let now = state.clock().now();
+        // A remembered refusal is no answer of Mailcow.
+        let looked = !s.problem.as_deref().is_some_and(is_refusal)
+            && s.checked_at.is_some_and(|at| now < at + LOOK_AGAIN_SECONDS);
+        if looked || (allowed.is_ok() && s.next_try_at.is_some_and(|at| now < at)) {
             return Ok(view);
         }
     }
@@ -771,7 +860,7 @@ async fn disconnect(
     let owner = mail::owner_of(&target.public_id)?;
     let _guard = OwnerGuard::take(state, owner.as_str())?;
     let now = state.clock().now();
-    let (by, user_id) = (who.clone(), target.id);
+    let (by, user_id, person) = (who.clone(), target.id, target.name.clone());
     let (accounts, mailbox, rows) = state
         .db()
         .call(move |c| {
@@ -796,7 +885,17 @@ async fn disconnect(
                     "No mailbox is connected through single sign-on.",
                 )));
             };
-            link_to_me::end_links_in_tx(&tx, Some(&by), user_id, Some(why), now)?;
+            let links = link_to_me::end_links_in_tx(&tx, Some(&by), user_id, Some(why), now)?;
+            if links == 0 {
+                // Nothing was open any more; that they cannot connect it again is new.
+                let d = json!({
+                    "target": before.mailbox,
+                    "result": "done",
+                    "person": person,
+                    "why": why,
+                });
+                link_to_me::audit_by(&tx, Some(&by), link_to_me::DISCONNECTED, d, now)?;
+            }
             let rows = slinks::open_app_passwords(&tx, user_id, &before.mailbox)?;
             tx.commit()?;
             Ok(Ok((accounts, before.mailbox, rows)))
@@ -929,7 +1028,9 @@ pub async fn connect_person(
     super::account::require_proof(&current, state.clock().now())?;
     throttle_hit(&state, Scope::MailboxLinkRequests, &current.session.user)?;
     let f = target_of(&state, &current, provider_id, user_id).await?;
-    if let Err(why) = f.allowed(ConnectedBy::Administrator) {
+    let by = ConnectedBy::Administrator;
+    if let Err(why) = f.allowed(by) {
+        record_refused(&state, &f, Some(actor(&current, ip)), by, why).await?;
         return Err(not_allowed(why).error);
     }
     connect(
@@ -937,7 +1038,7 @@ pub async fn connect_person(
         &f,
         loaded,
         (Some(actor(&current, ip)), ip),
-        ConnectedBy::Administrator,
+        by,
         Some(Box::new(current.clone())),
         answer_by,
     )
@@ -947,7 +1048,8 @@ pub async fn connect_person(
 }
 
 /// Disconnect Mailbox: the person keeps their sign-in, but has no mail. Only an
-/// administrator connects it again. No mail is deleted.
+/// administrator connects it again; for one the person disconnected, that is all
+/// that changes. Also while Single Sign-On is off. No mail is deleted.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",

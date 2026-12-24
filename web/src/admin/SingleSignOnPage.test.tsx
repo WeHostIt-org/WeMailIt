@@ -459,6 +459,27 @@ describe("administration: single sign-on", () => {
     expect(fake.ssoMail.people.get("lee.chen@example.test")?.by).toBe("administrator");
   });
 
+  it("makes a person's own disconnect final", async () => {
+    const { fake } = await openSingleSignOn({ people: "mixed" }, (f) => {
+      f.ssoMail.people.set("lee.chen@example.test", {
+        state: "disconnected",
+        reason: "disconnected_by_person",
+        by: "person",
+        at: 1,
+      });
+    });
+    const name = "Keep Mailbox Disconnected For Lee Chen";
+    fireEvent.click(within(row("Lee Chen")).getByRole("button", { name }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("dialog", {
+      name: "Keep lee.chen@example.test Disconnected?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Disconnected" }));
+    await screen.findByText(/^Done: lee.chen@example.test is disconnected/);
+    expect(fake.ssoMail.people.get("lee.chen@example.test")?.by).toBe("administrator");
+    expect(within(row("Lee Chen")).queryByRole("button", { name })).toBeNull();
+  });
+
   it("says when mailboxes cannot be connected, and opens Mailcow or the other person", async () => {
     await openSingleSignOn({ people: "mixed" }, (f) => {
       f.ssoMail.mailcow = "changes_off";

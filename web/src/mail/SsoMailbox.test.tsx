@@ -56,6 +56,14 @@ describe("mail after single sign-on without a mailbox", () => {
     });
   });
 
+  it("asks to sign in again when what the provider sent before does not count", async () => {
+    await open("automatic", (fake) => {
+      fake.ssoMail.finds.set(EMAIL, { state: "sign_in_again" });
+    });
+    await title("Sign In Again To Get Your Mail");
+    expect(screen.queryByRole("button", { name: "Check Again" })).toBeNull();
+  });
+
   it("looks again once a minute", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval"] });
     const { fake } = await open("ask");

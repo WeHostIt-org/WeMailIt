@@ -2164,6 +2164,9 @@ pub struct StoredProvider {
     pub private_network: bool,
     /// How its people get their mailbox.
     pub mail_access: MailAccess,
+    /// Since when that is [`MailAccess::Automatic`]. Kept by
+    /// [`upsert_provider`], which does not read it from here.
+    pub mail_automatic_since: Option<i64>,
 }
 
 fn enum_to_str<T: Serialize>(v: &T) -> Result<String> {
@@ -2188,7 +2191,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
     let mut stmt = conn.prepare(
         "SELECT public_id, slug, provider_type, button_name, issuer, client_id, scopes,
                 email_claim, admin_group, new_people, require_verified_email, private_network,
-                mail_access
+                mail_access, mail_automatic_since
          FROM sso_providers ORDER BY position, id",
     )?;
     let rows = stmt
@@ -2207,6 +2210,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                 r.get::<bool>(10)?,
                 r.get::<bool>(11)?,
                 r.get::<String>(12)?,
+                r.get::<Option<i64>>(13)?,
             ))
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
@@ -2231,6 +2235,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                 require_verified_email: t.10,
                 private_network: t.11,
                 mail_access: enum_from_str(&t.12)?,
+                mail_automatic_since: t.13,
             })
         })
         .collect()
@@ -2245,8 +2250,9 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
     conn.execute(
         "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
              client_id, scopes, email_claim, admin_group, new_people, require_verified_email,
-             private_network, created_at, updated_at, mail_access)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13, ?15)
+             private_network, created_at, updated_at, mail_access, mail_automatic_since)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13, ?15,
+                 CASE WHEN ?15 = 'automatic' THEN ?13::bigint END)
          ON CONFLICT (public_id) DO UPDATE SET
              position = excluded.position, provider_type = excluded.provider_type,
              button_name = excluded.button_name, issuer = excluded.issuer,
@@ -2256,6 +2262,11 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
              require_verified_email = excluded.require_verified_email,
              private_network = excluded.private_network,
              mail_access = excluded.mail_access,
+             mail_automatic_since = CASE
+                 WHEN excluded.mail_access <> 'automatic' THEN NULL
+                 WHEN sso_providers.mail_access = 'automatic'
+                     THEN sso_providers.mail_automatic_since
+                 ELSE excluded.mail_automatic_since END,
              updated_at = excluded.updated_at",
         params![
             p.public_id,
@@ -2478,7 +2489,8 @@ pub fn user_has_sso_identity(conn: &Conn, user_id: i64) -> Result<bool> {
     )?)
 }
 
-/// Moves a provider's identity links from `old_issuer` to `new_issuer`, when the
+/// Moves a provider's identity links, and the mailboxes connected for them, from
+/// `old_issuer` to `new_issuer`, when the
 /// issuer setting changed only in a way that names the same issuer (a trailing
 /// `/`). Returns how many links moved.
 ///
@@ -2505,6 +2517,12 @@ pub fn rename_sso_identity_issuer(
         "UPDATE sso_removed_identities SET issuer = ?3 WHERE provider_id = ?1 AND issuer = ?2",
         params![provider_id, old_issuer, new_issuer],
     )?;
+    for table in ["sso_mailboxes", "sso_mail_sign_ins"] {
+        conn.execute(
+            &format!("UPDATE {table} SET issuer = ?3 WHERE provider_id = ?1 AND issuer = ?2"),
+            params![provider_id, old_issuer, new_issuer],
+        )?;
+    }
     Ok(conn.execute(
         "UPDATE sso_identities SET issuer = ?3 WHERE provider_id = ?1 AND issuer = ?2",
         params![provider_id, old_issuer, new_issuer],

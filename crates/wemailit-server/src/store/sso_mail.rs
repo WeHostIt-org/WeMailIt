@@ -8,12 +8,17 @@
 //! Both run before Mailcow is asked, and again inside the transaction that
 //! records the connection: what changed in between counts.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use wemailit_sql::{params, Conn, OptionalExt};
 
 use super::{SsoIdentity, StoredProvider, User};
-use crate::mailcow::client::same_mailbox_any_form;
+use crate::mailcow::client::{mailbox_key, same_mailbox_any_form};
 use crate::settings::MailAccess;
+
+/// How long WeMailIt waits after the first app password made for nothing.
+const FIRST_WAIT_SECONDS: i64 = 900;
 
 /// Who connected a mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +93,11 @@ pub struct SignIn {
     pub problem: Option<String>,
     /// When Mailcow was last asked about it.
     pub checked_at: Option<i64>,
+    /// When the person signed in.
+    pub signed_in_at: i64,
+    /// Before this no app password is asked for by itself: the last ones were
+    /// made for nothing.
+    pub next_try_at: Option<i64>,
 }
 
 /// The mailbox connected to a person, now or before.
@@ -118,6 +128,9 @@ pub struct Connected {
 /// Everything a decision needs, for one person and one provider.
 #[derive(Debug, Clone)]
 pub struct Facts {
+    /// Single Sign-On is on. While it is off nothing is connected, but what is
+    /// connected stays, and can be disconnected.
+    pub enabled: bool,
     /// The person.
     pub user: User,
     /// The provider as it is now.
@@ -125,8 +138,13 @@ pub struct Facts {
     /// The person's last sign-in with the provider account that is linked to
     /// them now; `None` when there was none since this exists.
     pub sign_in: Option<SignIn>,
+    /// The subject of the account of `provider` that is linked to them now.
+    pub subject: Option<String>,
     /// The mailbox connected now or before.
     pub connected: Option<Connected>,
+    /// `connected` is not ended, and the provider account it was connected for
+    /// (maybe another provider's) is still linked to them.
+    pub live: bool,
     /// Another person whose mailbox the person's address is.
     pub other: Option<Other>,
     /// The person linked the mailbox themselves with its password: still
@@ -147,8 +165,13 @@ pub struct Other {
 /// audit log and of `sso_mail_sign_ins.problem`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
+    /// Single Sign-On is off.
+    SingleSignOnOff,
     /// The person is blocked, or has not finished joining.
     NotSignedIn,
+    /// They have to sign in again: nothing is known of the provider account that
+    /// is linked now, or the provider was set to Automatically after it.
+    SignInAgain,
     /// The provider sent no usable address, or another one than the person's
     /// WeMailIt address.
     AddressDiffers,
@@ -173,7 +196,9 @@ impl Refused {
     /// The reason class.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::SingleSignOnOff => "single_sign_on_off",
             Self::NotSignedIn => "not_signed_in",
+            Self::SignInAgain => "sign_in_again",
             Self::AddressDiffers => "address_differs",
             Self::BelongsToOther => "belongs_to_other",
             Self::LinkedWithPassword => "linked_with_password",
@@ -189,21 +214,21 @@ impl Refused {
 impl Facts {
     /// The connection is the one of this provider account and this mailbox.
     fn is_same(&self, c: &Connected) -> bool {
-        self.sign_in.as_ref().is_some_and(|s| {
-            c.provider_id == self.provider.public_id
-                && c.issuer == s.issuer
-                && c.client_id == s.client_id
-                && c.subject == s.subject
-                && c.mailbox.eq_ignore_ascii_case(&self.user.email)
-        })
+        c.provider_id == self.provider.public_id
+            && c.issuer == self.provider.issuer
+            && c.client_id == self.provider.client_id
+            && self.subject.as_ref() == Some(&c.subject)
+            && c.mailbox.eq_ignore_ascii_case(&self.user.email)
     }
 
-    /// Whether the mailbox is connected now, for the provider account the
-    /// person has now.
+    /// Whether the mailbox is connected now, for whichever of the person's
+    /// provider accounts.
     pub fn is_connected(&self) -> bool {
-        self.connected
-            .as_ref()
-            .is_some_and(|c| c.disconnected.is_none() && self.is_same(c))
+        self.live
+            && self
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.mailbox.eq_ignore_ascii_case(&self.user.email))
     }
 
     /// Whether `by` may connect the mailbox with the person's WeMailIt address
@@ -213,11 +238,14 @@ impl Facts {
     ///
     /// Why not.
     pub fn allowed(&self, by: ConnectedBy) -> Result<(), Refused> {
+        if !self.enabled {
+            return Err(Refused::SingleSignOnOff);
+        }
         if self.user.disabled || self.user.provisional {
             return Err(Refused::NotSignedIn);
         }
         let Some(sign_in) = &self.sign_in else {
-            return Err(Refused::NotSignedIn);
+            return Err(Refused::SignInAgain);
         };
         // Exactly the person's address, and exactly what this provider account
         // sent. Whether it is marked as verified does not matter (D3): that is
@@ -256,8 +284,17 @@ impl Facts {
             before = true;
         }
         match self.provider.mail_access {
-            MailAccess::Automatic => Ok(()),
             _ if before && by == ConnectedBy::Person => Ok(()),
+            // The administrator vouched for what the provider sends from then on.
+            MailAccess::Automatic
+                if self
+                    .provider
+                    .mail_automatic_since
+                    .is_some_and(|since| sign_in.signed_in_at >= since) =>
+            {
+                Ok(())
+            }
+            MailAccess::Automatic => Err(Refused::SignInAgain),
             MailAccess::Ask => Err(Refused::AskAnAdministrator),
             MailAccess::Off => Err(Refused::Off),
         }
@@ -265,7 +302,8 @@ impl Facts {
 }
 
 /// Remembers what the provider sent at a sign-in. `address`: normalised and
-/// ASCII, or `None`. A changed address or account forgets the last problem.
+/// ASCII, or `None`. A changed address or account forgets the last problem, but
+/// not how often Mailcow was asked for nothing.
 ///
 /// # Errors
 ///
@@ -326,6 +364,24 @@ pub fn set_problem(
     Ok(())
 }
 
+/// Counts an app password that was made for nothing: WeMailIt asks for the next
+/// one by itself only after a while, each time longer.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn made_for_nothing(conn: &Conn, user_id: i64, provider_id: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sso_mail_sign_ins
+            SET tries = tries + 1,
+                next_try_at = ?3::bigint
+                    + least(?4::bigint * (1::bigint << least(tries, 10)::int), 86400)
+          WHERE user_id = ?1 AND provider_id = ?2",
+        params![user_id, provider_id, now, FIRST_WAIT_SECONDS],
+    )?;
+    Ok(())
+}
+
 /// The provider the person last signed in with, among those whose account is
 /// linked to them now.
 ///
@@ -340,6 +396,25 @@ pub fn last_provider(conn: &Conn, user_id: i64) -> Result<Option<String>> {
                       ON s.user_id = i.user_id AND s.provider_id = i.provider_id
               WHERE i.user_id = ?1
               ORDER BY s.signed_in_at DESC NULLS LAST, i.id LIMIT 1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The provider the person's mailbox is connected for now.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn live_provider(conn: &Conn, user_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.provider_id FROM sso_mailboxes m
+               JOIN sso_identities i ON i.user_id = m.user_id AND i.provider_id = m.provider_id
+                    AND i.issuer = m.issuer AND i.client_id = m.client_id
+                    AND i.subject = m.subject
+              WHERE m.user_id = ?1 AND m.disconnected_at IS NULL",
             params![user_id],
             |r| r.get(0),
         )
@@ -384,30 +459,81 @@ pub fn connected(conn: &Conn, user_id: i64) -> Result<Option<Connected>> {
         .optional()?)
 }
 
+/// What is the same for everybody, read once for a page with many people.
+pub struct Shared {
+    enabled: bool,
+    providers: Vec<StoredProvider>,
+    /// Whose each mailbox is ([`mailbox_key`]).
+    people: HashMap<String, Vec<i64>>,
+}
+
+/// Reads [`Shared`].
+///
+/// # Errors
+///
+/// Database errors.
+pub fn shared(conn: &Conn) -> Result<Shared> {
+    let mut people: HashMap<String, Vec<i64>> = HashMap::new();
+    for p in super::links::people_with_mailboxes(conn)? {
+        people
+            .entry(mailbox_key(&p.mailbox))
+            .or_default()
+            .push(p.user_id);
+    }
+    Ok(Shared {
+        enabled: super::sign_in(conn)?.is_some_and(|s| s.sso_enabled),
+        providers: super::providers(conn)?,
+        people,
+    })
+}
+
 /// Everything a decision needs for `user_id` and the provider `provider_id`.
-/// `None` when single sign-on is off, or the person or the provider is gone.
+/// `None` when the person or the provider is gone.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn facts(conn: &Conn, user_id: i64, provider_id: &str) -> Result<Option<Facts>> {
-    if !super::sign_in(conn)?.is_some_and(|s| s.sso_enabled) {
-        return Ok(None);
-    }
+    facts_with(conn, &shared(conn)?, user_id, provider_id)
+}
+
+/// [`facts`], with what was read already.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn facts_with(
+    conn: &Conn,
+    shared: &Shared,
+    user_id: i64,
+    provider_id: &str,
+) -> Result<Option<Facts>> {
     let Some(user) = super::user_by_id(conn, user_id)? else {
         return Ok(None);
     };
-    let Some(provider) = super::providers(conn)?
-        .into_iter()
+    let Some(provider) = shared
+        .providers
+        .iter()
         .find(|p| p.public_id == provider_id)
+        .cloned()
     else {
         return Ok(None);
     };
+    let subject = conn
+        .query_row(
+            "SELECT subject FROM sso_identities
+              WHERE user_id = ?1 AND provider_id = ?2 AND issuer = ?3 AND client_id = ?4",
+            params![user_id, provider_id, provider.issuer, provider.client_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // As in `store::links::MAY_BE_SHOWN`.
+    let live = live_provider(conn, user_id)?.is_some();
     // Only of the account that is linked now, under the provider as it is now.
     let sign_in = conn
         .query_row(
             "SELECT s.issuer, s.client_id, s.subject, s.address, s.email_verified, s.problem,
-                    s.checked_at
+                    s.checked_at, s.signed_in_at, s.next_try_at
                FROM sso_mail_sign_ins s
                JOIN sso_identities i ON i.user_id = s.user_id AND i.provider_id = s.provider_id
                     AND i.issuer = s.issuer AND i.client_id = s.client_id
@@ -423,20 +549,23 @@ pub fn facts(conn: &Conn, user_id: i64, provider_id: &str) -> Result<Option<Fact
                     email_verified: r.get(4)?,
                     problem: r.get(5)?,
                     checked_at: r.get(6)?,
+                    signed_in_at: r.get(7)?,
+                    next_try_at: r.get(8)?,
                 })
             },
         )
         .optional()?;
-    let mut other = None;
-    for p in super::links::people_with_mailboxes(conn)? {
-        if p.user_id != user_id && same_mailbox_any_form(&p.mailbox, &user.email) {
-            other = super::user_by_id(conn, p.user_id)?.map(|u| Other {
-                public_id: u.public_id,
-                name: u.name,
-            });
-            break;
-        }
-    }
+    let other = match shared
+        .people
+        .get(&mailbox_key(&user.email))
+        .and_then(|ids| ids.iter().find(|id| **id != user_id))
+    {
+        Some(id) => super::user_by_id(conn, *id)?.map(|u| Other {
+            public_id: u.public_id,
+            name: u.name,
+        }),
+        None => None,
+    };
     let own_links: Vec<(String, String)> = conn.query_map(
         "SELECT email, state FROM mail_account_links
           WHERE user_id = ?1 AND linked_by = 'password'",
@@ -449,10 +578,13 @@ pub fn facts(conn: &Conn, user_id: i64, provider_id: &str) -> Result<Option<Fact
         .map(|(_, state)| state == "linked")
         .max();
     Ok(Some(Facts {
+        enabled: shared.enabled,
         connected: connected(conn, user_id)?,
+        live,
         user,
         provider,
         sign_in,
+        subject,
         other,
         own_link,
     }))
@@ -498,11 +630,17 @@ pub fn connect(
             by_name
         ],
     )?;
+    conn.execute(
+        "UPDATE sso_mail_sign_ins SET tries = 0, next_try_at = NULL WHERE user_id = ?1",
+        params![facts.user.id],
+    )?;
     set_problem(conn, facts.user.id, &facts.provider.public_id, None, now)
 }
 
 /// Ends the connection of `user_id`: its link is not allowed any more from here
-/// on. Returns whether there was one. The caller ends the link itself
+/// on. Returns whether anything changed. An administrator's word also replaces
+/// the person's own, so that they cannot connect it again. The caller ends the
+/// link itself
 /// (`api::link_to_me::end_links_in_tx`).
 ///
 /// # Errors
@@ -518,7 +656,9 @@ pub fn disconnect(
     Ok(conn.execute(
         "UPDATE sso_mailboxes
             SET disconnected_at = ?2, disconnected_by = ?3, disconnected_by_name = ?4
-          WHERE user_id = ?1 AND disconnected_at IS NULL",
+          WHERE user_id = ?1
+            AND (disconnected_at IS NULL
+                 OR (?3 = 'administrator' AND disconnected_by <> 'administrator'))",
         params![user_id, now, by.as_str(), by_name],
     )? == 1)
 }

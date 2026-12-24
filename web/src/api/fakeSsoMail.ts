@@ -71,7 +71,10 @@ export class FakeSsoMail {
 
   /** False: none is connected. */
   disconnect(email: string, by: "administrator" | "person", byName?: string): boolean {
-    if (!["connected", "stopped"].includes(this.of(email).state)) return false;
+    const was = this.of(email);
+    // An administrator also makes the person's own Disconnect final.
+    const final = by === "administrator" && was.state === "disconnected" && was.by !== by;
+    if (!["connected", "stopped"].includes(was.state) && !final) return false;
     this.people.set(email, {
       state: "disconnected",
       reason: `disconnected_by_${by}`,

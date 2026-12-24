@@ -31,6 +31,8 @@ function note(box: OwnSsoMailbox, nowMs: number): string {
         ? `You disconnected it${when}. It does not connect by itself again.`
         : `An administrator disconnected it${when}. Ask them to connect it again.`;
     }
+    case "sign_in_again":
+      return `Sign out, then sign in with ${provider} again. WeMailIt then looks for it.`;
     case "blocked":
       return "Sign-in is blocked for it on the mail server. Ask an administrator of this server.";
     default:

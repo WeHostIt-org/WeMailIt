@@ -4903,6 +4903,17 @@ export class FakeServer implements ApiClients {
         "resend_required",
         "The issuer changed. Enter the client secret again; the stored one is not sent to a new address.",
       );
+    if (
+      body.mailAccess === "automatic" &&
+      old.mailAccess !== "automatic" &&
+      body.mailAddressesTrusted !== true &&
+      !dryRun
+    )
+      field(
+        "mailAddressesTrusted",
+        "required",
+        "Confirm that people cannot change or choose their own email address there.",
+      );
     if (fields.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields });
     const next: FakeSsoProvider = {

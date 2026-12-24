@@ -259,20 +259,23 @@ pub fn same_mailbox(a: &str, b: &str) -> bool {
 /// compared as written. For refusing the administrator's own mailbox, where a
 /// match must not be missed.
 pub fn same_mailbox_any_form(a: &str, b: &str) -> bool {
-    fn ascii_form(address: &str) -> String {
-        let t = address.trim();
-        match t.rsplit_once('@') {
-            Some((local, domain)) => {
-                let domain = match url::Host::parse(domain) {
-                    Ok(url::Host::Domain(d)) => d,
-                    _ => domain.to_lowercase(),
-                };
-                format!("{}@{domain}", local.to_lowercase())
-            }
-            None => t.to_lowercase(),
+    same_mailbox(a, b) || mailbox_key(a) == mailbox_key(b)
+}
+
+/// The form in which two addresses of the same mailbox are equal
+/// ([`same_mailbox_any_form`]), to look many up in a map.
+pub fn mailbox_key(address: &str) -> String {
+    let t = address.trim();
+    match t.rsplit_once('@') {
+        Some((local, domain)) => {
+            let domain = match url::Host::parse(domain) {
+                Ok(url::Host::Domain(d)) => d,
+                _ => domain.to_lowercase(),
+            };
+            format!("{}@{domain}", local.to_lowercase())
         }
+        None => t.to_lowercase(),
     }
-    same_mailbox(a, b) || ascii_form(a) == ascii_form(b)
 }
 
 // ---------------------------------------------------------------------------

@@ -295,6 +295,11 @@ impl FakeMailcow {
             .build()
     }
 
+    /// From now on the IMAP server does not learn of app passwords made here.
+    pub fn app_passwords_do_not_work(&self) {
+        self.state.lock().unwrap().on_app_password = None;
+    }
+
     fn builder(&self) -> super::Builder {
         TestServer::builder().mail(wemailit_server::mail::MailOptions {
             test_hooks: wemailit_core::TestHooks::trust_roots(std::slice::from_ref(&self.cert))

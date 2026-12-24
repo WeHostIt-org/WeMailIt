@@ -450,7 +450,7 @@ decides:
 | Choice | What happens |
 |---|---|
 | **Ask An Administrator** (default) | The person signs in and sees that their mail waits. An administrator presses **Connect Mailbox** in People on the Single Sign-On page. |
-| **Automatically** | The mailbox is connected when the person opens Mail for the first time. |
+| **Automatically** | The mailbox is connected when the person opens Mail after signing in. Only sign-ins from the moment you choose this count. |
 | **Off** | Nobody gets a mailbox by signing in. An administrator can still connect one. |
 
 **Think before choosing Automatically.** WeMailIt then trusts every address the provider
@@ -458,6 +458,12 @@ sends, also when the provider does not mark it as verified (Authentik does not b
 Someone who can change their own email address at the provider could open a colleague's mail.
 Choose it only when people cannot change their own address there. The form asks you to tick
 that, and saving asks "Confirm It Is You".
+
+The administrator's word for that is recorded under Changes.
+
+People who signed in before you chose Automatically, or before you changed the **Email
+Claim**, have to sign in again first; Mail tells them so. What the provider sent under the
+old rule opens nothing.
 
 Which mailbox, always:
 
@@ -480,13 +486,21 @@ Accounts shows the mailbox with **Disconnect**.
 **Disconnecting.** The person (Settings → Mail Accounts) or an administrator (Single Sign-On
 page) can disconnect it. WeMailIt erases its app password and turns it off in Mailcow; no
 mail is deleted. It then does not connect by itself again. What the person disconnected they
-can connect again; what an administrator disconnected only an administrator can. The
+can connect again, unless an administrator presses **Keep Disconnected**; what an
+administrator disconnected only an administrator can. The
 connection also ends when the person is blocked, or their provider account is unlinked.
+Turning Single Sign-On off, or Connect Mailboxes to Off, ends no connection: an administrator
+can still disconnect each person.
+
+**When it does not work.** If Mailcow makes an app password that then does not work, WeMailIt
+turns it off and waits 15 minutes before it makes another by itself, each time longer, up to a
+day. **Connect Mailbox** on the Single Sign-On page does not wait.
 
 **Stopped working.** When the mail server no longer accepts the app password (turned off or
 deleted in Mailcow), Mail offers **Connect Again**, which makes a new one.
 
-Connecting, disconnecting and changing the setting are listed under Changes in
+Connecting, disconnecting, changing the setting, and an address that WeMailIt refused because
+it is somebody else's or not the one it should be, are listed under Changes in
 Administration → Mailcow. A recovery sign-in can do none of this.
 
 This has been tested against a stand-in for Mailcow, not yet against a real one.

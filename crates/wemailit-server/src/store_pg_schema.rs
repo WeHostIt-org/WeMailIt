@@ -922,7 +922,7 @@ CREATE INDEX mailbox_app_passwords_open ON mailbox_app_passwords (next_try_at)
     WHERE state IN ('asked', 'ending');
 ";
 
-/// Version 11 (its place moves while version 10 is still on another branch):
+/// Version 10:
 /// mail for people who sign in with single sign-on
 /// (design/mockups/single-sign-on-mail.html). Never a password.
 ///
@@ -931,10 +931,13 @@ CREATE INDEX mailbox_app_passwords_open ON mailbox_app_passwords (next_try_at)
 ///   Shown only while `sso_mailboxes` says so (`store::links::MAY_BE_SHOWN`).
 /// - `mailbox_app_passwords.linked_by`: for which kind of link it was made.
 /// - `sso_providers.mail_access`: `ask` (an administrator connects each
-///   mailbox), `automatic` or `off`.
+///   mailbox), `automatic` or `off`. `mail_automatic_since`: since when it is
+///   `automatic`; only sign-ins from then on connect a mailbox by themselves.
 /// - `sso_mail_sign_ins`: what a provider sent at the person's last sign-in
 ///   through it (`address`, NULL without a usable one), and how the last try to
-///   connect ended (`problem`, NULL when there was none).
+///   connect ended (`problem`, NULL when there was none). `tries` and
+///   `next_try_at`: how often Mailcow made an app password for nothing since a
+///   mailbox was last connected, and when WeMailIt may ask for another by itself.
 /// - `sso_mailboxes`: the one mailbox of a person connected this way, bound to
 ///   the provider account (`provider_id`, `issuer`, `client_id`, `subject`) it
 ///   was connected for (D6). `disconnected_by`: who ended it; NULL while it is
@@ -947,6 +950,7 @@ ALTER TABLE mailbox_app_passwords ADD COLUMN linked_by TEXT NOT NULL DEFAULT 'ad
 
 ALTER TABLE sso_providers ADD COLUMN mail_access TEXT NOT NULL DEFAULT 'ask'
     CHECK (mail_access IN ('ask', 'automatic', 'off'));
+ALTER TABLE sso_providers ADD COLUMN mail_automatic_since BIGINT;
 
 CREATE TABLE sso_mail_sign_ins (
     user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -959,8 +963,24 @@ CREATE TABLE sso_mail_sign_ins (
     signed_in_at BIGINT NOT NULL,
     problem TEXT,
     checked_at BIGINT,
+    tries BIGINT NOT NULL DEFAULT 0,
+    next_try_at BIGINT,
     PRIMARY KEY (user_id, provider_id)
 );
+
+-- An address read from another claim says nothing any more; nor does anything
+-- of a provider that is gone.
+CREATE FUNCTION sso_mail_sign_ins_forgotten() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+BEGIN
+    DELETE FROM sso_mail_sign_ins WHERE provider_id = OLD.public_id;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER sso_mail_email_claim_changed AFTER UPDATE OF email_claim ON sso_providers
+FOR EACH ROW WHEN (OLD.email_claim IS DISTINCT FROM NEW.email_claim)
+EXECUTE FUNCTION sso_mail_sign_ins_forgotten();
+CREATE TRIGGER sso_mail_provider_removed AFTER DELETE ON sso_providers
+FOR EACH ROW EXECUTE FUNCTION sso_mail_sign_ins_forgotten();
 
 CREATE TABLE sso_mailboxes (
     user_id BIGINT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
