@@ -93,8 +93,8 @@
 //!    sign-in (second step after single sign-on as the administrator chose), then
 //!    the browser goes to `/`.
 //!
-//! Every refusal sends the browser to `/?sso=failed` (the same for every cause)
-//! and is recorded as `auth.sso_refused` with a reason class.
+//! Every refusal sends the browser to `/?sso=failed` (the same for every cause,
+//! except the groups rule above, which uses [`NO_ACCESS_PATH`]) and is recorded as `auth.sso_refused` with a reason class.
 
 use axum::{
     extract::{Path, RawQuery, State},

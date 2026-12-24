@@ -369,7 +369,9 @@ authentication, or in the form when the provider lists only `client_secret_post`
    the provider is stored except the link described below.
 4. The browser goes to `/` signed in (or to the second step, see below). Anything that
    goes wrong sends it to `/?sso=failed`, and the sign-in page says "Single sign-on did
-   not work". The reason is never shown to the browser; it is in the audit log.
+   not work". The reason is never shown to the browser; it is in the audit log. The one
+   exception is "You Do Not Have Access Yet" (`/?sso=no_access`), where
+   [groups decide who gets in](#groups-decide-who-gets-in).
 
 ### Who Gets Signed In
 
@@ -455,15 +457,19 @@ verified, so new people can sign up only while **Require A Verified Email Addres
 
 **When someone leaves the group.** Providers do not tell WeMailIt, so a sign-in through
 such a provider lasts **1 day** at most instead of 7. Turning the choice on signs nobody
-out, but shortens open sessions to a day too. To end access at once, use Block in People.
+out, but shortens open sessions to a day too, and somebody waiting at the second step may
+still finish it. Changing the users group signs nobody out either: people only in the old
+group keep an open session up to a day. To end access at once, use Block in People.
 
-**What the groups do not decide:** sign-ins with a WeMailIt password (so the administrator
-from First Time Setup always gets in), and desktop apps already linked. Block stops those.
+**What the groups do not decide:** sign-ins with a WeMailIt password or its passkeys (so
+the administrator from First Time Setup always gets in), desktop apps already linked, and
+sign-ins through another provider. Block stops all of them.
 
 Linking your own account in Settings → Sign-In Methods needs one of the groups too
 (`why=no_access`). Changing the choice or the users group needs a fresh "Confirm It Is
-You". An administrator through the administrators group cannot set or change the users
-group. First Time Setup does not offer this choice.
+You". An administrator through the administrators group cannot change the choice to or
+from this one, the users group, or the issuer or client ID while groups decide. First
+Time Setup does not offer this choice.
 
 ### Administrators Group
 

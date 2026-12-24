@@ -807,8 +807,9 @@ pub struct SsoProviderInput {
     pub admin_group: Option<String>,
     /// Users group: with `newPeople` `group_members` (then required), whoever the
     /// provider says is in it can sign in with it. Compared exactly, like the
-    /// administrators group; other choices ignore it. Changing it on an existing
-    /// provider needs a fresh "Confirm It Is You".
+    /// administrators group; other choices ignore it. For an existing provider,
+    /// omit or `null` keeps the stored one and an empty string removes it.
+    /// Changing it there needs a fresh "Confirm It Is You".
     #[serde(default)]
     pub users_group: Option<String>,
     /// Default `create_automatically`. Changing it on an existing provider needs

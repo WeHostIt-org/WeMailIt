@@ -6008,10 +6008,93 @@ async fn the_users_group_is_needed_confirmed_and_not_for_group_administrators() 
     let r = edit(&mut g, |b| b["usersGroup"] = json!("mine")).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(r.code(), "conflict");
-    assert_eq!(
-        a.get(PAGE).await.json()["providers"][0]["usersGroup"],
-        USERS
-    );
+    // Nor let everyone in, on either route.
+    let r = edit(&mut g, |b| b["newPeople"] = json!("create_automatically")).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let current = g.get("/api/v1/admin/settings/sign-in").await.json();
+    for (field, value) in [
+        ("newPeople", "create_automatically"),
+        ("usersGroup", "mine"),
+    ] {
+        let mut body = sign_in_body(&current);
+        let p = &mut body["singleSignOn"]["providers"][0];
+        p["adminGroup"] = json!(GROUP);
+        p[field] = json!(value);
+        let r = g.put("/api/v1/admin/settings/sign-in", &body).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{field}: {}", r.body);
+    }
+    let p = a.get(PAGE).await.json()["providers"][0].clone();
+    assert_eq!(p["usersGroup"], USERS);
+    assert_eq!(p["newPeople"], "group_members");
+
+    // Left out, the users group stays, on either route.
+    let r = edit(&mut g, |b| b["buttonName"] = json!("Staff")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["providers"][0]["usersGroup"], USERS);
+    let mut body = sign_in_body(&a.get("/api/v1/admin/settings/sign-in").await.json());
+    body["singleSignOn"]["providers"][0]["adminGroup"] = json!(GROUP);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let p = a.get(PAGE).await.json()["providers"][0].clone();
+    assert_eq!(p["usersGroup"], USERS);
+
+    // Off by the other administrator: not theirs to turn on again.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |b| b["newPeople"] = json!("create_automatically")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = edit(&mut g, |b| b["newPeople"] = json!("group_members")).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_refusal_by_group_ends_only_what_came_through_the_provider() {
+    const ALLOWED: &str = "SELECT count(*) FROM sso_relink_allowances";
+    const ADMINS: &str = "SELECT count(*) FROM users WHERE role = 'administrator'";
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    link_administrator(&s, &idp).await;
+    let mut a = admin(&s).await;
+    let_groups_decide(&mut a).await;
+    let mut g = browser(&s, 1);
+    let spec = with_groups("sub-lee", "lee@example.net", &json!([GROUP]));
+    let r = sign_in(&mut g, &idp, spec).await;
+    assert_signed_in(&r, &g);
+    let mut c = browser(&s, 2);
+    let spec = with_groups("sub-sam", SAM, &json!([USERS]));
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+
+    // No list of groups takes the role as well; the other person stays.
+    let mut out = browser(&s, 3);
+    let r = sign_in(&mut out, &idp, Spec::person("sub-lee", "lee@example.net")).await;
+    assert_no_access(&r, &out);
+    assert_eq!(session(&mut g).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    assert_eq!(count(&s, ADMINS).await, 1);
+
+    // The administrator from setup, linked: refused here, otherwise untouched.
+    let mut out = browser(&s, 6);
+    let r = sign_in(&mut out, &idp, Spec::person("sub-dana", ADMIN_EMAIL)).await;
+    assert_no_access(&r, &out);
+    assert_eq!(a.get(PAGE).await.status, StatusCode::OK);
+    assert_eq!(count(&s, ADMINS).await, 1);
+
+    // A permission to link again is no way around the groups, and is kept.
+    remove_link(&mut a, &s, SAM).await;
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+    let mut out = browser(&s, 4);
+    let r = sign_in(&mut out, &idp, with_groups("sub-sam", SAM, &json!([]))).await;
+    assert_no_access(&r, &out);
+    assert_eq!(count(&s, ALLOWED).await, 1);
+    let mut back = browser(&s, 5);
+    let r = sign_in(
+        &mut back,
+        &idp,
+        with_groups("sub-sam", SAM, &json!([USERS])),
+    )
+    .await;
+    assert_signed_in(&r, &back);
+    assert_eq!(count(&s, ALLOWED).await, 0);
 }
 
 #[tokio::test]

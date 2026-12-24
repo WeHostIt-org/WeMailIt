@@ -196,18 +196,41 @@ fn take_changed_groups(
 /// Whether `p` is the stored provider `old` with the same administrators group
 /// from the same place: its issuer and client id.
 fn same_group_source(old: &StoredProvider, p: &SsoProvider) -> bool {
+    p.admin_group == old.admin_group && same_source(old, p)
+}
+
+/// Whether `p` is the stored provider `old` with the same issuer and client id.
+fn same_source(old: &StoredProvider, p: &SsoProvider) -> bool {
     p.existing_id.as_deref() == Some(old.public_id.as_str())
-        && p.admin_group == old.admin_group
         && p.client_id == old.client_id
         && same_issuer(&old.issuer, &p.issuer)
+}
+
+/// Whether `p` leaves it as it is whether groups decide who gets in, which
+/// group, and (when they do) who says who is in it.
+fn same_entry_by_groups(stored: &[StoredProvider], p: &SsoProvider) -> bool {
+    use crate::settings::NewPeoplePolicy::GroupMembers;
+    let decides = p.new_people == GroupMembers;
+    let old = stored
+        .iter()
+        .find(|old| p.existing_id.as_deref() == Some(old.public_id.as_str()));
+    match old {
+        Some(old) => {
+            decides == (old.new_people == GroupMembers)
+                && (p.users_group.is_none() || p.users_group == old.users_group)
+                && (!decides || same_source(old, p))
+        }
+        None => !decides && p.users_group.is_none(),
+    }
 }
 
 /// `409` when an administrator through a provider's group saves a provider that
 /// would make administrators in a new way: one added with a group, a group set or
 /// changed, or another issuer or client id for a provider with a group. Otherwise
 /// they could keep the role after they leave the group, through a provider of
-/// their own. Taking a group or a provider away is allowed. A users group is
-/// theirs neither to set nor to change.
+/// their own. Taking a group or a provider away is allowed. Whether groups decide
+/// who gets in, and the users group, are not theirs to change either
+/// ([`same_entry_by_groups`]).
 pub(super) fn refuse_new_group(
     conn: &Connection,
     actor_id: i64,
@@ -220,12 +243,7 @@ pub(super) fn refuse_new_group(
     }
     let stored = store::providers(conn)?;
     let new_group = cfg.providers.iter().any(|p| {
-        let same_users_group = p.users_group.is_none()
-            || stored.iter().any(|old| {
-                p.existing_id.as_deref() == Some(old.public_id.as_str())
-                    && p.users_group == old.users_group
-            });
-        !same_users_group
+        !same_entry_by_groups(&stored, p)
             || (p.admin_group.is_some() && !stored.iter().any(|old| same_group_source(old, p)))
     });
     Ok(new_group.then(|| {
@@ -233,8 +251,9 @@ pub(super) fn refuse_new_group(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "You are an administrator through a single sign-on group, so you cannot set or \
-             change a users group or an administrators group, or the issuer or client ID of a provider that \
-             has an administrators group. Another administrator can. Nothing was saved.",
+             change an administrators group, a users group or whether groups decide who \
+             gets in, or the issuer or client ID of a provider that uses groups. Another \
+             administrator can. Nothing was saved.",
         )
     }))
 }
@@ -842,6 +861,16 @@ pub async fn put_sign_in(
                     ErrorCode::Conflict,
                     super::sso_admin::STALE_PROVIDER,
                 )));
+            }
+            // A form that does not know the users group must not remove it.
+            let mut body = body;
+            for p in &mut body.single_sign_on.providers {
+                if p.users_group.is_none() {
+                    p.users_group = stored
+                        .iter()
+                        .find(|old| p.id.as_deref() == Some(old.public_id.as_str()))
+                        .and_then(|old| old.users_group.clone());
+                }
             }
             let cfg = match validate_save(&tx, &body)? {
                 Ok(cfg) => cfg,

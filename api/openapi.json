@@ -43734,7 +43734,7 @@
               "string",
               "null"
             ],
-            "description": "Users group: with `newPeople` `group_members` (then required), whoever the\nprovider says is in it can sign in with it. Compared exactly, like the\nadministrators group; other choices ignore it. Changing it on an existing\nprovider needs a fresh \"Confirm It Is You\"."
+            "description": "Users group: with `newPeople` `group_members` (then required), whoever the\nprovider says is in it can sign in with it. Compared exactly, like the\nadministrators group; other choices ignore it. For an existing provider,\nomit or `null` keeps the stored one and an empty string removes it.\nChanging it there needs a fresh \"Confirm It Is You\"."
           },
           "version": {
             "type": [
