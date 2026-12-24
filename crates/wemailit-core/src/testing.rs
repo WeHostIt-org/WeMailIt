@@ -21,6 +21,17 @@ use crate::engine::TestHooks;
 use crate::error::Result;
 use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Spec, TestCert};
 
+/// A port on `127.0.0.1` where nothing listens until the test process ends: it stays
+/// taken, so no other test's server can get it, and connections are refused.
+///
+/// # Panics
+///
+/// If no port can be bound.
+#[must_use]
+pub fn closed_port() -> u16 {
+    crate::imap::fake::closed_port()
+}
+
 /// A running fake IMAP server (implicit TLS on `127.0.0.1`). It stops when the
 /// test's Tokio runtime ends.
 pub struct FakeImap {

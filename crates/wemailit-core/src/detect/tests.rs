@@ -11,24 +11,13 @@ use super::{
     contacted, detect, normalise, refusal, DetectSetup, DetectTimes, Detection, Finding,
     MailcowServices, Ports, MAX_ADDRESSES,
 };
-use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, TestCert};
+use crate::imap::fake::{closed_port, FakeConfig, FakeServer, FakeTls, TestCert};
 use crate::net::{FixedDns, Resolver};
 
 const HOST: &str = "mail.example.test";
 
 fn ip(s: &str) -> IpAddr {
     s.parse().unwrap()
-}
-
-/// A port on 127.0.0.1 where nothing listens, for the whole test run: the
-/// socket stays bound (never listening), so a connection is refused and no
-/// other test's listener can get the port.
-fn closed_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    std::mem::forget(socket);
-    port
 }
 
 fn times() -> DetectTimes {

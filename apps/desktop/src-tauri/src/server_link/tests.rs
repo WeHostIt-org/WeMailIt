@@ -890,12 +890,7 @@ async fn wrong_addresses_and_server_refusals_are_explained() {
     assert_eq!(app.state().await["state"], "standalone");
     assert!(app.stored_token().is_none());
     // Nobody there.
-    let closed = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        format!("http://127.0.0.1:{port}")
-    };
+    let closed = format!("http://127.0.0.1:{}", wemailit_core::testing::closed_port());
     let err = app
         .call("link_start", json!({ "serverAddress": closed }))
         .await

@@ -2,8 +2,9 @@
 
 ## Requirements
 
-- Rust (stable). `rust-toolchain.toml` selects the channel and installs `rustfmt` and
-  `clippy` automatically through rustup.
+- Rust, through rustup. `rust-toolchain.toml` pins the exact version, for CI and the
+  Docker build too, and rustup installs it with `rustfmt` and `clippy` automatically. A
+  new Rust release changes nothing until that version is raised, in a change of its own.
 - Node.js 24 and pnpm 10 (`corepack enable` picks the version from `web/package.json`).
 - Desktop app only:
   - Windows: Microsoft Edge WebView2 (preinstalled on Windows 10/11).

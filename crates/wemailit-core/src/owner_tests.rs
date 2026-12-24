@@ -9,7 +9,7 @@ use crate::compose::{Draft, DraftLink};
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::{Engine, EngineLimits, IdempotencyKey, Operation, OwnerHandle, Scope};
 use crate::error::{Error, ErrorCode, MailError};
-use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
+use crate::imap::fake::{closed_port, FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
     Account, AccountId, ActionSelection, ConversationId, DavCollectionId, EmailAddress, FlagChange,
@@ -2866,10 +2866,7 @@ async fn the_policy_is_applied_on_every_connect() {
 #[tokio::test]
 async fn server_policy_connection_failures_look_alike() {
     // A closed port.
-    let closed = {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     // Something that is not an IMAP server.
     let garbage = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let garbage_port = garbage.local_addr().unwrap().port();
@@ -2919,10 +2916,7 @@ async fn server_policy_connection_failures_look_alike() {
 /// Under the desktop policy the message hints at the cause.
 #[tokio::test]
 async fn desktop_policy_explains_connection_failures() {
-    let closed = {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = closed_port();
     let engine = engine(EngineLimits::default());
     let err = engine
         .for_owner(alice_id())
