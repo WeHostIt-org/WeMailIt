@@ -199,6 +199,11 @@ export function failureText(f: MailcowFailure): string {
   }
 }
 
+/** Whose mail an entry is about. */
+function personOf(e: ChangeEntry): string {
+  return typeof e.details.person === "string" ? e.details.person : e.actor;
+}
+
 /** " with Lee Chen and Jamie Ross", or "" when nobody is named. */
 function listed(value: unknown, before: string): string {
   const people = Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
@@ -283,10 +288,10 @@ export function changeWhat(e: ChangeEntry): string {
       return `Stopped sharing ${target}`;
     case "mailcow.shared_mailbox.added":
       return d.result === "done"
-        ? `Added shared mailbox ${target} to their mail`
-        : `Tried to add shared mailbox ${target} to their mail`;
+        ? `Added shared mailbox ${target} for ${personOf(e)}`
+        : `Tried to add shared mailbox ${target} for ${personOf(e)}`;
     case "mailcow.shared_mailbox.unlinked":
-      return `Unlinked shared mailbox ${target} from their mail`;
+      return `Unlinked shared mailbox ${target} from ${personOf(e)}`;
     case "mailcow.app_password.created":
       return `Made an app password for ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_on":

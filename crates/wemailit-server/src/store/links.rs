@@ -32,6 +32,80 @@ impl LinkState {
     }
 }
 
+/// How a mailbox was linked: whose it is, and what keeps it linked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedBy {
+    /// With the mailbox's own password: the person's own.
+    Password,
+    /// Link To Me: somebody else's, for an administrator.
+    Administrator,
+    /// Because of the person's single sign-on account: their own.
+    SingleSignOn,
+    /// A shared mailbox an administrator picked the person for: nobody's own.
+    Shared,
+}
+
+impl LinkedBy {
+    /// The stored value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Administrator => "administrator",
+            Self::SingleSignOn => "single_sign_on",
+            Self::Shared => "shared",
+        }
+    }
+
+    /// From the stored value.
+    ///
+    /// # Errors
+    ///
+    /// A value this version does not know.
+    pub fn of(s: &str) -> Result<Self> {
+        Ok(match s {
+            "password" => Self::Password,
+            "administrator" => Self::Administrator,
+            "single_sign_on" => Self::SingleSignOn,
+            "shared" => Self::Shared,
+            other => anyhow::bail!("unknown kind of mailbox link {other:?}"),
+        })
+    }
+
+    /// Through an app password WeMailIt made in Mailcow, which has to be turned
+    /// off there when the link ends.
+    pub fn through_app_password(self) -> bool {
+        self != Self::Password
+    }
+}
+
+/// SQL: whether the link `l` (`mail_account_links`) may be shown now, whatever
+/// still has to be tidied up. One rule for each `linked_by`; a kind without a
+/// rule is never shown.
+///
+/// - `administrator`: its person is an administrator who is not blocked
+///   (link-to-me.html, D14).
+/// - `single_sign_on`: its person is not blocked, the mailbox is connected, and
+///   the provider account it was connected for is still theirs
+///   (single-sign-on-mail.html, D6 and D12).
+/// - `shared`: its person is not blocked and still picked for the mailbox
+///   (add-another-mailbox.html, D6).
+const MAY_BE_SHOWN: &str = "(CASE l.linked_by
+    WHEN 'password' THEN TRUE
+    WHEN 'administrator' THEN EXISTS (
+        SELECT 1 FROM users u
+         WHERE u.id = l.user_id AND u.role = 'administrator' AND NOT u.disabled)
+    WHEN 'single_sign_on' THEN EXISTS (
+        SELECT 1 FROM users u
+          JOIN sso_mailboxes m ON m.user_id = u.id AND m.disconnected_at IS NULL
+          JOIN sso_identities i ON i.user_id = u.id AND i.provider_id = m.provider_id
+               AND i.issuer = m.issuer AND i.client_id = m.client_id AND i.subject = m.subject
+         WHERE u.id = l.user_id AND NOT u.disabled AND lower(m.mailbox) = lower(l.email))
+    WHEN 'shared' THEN EXISTS (
+        SELECT 1 FROM users u
+          JOIN shared_mailbox_people s ON s.user_id = u.id AND s.mailbox = lower(l.email)
+         WHERE u.id = l.user_id AND NOT u.disabled)
+    ELSE FALSE END)";
+
 /// One row of `mail_account_links`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLink {
@@ -44,27 +118,23 @@ pub struct AccountLink {
     /// When it was last linked here (`None` for an account Mailbox Login
     /// added before Link Mailbox existed).
     pub linked_at: Option<i64>,
-    /// Linked with Link To Me (an administrator, through an app password).
-    pub by_administrator: bool,
+    /// How it was last linked.
+    pub linked_by: LinkedBy,
 }
 
-/// The engine accounts of `owner` that are hidden: unlinked, or linked with
-/// Link To Me by somebody who is no longer an administrator or is blocked
-/// (link-to-me.html, D14: at once, whatever still has to be tidied up).
+/// The engine accounts of `owner` that are hidden: unlinked, or no longer
+/// allowed (`MAY_BE_SHOWN`: at once, whatever still has to be tidied up).
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn hidden_accounts(conn: &Conn, owner: &str) -> Result<Vec<i64>> {
     Ok(conn.query_map(
-        "SELECT account_id FROM mail_account_links l
-          WHERE owner = ?1
-            AND (state = 'unlinked'
-                 OR (linked_by = 'administrator'
-                     AND NOT EXISTS (SELECT 1 FROM users u
-                                      WHERE u.id = l.user_id AND u.role = 'administrator'
-                                        AND NOT u.disabled)))
-          ORDER BY account_id",
+        &format!(
+            "SELECT l.account_id FROM mail_account_links l
+              WHERE l.owner = ?1 AND (l.state = 'unlinked' OR NOT {MAY_BE_SHOWN})
+              ORDER BY l.account_id"
+        ),
         params![owner],
         |r| r.get(0),
     )?)
@@ -76,34 +146,34 @@ pub fn hidden_accounts(conn: &Conn, owner: &str) -> Result<Vec<i64>> {
 ///
 /// Database errors.
 pub fn account_link(conn: &Conn, owner: &str, account_id: i64) -> Result<Option<AccountLink>> {
-    Ok(conn
+    let row: Option<(i64, String, String, Option<i64>, String)> = conn
         .query_row(
-            "SELECT account_id, email, state, linked_at, linked_by = 'administrator'
-               FROM mail_account_links
+            "SELECT account_id, email, state, linked_at, linked_by FROM mail_account_links
               WHERE owner = ?1 AND account_id = ?2",
             params![owner, account_id],
-            |r| {
-                let state: String = r.get(2)?;
-                Ok(AccountLink {
-                    account_id: r.get(0)?,
-                    email: r.get(1)?,
-                    state: if state == "unlinked" {
-                        LinkState::Unlinked
-                    } else {
-                        LinkState::Linked
-                    },
-                    linked_at: r.get(3)?,
-                    by_administrator: r.get(4)?,
-                })
-            },
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
-        .optional()?)
+        .optional()?;
+    row.map(|(account_id, email, state, linked_at, linked_by)| {
+        Ok(AccountLink {
+            account_id,
+            email,
+            state: if state == "unlinked" {
+                LinkState::Unlinked
+            } else {
+                LinkState::Linked
+            },
+            linked_at,
+            linked_by: LinkedBy::of(&linked_by)?,
+        })
+    })
+    .transpose()
 }
 
 /// Records that `user` linked (or linked again) the account `account_id` of
 /// `owner` with the mailbox's password. Returns whether it was hidden before
-/// (shown again now). One linked with Link To Me until now is the person's own
-/// from here on: its app password waits to be turned off in Mailcow.
+/// (shown again now). One linked through an app password until now does not
+/// need it from here on: that waits to be turned off in Mailcow.
 ///
 /// # Errors
 ///
@@ -116,7 +186,7 @@ pub fn mark_linked(
     email: &str,
     now: i64,
 ) -> Result<bool> {
-    if account_link(conn, owner, account_id)?.is_some_and(|l| l.by_administrator) {
+    if account_link(conn, owner, account_id)?.is_some_and(|l| l.linked_by.through_app_password()) {
         conn.execute(
             "UPDATE mailbox_app_passwords
                 SET state = 'ending', changed_at = ?3, attempts = 0, next_try_at = ?3
@@ -125,81 +195,78 @@ pub fn mark_linked(
             params![user.id, email, now],
         )?;
     }
-    mark_linked_by(conn, owner, account_id, user, email, "password", now)
+    mark_linked_by(
+        conn,
+        owner,
+        account_id,
+        user,
+        email,
+        LinkedBy::Password,
+        now,
+    )
 }
 
 /// Records, before the mail engine stores the new account `account_id` and its
-/// password, that Link To Me is adding it: hidden, and somebody else's mailbox,
-/// until [`mark_linked_to_administrator`] shows it together with its audit
-/// entry. A process that ends in between leaves a hidden account, never one
+/// password, that it is being linked (`by` whom, through an app password):
+/// hidden until [`mark_linked_by`] shows it together with its audit entry. A process that ends in between leaves a hidden account, never one
 /// that looks like the person's own.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn mark_being_linked_to_administrator(
+pub fn mark_being_linked(
     conn: &Conn,
     owner: &str,
     account_id: i64,
     user: &User,
     email: &str,
+    by: LinkedBy,
     now: i64,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO mail_account_links (owner, account_id, user_id, email, state, unlinked_at,
                                          changed_at, linked_by)
-         VALUES (?1, ?2, ?3, ?4, 'unlinked', ?5, ?5, 'administrator')",
-        params![owner, account_id, user.id, email, now],
+         VALUES (?1, ?2, ?3, ?4, 'unlinked', ?5, ?5, ?6)",
+        params![owner, account_id, user.id, email, now, by.as_str()],
     )?;
     Ok(())
 }
 
-/// The hidden Link To Me accounts of `user_id` for `mailbox`, with their
+/// The hidden accounts of `user_id` for `mailbox` last linked `by`, with their
 /// engine owner: a password still stored for one is left from a link that was
 /// cut off.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn hidden_administrator_accounts(
+pub fn hidden_accounts_linked_by(
     conn: &Conn,
     user_id: i64,
     mailbox: &str,
+    by: LinkedBy,
 ) -> Result<Vec<(String, i64)>> {
     Ok(conn.query_map(
         "SELECT owner, account_id FROM mail_account_links
           WHERE user_id = ?1 AND lower(email) = lower(?2)
-            AND linked_by = 'administrator' AND state = 'unlinked'
+            AND linked_by = ?3 AND state = 'unlinked'
           ORDER BY account_id",
-        params![user_id, mailbox],
+        params![user_id, mailbox, by.as_str()],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
 }
 
-/// As [`mark_linked`], for Link To Me: linked by an administrator, through an
-/// app password.
+/// As [`mark_linked`], for a link of any kind. Ends no app password.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn mark_linked_to_administrator(
+pub fn mark_linked_by(
     conn: &Conn,
     owner: &str,
     account_id: i64,
     user: &User,
     email: &str,
-    now: i64,
-) -> Result<bool> {
-    mark_linked_by(conn, owner, account_id, user, email, "administrator", now)
-}
-
-fn mark_linked_by(
-    conn: &Conn,
-    owner: &str,
-    account_id: i64,
-    user: &User,
-    email: &str,
-    linked_by: &str,
+    by: LinkedBy,
     now: i64,
 ) -> Result<bool> {
     let before = account_link(conn, owner, account_id)?;
@@ -211,7 +278,7 @@ fn mark_linked_by(
              user_id = excluded.user_id, email = excluded.email, state = 'linked',
              linked_at = excluded.linked_at, changed_at = excluded.changed_at,
              linked_by = excluded.linked_by",
-        params![owner, account_id, user.id, email, now, linked_by],
+        params![owner, account_id, user.id, email, now, by.as_str()],
     )?;
     Ok(before.is_some_and(|b| b.state == LinkState::Unlinked))
 }
@@ -258,7 +325,7 @@ pub fn mark_unlinked(
 pub fn emails_of_person(conn: &Conn, user_id: i64) -> Result<Vec<String>> {
     Ok(conn.query_map(
         "SELECT email FROM mail_account_links
-          WHERE user_id = ?1 AND linked_by = 'password' ORDER BY email",
+          WHERE user_id = ?1 AND linked_by IN ('password', 'single_sign_on') ORDER BY email",
         params![user_id],
         |r| r.get(0),
     )?)
@@ -278,7 +345,7 @@ pub fn addresses_with_role(conn: &Conn) -> Result<Vec<(String, bool)>> {
          UNION ALL
          SELECT l.email, u.role = 'administrator'
            FROM mail_account_links l JOIN users u ON u.id = l.user_id
-          WHERE l.linked_by = 'password'",
+          WHERE l.linked_by IN ('password', 'single_sign_on')",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
@@ -348,52 +415,82 @@ pub fn administrator_links(conn: &Conn) -> Result<Vec<AdministratorLink>> {
     )?)
 }
 
-/// Link To Me links that must end (D14): still marked linked while their
-/// person is blocked or not an administrator. Row id and public id of each
-/// such person.
+/// The people with links that must end: still marked linked, but not allowed
+/// any more (`MAY_BE_SHOWN`). Row id and public id of each.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn people_whose_administrator_links_end(conn: &Conn) -> Result<Vec<(i64, String)>> {
+pub fn people_whose_links_end(conn: &Conn) -> Result<Vec<(i64, String)>> {
     Ok(conn.query_map(
-        "SELECT DISTINCT u.id, u.public_id
-           FROM mail_account_links l JOIN users u ON u.id = l.user_id
-          WHERE l.linked_by = 'administrator' AND l.state = 'linked'
-            AND (u.disabled OR u.role <> 'administrator')
-          ORDER BY u.id",
+        &format!(
+            "SELECT DISTINCT p.id, p.public_id
+               FROM mail_account_links l JOIN users p ON p.id = l.user_id
+              WHERE l.state = 'linked' AND NOT {MAY_BE_SHOWN}
+              ORDER BY p.id"
+        ),
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
 }
 
-/// Ends every Link To Me link of the person `user_id`: hidden, and their app
-/// passwords wait to be turned off in Mailcow. Returns the engine account and
-/// the mailbox of each link that ended now.
+/// A link that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedLink {
+    /// The engine account.
+    pub account_id: i64,
+    /// The mailbox.
+    pub mailbox: String,
+    /// How it was linked.
+    pub linked_by: LinkedBy,
+}
+
+/// Ends the links of the person `user_id` that are not allowed any more
+/// (`MAY_BE_SHOWN`): hidden, and the app passwords made for them wait to be
+/// turned off in Mailcow. So do those a blocked person's links were still being
+/// made with. Returns each link that ended now.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn end_administrator_links(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<(i64, String)>> {
-    let ended = conn.query_map(
-        "UPDATE mail_account_links
-            SET state = 'unlinked', unlinked_at = ?2, changed_at = ?2
-          WHERE user_id = ?1 AND linked_by = 'administrator' AND state = 'linked'
-          RETURNING account_id, email",
+pub fn end_links_not_allowed(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<EndedLink>> {
+    let rows: Vec<(i64, String, String)> = conn.query_map(
+        &format!(
+            "UPDATE mail_account_links l
+                SET state = 'unlinked', unlinked_at = ?2, changed_at = ?2
+              WHERE l.user_id = ?1 AND l.state = 'linked' AND NOT {MAY_BE_SHOWN}
+              RETURNING l.account_id, l.email, l.linked_by"
+        ),
         params![user_id, now],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    let mut ended = Vec::new();
+    for (account_id, mailbox, by) in rows {
+        conn.execute(
+            "UPDATE mailbox_app_passwords
+                SET state = 'ending', changed_at = ?4, attempts = 0, next_try_at = ?4
+              WHERE user_id = ?1 AND lower(mailbox) = lower(?2) AND linked_by = ?3
+                AND state IN ('asked', 'in_use')",
+            params![user_id, mailbox, by, now],
+        )?;
+        ended.push(EndedLink {
+            account_id,
+            mailbox,
+            linked_by: LinkedBy::of(&by)?,
+        });
+    }
     conn.execute(
         "UPDATE mailbox_app_passwords
             SET state = 'ending', changed_at = ?2, attempts = 0, next_try_at = ?2
-          WHERE user_id = ?1 AND state IN ('asked', 'in_use')",
+          WHERE user_id = ?1 AND state = 'asked'
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = ?1 AND u.disabled)",
         params![user_id, now],
     )?;
     Ok(ended)
 }
 
-/// The engine accounts of `owner` whose last link was Link To Me (linked or
-/// ended): somebody else's mailbox.
+/// The engine accounts of `owner` whose last link was Link To Me or to a shared
+/// mailbox (linked or ended): not the person's own mailbox.
 ///
 /// # Errors
 ///
@@ -401,7 +498,7 @@ pub fn end_administrator_links(conn: &Conn, user_id: i64, now: i64) -> Result<Ve
 pub fn administrator_accounts(conn: &Conn, owner: &str) -> Result<Vec<i64>> {
     Ok(conn.query_map(
         "SELECT account_id FROM mail_account_links
-          WHERE owner = ?1 AND linked_by = 'administrator' ORDER BY account_id",
+          WHERE owner = ?1 AND linked_by IN ('administrator', 'shared') ORDER BY account_id",
         params![owner],
         |r| r.get(0),
     )?)
@@ -419,7 +516,7 @@ pub struct MailboxPerson {
 }
 
 /// Every mailbox that is a WeMailIt person's: their WeMailIt address first,
-/// then the mailboxes they linked with the password.
+/// then their own linked ones (with the password or by single sign-on).
 ///
 /// # Errors
 ///
@@ -431,7 +528,7 @@ pub fn people_with_mailboxes(conn: &Conn) -> Result<Vec<MailboxPerson>> {
              UNION ALL
              SELECT l.email, u.id, u.name, 1
                FROM mail_account_links l JOIN users u ON u.id = l.user_id
-              WHERE l.linked_by = 'password' AND l.state = 'linked') p
+              WHERE l.linked_by IN ('password', 'single_sign_on') AND l.state = 'linked') p
           ORDER BY kind, id, mailbox",
         [],
         |r| {
@@ -444,7 +541,8 @@ pub fn people_with_mailboxes(conn: &Conn) -> Result<Vec<MailboxPerson>> {
     )?)
 }
 
-/// The mailboxes `user_id` linked with the password and did not unlink.
+/// The person's own mailboxes that are linked: with the password or by single
+/// sign-on.
 ///
 /// # Errors
 ///
@@ -452,33 +550,56 @@ pub fn people_with_mailboxes(conn: &Conn) -> Result<Vec<MailboxPerson>> {
 pub fn shown_own_mailboxes(conn: &Conn, user_id: i64) -> Result<Vec<String>> {
     Ok(conn.query_map(
         "SELECT email FROM mail_account_links
-          WHERE user_id = ?1 AND linked_by = 'password' AND state = 'linked' ORDER BY email",
+          WHERE user_id = ?1 AND linked_by IN ('password', 'single_sign_on')
+            AND state = 'linked' ORDER BY email",
         params![user_id],
         |r| r.get(0),
     )?)
 }
 
-/// The mailboxes Link To Me works on for `user_id` now.
+/// The engine accounts of the person `user_id` that are linked `by` this kind of
+/// link now.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn mailboxes_being_linked(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<String>> {
+pub fn accounts_linked_by(conn: &Conn, user_id: i64, by: LinkedBy) -> Result<Vec<i64>> {
     Ok(conn.query_map(
-        "SELECT mailbox FROM mailbox_app_passwords
-          WHERE user_id = ?1 AND state = 'asked' AND next_try_at > ?2",
-        params![user_id, now],
+        "SELECT account_id FROM mail_account_links
+          WHERE user_id = ?1 AND linked_by = ?2 AND state = 'linked' ORDER BY account_id",
+        params![user_id, by.as_str()],
         |r| r.get(0),
     )?)
 }
 
-/// One app password Link To Me asked Mailcow for that may still be on.
+/// The mailboxes being linked `by` this kind of link for `user_id` now.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn mailboxes_being_linked(
+    conn: &Conn,
+    user_id: i64,
+    by: LinkedBy,
+    now: i64,
+) -> Result<Vec<String>> {
+    Ok(conn.query_map(
+        "SELECT mailbox FROM mailbox_app_passwords
+          WHERE user_id = ?1 AND state = 'asked' AND next_try_at > ?2 AND linked_by = ?3",
+        params![user_id, now, by.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
+/// One app password WeMailIt asked Mailcow for that may still be on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxAppPassword {
     /// The row.
     pub id: i64,
-    /// The administrator's row id.
+    /// Whose link it is for (row id).
     pub user_id: i64,
+    /// The kind of link.
+    pub linked_by: LinkedBy,
     /// The mailbox.
     pub mailbox: String,
     /// The address of the Mailcow it was made in.
@@ -493,8 +614,14 @@ pub struct MailboxAppPassword {
     pub created_at: i64,
 }
 
-fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<MailboxAppPassword> {
-    Ok(MailboxAppPassword {
+fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<Result<MailboxAppPassword>> {
+    let by: String = r.get(8)?;
+    let linked_by = match LinkedBy::of(&by) {
+        Ok(by) => by,
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(Ok(MailboxAppPassword {
+        linked_by,
         id: r.get(0)?,
         user_id: r.get(1)?,
         mailbox: r.get(2)?,
@@ -503,7 +630,7 @@ fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<MailboxAp
         attempts: r.get(5)?,
         created_at: r.get(6)?,
         mailcow: r.get(7)?,
-    })
+    }))
 }
 
 /// Remembers the app password `app_name` before the Mailcow at the address
@@ -517,6 +644,7 @@ fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<MailboxAp
 pub fn insert_app_password(
     conn: &Conn,
     user_id: i64,
+    by: LinkedBy,
     mailbox: &str,
     mailcow: &str,
     app_name: &str,
@@ -525,15 +653,24 @@ pub fn insert_app_password(
 ) -> Result<i64> {
     Ok(conn.query_row(
         "INSERT INTO mailbox_app_passwords
-             (user_id, mailbox, app_name, state, created_at, changed_at, next_try_at, mailcow)
-         VALUES (?1, ?2, ?3, 'asked', ?4, ?4, ?5, ?6) RETURNING id",
-        params![user_id, mailbox, app_name, now, retry_at, mailcow],
+             (user_id, mailbox, app_name, state, created_at, changed_at, next_try_at, mailcow,
+              linked_by)
+         VALUES (?1, ?2, ?3, 'asked', ?4, ?4, ?5, ?6, ?7) RETURNING id",
+        params![
+            user_id,
+            mailbox,
+            app_name,
+            now,
+            retry_at,
+            mailcow,
+            by.as_str()
+        ],
         |r| r.get(0),
     )?)
 }
 
 /// Marks an app password that was asked for as the one in use. `false` when it
-/// is no longer waiting for that (its administrator was blocked meanwhile).
+/// is no longer waiting for that (given up, or its person was blocked meanwhile).
 ///
 /// # Errors
 ///
@@ -557,14 +694,17 @@ pub fn open_app_passwords(
     user_id: i64,
     mailbox: &str,
 ) -> Result<Vec<MailboxAppPassword>> {
-    Ok(conn.query_map(
-        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow
+    conn.query_map(
+        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow,
+                linked_by
            FROM mailbox_app_passwords
           WHERE user_id = ?1 AND lower(mailbox) = lower(?2) AND state <> 'ended'
           ORDER BY id",
         params![user_id, mailbox],
         app_password_row,
-    )?)
+    )?
+    .into_iter()
+    .collect()
 }
 
 /// The app passwords the background may turn off now in the Mailcow at the
@@ -579,14 +719,17 @@ pub fn app_passwords_to_end(
     now: i64,
     limit: i64,
 ) -> Result<Vec<MailboxAppPassword>> {
-    Ok(conn.query_map(
-        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow
+    conn.query_map(
+        "SELECT id, user_id, mailbox, app_name, app_id, attempts, created_at, mailcow,
+                linked_by
            FROM mailbox_app_passwords
           WHERE state IN ('asked', 'ending') AND next_try_at <= ?1 AND mailcow = ?3
           ORDER BY next_try_at, id LIMIT ?2",
         params![now, limit, mailcow],
         app_password_row,
-    )?)
+    )?
+    .into_iter()
+    .collect()
 }
 
 /// WeMailIt no longer uses the app password: it waits to be turned off in

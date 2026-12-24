@@ -922,6 +922,63 @@ CREATE INDEX mailbox_app_passwords_open ON mailbox_app_passwords (next_try_at)
     WHERE state IN ('asked', 'ending');
 ";
 
+/// Version 11 (its place moves while version 10 is still on another branch):
+/// mail for people who sign in with single sign-on
+/// (design/mockups/single-sign-on-mail.html). Never a password.
+///
+/// - `mail_account_links.linked_by` also `single_sign_on`: the person's own
+///   mailbox, opened through an app password because of their provider account.
+///   Shown only while `sso_mailboxes` says so (`store::links::MAY_BE_SHOWN`).
+/// - `mailbox_app_passwords.linked_by`: for which kind of link it was made.
+/// - `sso_providers.mail_access`: `ask` (an administrator connects each
+///   mailbox), `automatic` or `off`.
+/// - `sso_mail_sign_ins`: what a provider sent at the person's last sign-in
+///   through it (`address`, NULL without a usable one), and how the last try to
+///   connect ended (`problem`, NULL when there was none).
+/// - `sso_mailboxes`: the one mailbox of a person connected this way, bound to
+///   the provider account (`provider_id`, `issuer`, `client_id`, `subject`) it
+///   was connected for (D6). `disconnected_by`: who ended it; NULL while it is
+///   connected.
+pub const SSO_MAIL: &str = r"
+ALTER TABLE mail_account_links DROP CONSTRAINT mail_account_links_linked_by_check;
+ALTER TABLE mail_account_links ADD CONSTRAINT mail_account_links_linked_by_check
+    CHECK (linked_by IN ('password', 'administrator', 'single_sign_on'));
+ALTER TABLE mailbox_app_passwords ADD COLUMN linked_by TEXT NOT NULL DEFAULT 'administrator';
+
+ALTER TABLE sso_providers ADD COLUMN mail_access TEXT NOT NULL DEFAULT 'ask'
+    CHECK (mail_access IN ('ask', 'automatic', 'off'));
+
+CREATE TABLE sso_mail_sign_ins (
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    address TEXT,
+    email_verified BOOLEAN NOT NULL,
+    signed_in_at BIGINT NOT NULL,
+    problem TEXT,
+    checked_at BIGINT,
+    PRIMARY KEY (user_id, provider_id)
+);
+
+CREATE TABLE sso_mailboxes (
+    user_id BIGINT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    mailbox TEXT NOT NULL,
+    connected_at BIGINT NOT NULL,
+    connected_by TEXT NOT NULL CHECK (connected_by IN ('automatic', 'administrator', 'person')),
+    connected_by_name TEXT,
+    disconnected_at BIGINT,
+    disconnected_by TEXT CHECK (disconnected_by IN ('person', 'administrator', 'ended')),
+    disconnected_by_name TEXT,
+    CHECK ((disconnected_at IS NULL) = (disconnected_by IS NULL))
+);
+";
+
 /// Migration 12: shared mailboxes
 /// (design/mockups/add-another-mailbox.html). Never a password.
 ///
@@ -965,5 +1022,6 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[ADMIN_PASSWORD_LINKS],
     &[SSO_ADMINISTRATORS],
     &[LINK_TO_ME],
+    &[SSO_MAIL],
     &[SHARED_MAILBOXES],
 ];

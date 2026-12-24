@@ -42,6 +42,7 @@ use super::admin::refuse_from_recovery;
 use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{ApiJson, ClientIp};
+use super::link_to_me::{self, Failure, Job, Kind, LinkToMeResult};
 use super::links::{conflict, throttle_hit, OwnerGuard};
 use super::mailbox_login::forget_password;
 use super::mailcow::{
@@ -59,7 +60,9 @@ use crate::AppState;
 const SHARED: &str = "mailcow.shared_mailbox.shared";
 const PEOPLE_CHANGED: &str = "mailcow.shared_mailbox.people_changed";
 const STOPPED: &str = "mailcow.shared_mailbox.stopped";
-const UNLINKED: &str = "mailcow.shared_mailbox.unlinked";
+/// A person added one, or could not.
+pub(super) const ADDED: &str = "mailcow.shared_mailbox.added";
+pub(super) const UNLINKED: &str = "mailcow.shared_mailbox.unlinked";
 
 /// Most people one request may add or take off.
 const MAX_PEOPLE: usize = 500;
@@ -673,6 +676,7 @@ pub async fn own_shared_mailboxes(
         .call(move |c| {
             let links = shared::links(c)?;
             let own = shared::own_mailboxes(c)?;
+            let otherwise = shared::linked_otherwise(c, user.id)?;
             let saved: HashSet<i64> = store::mail_secret_versions(c, &owner)?
                 .into_iter()
                 .map(|v| v.0)
@@ -698,6 +702,11 @@ pub async fn own_shared_mailboxes(
             let available = shared::given_to(c, user.id)?
                 .into_iter()
                 .filter(|m| !added.iter().any(|a| a.address == *m))
+                .filter(|m| {
+                    !otherwise
+                        .iter()
+                        .any(|a| client::same_mailbox_any_form(a, m))
+                })
                 // Somebody's own by now: it can no longer be added (D11).
                 .filter(|m| {
                     !own.iter()
@@ -774,7 +783,7 @@ pub async fn unlink_shared_mailbox(
                     &tx,
                     &who,
                     UNLINKED,
-                    json!({ "target": mailbox, "result": "done" }),
+                    json!({ "target": mailbox, "result": "done", "person": user.name }),
                     now,
                 )?;
             }
@@ -803,4 +812,122 @@ fn require_standard(current: &CurrentSession) -> ApiResult<()> {
             "This sign-in cannot change your mailboxes. Sign in normally.",
         ))
     }
+}
+
+/// Whether `user_id` may add `mailbox` now; the refusal if not. Asked before
+/// anything is made, and again in the transaction that records the link.
+pub(super) fn may_add(c: &Conn, user_id: i64, mailbox: &str) -> anyhow::Result<Option<Failure>> {
+    if !shared::may_open(c, user_id, &mailbox.to_ascii_lowercase())? {
+        // The same for a mailbox that is not shared: nobody learns that it is.
+        return Ok(Some(Failure::refused(
+            "not_picked",
+            AppError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "This mailbox has not been given to you.",
+            ),
+        )));
+    }
+    if owner_name(c, mailbox)?.is_some() {
+        return Ok(Some(Failure::refused(
+            "somebodys_own",
+            conflict("This is somebody's own mailbox now, so it can no longer be added."),
+        )));
+    }
+    Ok(None)
+}
+
+/// The answer of adding a shared mailbox.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddSharedMailboxResponse {
+    /// `linked`, or `running`: it is still being added.
+    pub result: LinkToMeResult,
+}
+
+/// Adds a shared mailbox the person was given to their mail, or connects it
+/// again: WeMailIt makes an app password for them alone in Mailcow, and shows it
+/// to nobody. See the module docs.
+#[utoipa::path(
+    post,
+    path = "/account/shared-mailboxes/{address}/add",
+    tag = "account",
+    security(("session" = [], "csrf" = [])),
+    params(("address" = String, Path, description = "The mailbox")),
+    responses(
+        (status = 200, description = "Added, or still running", body = AddSharedMailboxResponse),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (the recovery sign-in) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: not given to the person", body = ApiError),
+        (status = 409, description = "`conflict` (added already, somebody's own mailbox now, sign-in blocked, IMAP off, the Mail Server is not this Mailcow, or another change runs), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
+        (status = 422, description = "`mailcow_refused`, or `mail_authentication_failed`: the mail server did not accept the new app password, which was turned off again", body = ApiError),
+        (status = 429, description = "`rate_limited` or `mailcow_paused`", body = ApiError),
+        (status = 502, description = "`mailcow_unreachable`, `mailcow_outcome_unknown` or `mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mailcow_unreachable`", body = ApiError),
+    )
+)]
+pub async fn add_shared_mailbox(
+    State(state): State<AppState>,
+    current: CurrentSession,
+    ClientIp(ip): ClientIp,
+    Path(address): Path<String>,
+) -> ApiResult<Json<AddSharedMailboxResponse>> {
+    let answer_by = tokio::time::Instant::now() + link_to_me::ANSWER_WAIT;
+    require_standard(&current)?;
+    let mailbox = shared_param(&address)?;
+    let user = current.session.user.clone();
+    throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
+    let (user_id, m) = (user.id, mailbox.clone());
+    if let Some(refused) = state.db().call(move |c| may_add(c, user_id, &m)).await? {
+        return Err(refused.error);
+    }
+    let loaded = link_to_me::changeable(&state).await.map_err(api_error)?;
+    let owner = mail::owner_of(&user.public_id)?;
+    let guard = OwnerGuard::take(&state, owner.as_str())?;
+    let who = actor(&current, ip);
+    let kind = Kind::Shared {
+        current: Box::new(current),
+    };
+    let name = user.name.clone();
+    let job = match Job::new(
+        &state,
+        loaded,
+        (Some(who.clone()), ip),
+        (user, owner, guard),
+        mailbox.clone(),
+        kind,
+    )
+    .await
+    {
+        Ok(job) => job,
+        // Recorded too.
+        Err(f) => {
+            let d = json!({
+                "target": mailbox,
+                "person": name,
+                "result": f.result,
+                "reason": f.reason,
+            });
+            let now = state.clock().now();
+            state
+                .db()
+                .call(move |c| audit_detail(c, &who, ADDED, d, now))
+                .await?;
+            return Err(f.error);
+        }
+    };
+    let task = state.mailcow_change_tasks().spawn(job.run());
+    let result = match tokio::time::timeout_at(answer_by, task).await {
+        Ok(Ok(done)) => {
+            done.map_err(|f| f.error)?;
+            LinkToMeResult::Linked
+        }
+        Ok(Err(e)) => {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "the task adding a shared mailbox failed: {e}"
+            )))
+        }
+        Err(_) => LinkToMeResult::Running,
+    };
+    Ok(Json(AddSharedMailboxResponse { result }))
 }

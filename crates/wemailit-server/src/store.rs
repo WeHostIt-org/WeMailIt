@@ -62,7 +62,7 @@ use wemailit_sql::{params, Conn, OptionalExt, PgConfig, Row, Tx};
 
 use crate::crypto::{Sealed, SECRET_ALGORITHM};
 use crate::settings::{
-    Endpoint, GeneralSettings, LocalAccountsSettings, MailServer, MailboxLoginSettings,
+    Endpoint, GeneralSettings, LocalAccountsSettings, MailAccess, MailServer, MailboxLoginSettings,
     NewPeoplePolicy, SsoProviderType,
 };
 use crate::store_pg_schema::PG_MIGRATIONS;
@@ -72,6 +72,7 @@ pub mod passkeys;
 pub mod password_links;
 pub mod people;
 pub mod shared_mailboxes;
+pub mod sso_mail;
 pub mod tags;
 
 /// The schema the server uses when none is configured.
@@ -2162,6 +2163,8 @@ pub struct StoredProvider {
     pub require_verified_email: bool,
     /// The issuer host may resolve to private addresses.
     pub private_network: bool,
+    /// How its people get their mailbox.
+    pub mail_access: MailAccess,
 }
 
 fn enum_to_str<T: Serialize>(v: &T) -> Result<String> {
@@ -2185,7 +2188,8 @@ fn enum_from_str<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
 pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
     let mut stmt = conn.prepare(
         "SELECT public_id, slug, provider_type, button_name, issuer, client_id, scopes,
-                email_claim, admin_group, new_people, require_verified_email, private_network
+                email_claim, admin_group, new_people, require_verified_email, private_network,
+                mail_access
          FROM sso_providers ORDER BY position, id",
     )?;
     let rows = stmt
@@ -2203,6 +2207,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                 r.get::<String>(9)?,
                 r.get::<bool>(10)?,
                 r.get::<bool>(11)?,
+                r.get::<String>(12)?,
             ))
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
@@ -2226,6 +2231,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                 new_people: enum_from_str(&t.9)?,
                 require_verified_email: t.10,
                 private_network: t.11,
+                mail_access: enum_from_str(&t.12)?,
             })
         })
         .collect()
@@ -2240,8 +2246,8 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
     conn.execute(
         "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
              client_id, scopes, email_claim, admin_group, new_people, require_verified_email,
-             private_network, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13)
+             private_network, created_at, updated_at, mail_access)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13, ?15)
          ON CONFLICT (public_id) DO UPDATE SET
              position = excluded.position, provider_type = excluded.provider_type,
              button_name = excluded.button_name, issuer = excluded.issuer,
@@ -2250,6 +2256,7 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
              new_people = excluded.new_people,
              require_verified_email = excluded.require_verified_email,
              private_network = excluded.private_network,
+             mail_access = excluded.mail_access,
              updated_at = excluded.updated_at",
         params![
             p.public_id,
@@ -2265,7 +2272,8 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
             enum_to_str(&p.new_people)?,
             p.require_verified_email,
             now,
-            p.private_network
+            p.private_network,
+            enum_to_str(&p.mail_access)?
         ],
     )?;
     Ok(())

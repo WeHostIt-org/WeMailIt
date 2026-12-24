@@ -26,7 +26,8 @@ const LEE: &str = "lee.chen@example.com";
 
 struct Rig {
     mailcow: FakeMailcow,
-    imap: Arc<FakeImap>,
+    /// Runs as long as the rig.
+    _imap: Arc<FakeImap>,
     s: TestServer,
 }
 
@@ -45,7 +46,11 @@ impl Rig {
             .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
         s.add_user(LEE, USER_PASSWORD).await;
-        let rig = Self { mailcow, imap, s };
+        let rig = Self {
+            mailcow,
+            _imap: imap,
+            s,
+        };
         let mut a = rig.admin().await;
         a.confirm_password(ADMIN_PASSWORD).await;
         // Through the API: the mail engine learns the new server too.

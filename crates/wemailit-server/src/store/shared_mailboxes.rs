@@ -280,7 +280,8 @@ pub fn end_link(conn: &Conn, user_id: i64, mailbox: &str, now: i64) -> Result<Ve
         conn.execute(
             "UPDATE mailbox_app_passwords
                 SET state = 'ending', changed_at = ?3, attempts = 0, next_try_at = ?3
-              WHERE user_id = ?1 AND lower(mailbox) = ?2 AND state IN ('asked', 'in_use')",
+              WHERE user_id = ?1 AND lower(mailbox) = ?2 AND linked_by = 'shared'
+                AND state IN ('asked', 'in_use')",
             params![user_id, mailbox, now],
         )?;
     }
@@ -298,5 +299,19 @@ pub fn choices(conn: &Conn) -> Result<Vec<(String, String, String)>> {
           WHERE NOT disabled AND NOT provisional ORDER BY lower(name), id",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
+/// The mailboxes `user_id` has in their mail in another way than as a shared one.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn linked_otherwise(conn: &Conn, user_id: i64) -> Result<Vec<String>> {
+    Ok(conn.query_map(
+        "SELECT email FROM mail_account_links
+          WHERE user_id = ?1 AND linked_by <> 'shared' AND state = 'linked' ORDER BY email",
+        params![user_id],
+        |r| r.get(0),
     )?)
 }
