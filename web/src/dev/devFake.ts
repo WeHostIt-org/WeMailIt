@@ -6,6 +6,8 @@
 import type { AppProps } from "../App.tsx";
 import {
   FAKE_ADMIN,
+  FAKE_MAILBOX,
+  FAKE_USER,
   FakeServer,
   type FakeActionTrouble,
   type FakeOptions,
@@ -83,6 +85,12 @@ const ACTIONS: Record<string, FakeActionTrouble> = {
   "actions-cut": "cut",
 };
 
+/** Administration · Mailcow, connected (`?fake=mailcow…`), signed in as the administrator. */
+const MAILCOW: Record<string, NonNullable<FakeOptions["mailcow"]>> = {
+  mailcow: "readWrite",
+  "mailcow-view-only": "changesOff",
+};
+
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
@@ -92,15 +100,19 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   const singleSignOn = SINGLE_SIGN_ON[mode];
   const search = SEARCH[mode];
   const actions = ACTIONS[mode];
+  const mailcow = MAILCOW[mode];
   const options: FakeOptions = {
     start:
-      singleSignOn || search || actions
+      singleSignOn || search || actions || mailcow
         ? "signedIn"
-        : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
+        : mode === "mailbox"
+          ? "signedOut"
+          : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
     latencyMs: Number.isFinite(latency) ? latency : 600,
     clock: () => Date.now() / 1000,
     ...(twoStep?.twoStep ? { twoStep: twoStep.twoStep } : {}),
     ...(singleSignOn ? { singleSignOn } : {}),
+    ...(mailcow ? { mailcow } : {}),
   };
   const clients = new FakeServer(options);
   // The address books show the round-three lists too.
@@ -110,8 +122,20 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   // Calendar round three: the inbox carries the example invitations.
   clients.calendar.withInvitations = true;
   if (search?.failing) clients.failingSearch = true;
+  // Shared mailboxes: one the administrator opened already, one still to add.
+  if (mailcow) {
+    clients.sharedMailboxes.share("info@example.test", [FAKE_ADMIN.email, FAKE_USER.email]);
+    clients.sharedMailboxes.share("support@example.test", [FAKE_ADMIN.email]);
+    clients.sharedMailboxes.link(FAKE_ADMIN.email, "info@example.test");
+  }
+  // Signed in with Mailbox Login: mail, contacts and calendars with something in them.
+  if (mode === "mailbox")
+    void clients.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
   if (actions) clients.nextActions.push(...Array.from({ length: 50 }, () => actions));
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);
+  // The desktop app with its sample mail, past First Time Setup: every pane is filled.
+  if (mode === "sample")
+    return { clients, runtime: "desktop", firstRun: memoryFirstRunStore(true) };
   return mode === "desktop"
     ? { clients, runtime: "desktop", firstRun: memoryFirstRunStore(false) }
     : { clients, runtime: "web" };

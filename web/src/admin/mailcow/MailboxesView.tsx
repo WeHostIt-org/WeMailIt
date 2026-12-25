@@ -37,6 +37,7 @@ import {
 } from "./MailboxDialogs.tsx";
 import { ShownOnceDialog } from "./Dialog.tsx";
 import { LinkingDialog, LinkToMeDialog, UnlinkFromMeDialog, YourAccess } from "./LinkToMe.tsx";
+import { NeedsAttentionAside } from "./OverviewView.tsx";
 import {
   CardFoot,
   CardHead,
@@ -86,18 +87,32 @@ function colour(address: string): 1 | 2 | 3 | 4 | 5 {
 /** From this much of its quota a mailbox is near it, as the filter and the bar say. */
 const NEAR_QUOTA_PERCENT = 90;
 
-/** What stands out about a mailbox: linked to you, turned off or blocked, near its quota. */
-function StateTags({ box }: { box: MailcowMailbox }) {
+/**
+ * What stands out about a mailbox: linked to you, turned off or blocked, near its quota.
+ * `active`: a mailbox with no trouble says so (the list's State column).
+ */
+function StateTags({ box, active = false }: { box: MailcowMailbox; active?: boolean }) {
   const t = STATE_TAG[box.state];
+  const nearQuota = percent(box.usedBytes, box.quotaBytes) >= NEAR_QUOTA_PERCENT;
   return (
     <>
+      {active && !t && !nearQuota && (
+        <span className="mc-ok">
+          <Icon name="checkCircle" size="sm" />
+          Active
+        </span>
+      )}
       {isLinkedToMe(box) && <span className="tag tag-accent">Linked To You</span>}
       {t && <span className={`tag ${t.kind}`}>{t.text}</span>}
-      {percent(box.usedBytes, box.quotaBytes) >= NEAR_QUOTA_PERCENT && (
-        <span className="tag tag-warn">Near Quota</span>
-      )}
+      {nearQuota && <span className="tag tag-warn">Near Quota</span>}
     </>
   );
+}
+
+/** The latest sign-in, whatever the service: "Never" when Mailcow knows none. */
+function lastUsed(box: MailcowMailbox, nowMs: number): string {
+  if (box.lastSignIn.length === 0) return "Never";
+  return ago(Math.max(...box.lastSignIn.map((s) => s.at)), nowMs);
 }
 
 /** Toast text added when a change also withdrew open password links. */
@@ -251,7 +266,7 @@ export function MailboxesView({ section }: { section: Section }) {
 
   return (
     <>
-      <div className="mc-box">
+      <div className="mc-box mc-box--needs">
         {failure && <ReadFailure failure={failure} onRetry={reload} />}
         <div className={opened ? "mc-ld open" : "mc-ld"}>
           <section className="set-card mc-card mc-ld-list" aria-labelledby={`${id}-h`}>
@@ -288,6 +303,13 @@ export function MailboxesView({ section }: { section: Section }) {
                 ))}
               </div>
             </div>
+            <div className="mc-cols-head" aria-hidden="true">
+              <span className="nm">Mailbox</span>
+              <span className="who">Person</span>
+              <span className="store">Storage</span>
+              <span className="last">Last Sign-In</span>
+              <span className="states">State</span>
+            </div>
             <ul className="mc-scroll mc-rows" aria-label="Mailboxes" ref={listRef}>
               {rows.map((b) => (
                 <li key={b.address}>
@@ -300,26 +322,24 @@ export function MailboxesView({ section }: { section: Section }) {
                     }}
                   >
                     <Avatar name={b.name || b.address} color={colour(b.address)} />
-                    <span className="lines">
-                      <span className="l1">
-                        <span className="nm">{b.name || b.address}</span>
-                        <StateTags box={b} />
+                    <span className="nm">{b.name || b.address}</span>
+                    <span className="ad">{b.address}</span>
+                    <span className={b.person ? "who" : "who none"}>
+                      {b.person ? b.person.name : "No Person Linked"}
+                    </span>
+                    <span className="store">
+                      {b.quotaBytes > 0 && (
+                        <Meter value={percent(b.usedBytes, b.quotaBytes)} small />
+                      )}
+                      <span className="used">
+                        {b.quotaBytes > 0
+                          ? `${bytes(b.usedBytes)} of ${quota(b.quotaBytes)}`
+                          : `${bytes(b.usedBytes)}, No Limit`}
                       </span>
-                      <span className="ad">{b.address}</span>
-                      <span className="l3">
-                        {b.quotaBytes > 0 && (
-                          <Meter value={percent(b.usedBytes, b.quotaBytes)} small />
-                        )}
-                        <span className="used">
-                          {b.quotaBytes > 0
-                            ? `${bytes(b.usedBytes)} of ${quota(b.quotaBytes)}`
-                            : `${bytes(b.usedBytes)}, No Limit`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className={b.person ? "who" : "who none"}>
-                          {b.person ? b.person.name : "No Person Linked"}
-                        </span>
-                      </span>
+                    </span>
+                    <span className="last">{lastUsed(b, section.nowMs)}</span>
+                    <span className="states">
+                      <StateTags box={b} active />
                     </span>
                   </button>
                 </li>
@@ -359,6 +379,16 @@ export function MailboxesView({ section }: { section: Section }) {
               <p className="mc-none">No mailbox in Mailcow yet.</p>
             </section>
           )}
+          <NeedsAttentionAside
+            section={{
+              ...section,
+              // Open Mailbox opens it here, in the list's place.
+              open: (tab, address) => {
+                if (tab === "mailboxes" && address !== undefined) openBox(address);
+                else section.open(tab, address);
+              },
+            }}
+          />
         </div>
       </div>
       {dialog && (

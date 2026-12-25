@@ -66,7 +66,7 @@
   display: flex;
   flex-direction: column;
   min-height: var(--space-0);
-  background: var(--color-bg-app);
+  background: var(--color-surface);
 }
 
 .phone-screen > .reader,
@@ -107,8 +107,11 @@
   padding: env(safe-area-inset-top, var(--space-0)) var(--space-2) var(--space-0);
   padding-left: max(var(--space-2), env(safe-area-inset-left, var(--space-0)));
   padding-right: max(var(--space-2), env(safe-area-inset-right, var(--space-0)));
-  background: var(--color-surface);
-  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+/* The field is for wide windows: on a phone text would run over its points. */
+.app[data-layout="phone"] > .night-field {
+  display: none;
 }
 
 .appbar .spacer {
@@ -141,6 +144,45 @@ h2.appbar-title {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The list's bar: the buttons, then the folder and what waits in it as a headline. On a low
+   screen (a phone on its side) it stays one row. */
+.appbar-note {
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-height: 500px) {
+  .appbar--headline {
+    flex-wrap: wrap;
+  }
+
+  .appbar--headline > .icon-btn:first-child {
+    margin-right: auto;
+  }
+
+  .appbar--headline > .appbar-title {
+    order: 1;
+    flex: 1 0 100%;
+    padding: var(--space-0) calc(var(--gutter-touch) - var(--space-2)) var(--space-2);
+  }
+
+  .appbar--headline h2,
+  .appbar--headline .appbar-sub {
+    font-size: var(--font-size-touch-headline);
+    font-weight: var(--font-weight-light);
+    line-height: var(--line-height-headline);
+    letter-spacing: var(--letter-spacing-headline);
+  }
+
+  .appbar--headline h2::after,
+  .appbar--headline .appbar-sub::after {
+    content: ".";
+  }
 }
 
 .icon-btn.tap {
@@ -182,8 +224,6 @@ h2.appbar-title {
 /* The status line under the phone's app bar (the status bar's words). */
 .status-line-wrap {
   flex: none;
-  border-bottom: var(--border-width) solid var(--color-divider);
-  background: var(--color-surface);
 }
 
 .status-line {
@@ -216,7 +256,8 @@ h2.appbar-title {
 }
 
 /* ---------- The list on a phone ---------- */
-.app[data-layout="phone"] .list-toolbar {
+.app:is([data-layout="phone"], [data-layout="two"]) .list-toolbar {
+  flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -281,8 +322,8 @@ h2.appbar-title {
   height: var(--fab-size);
   display: grid;
   place-items: center;
-  border-radius: var(--radius-lg);
-  background: var(--color-accent);
+  border-radius: var(--radius-card);
+  background: var(--color-action);
   color: var(--color-text-on-accent);
   border: var(--space-0);
 }
@@ -739,6 +780,11 @@ h2.appbar-title {
   padding: var(--space-4) var(--space-4);
   border-bottom: var(--border-width) solid var(--color-divider);
   overflow-x: auto;
+}
+
+.drawer-modules > ul {
+  display: flex;
+  gap: var(--space-2);
 }
 
 .drawer-module {

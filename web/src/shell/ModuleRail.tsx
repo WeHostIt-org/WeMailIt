@@ -1,4 +1,6 @@
 import { Icon } from "../ui/Icon.tsx";
+import { NewMessageButton } from "./NewMessageButton.tsx";
+import { SideBrand } from "./SideBrand.tsx";
 import { MODULES, type ModuleId, type ModuleInfo } from "./modules.ts";
 
 interface ModuleRailProps {
@@ -6,9 +8,12 @@ interface ModuleRailProps {
   onSelect: (id: ModuleId) => void;
   /** Shows the unread dot on Mail. */
   mailUnread: boolean;
+  /** Settings has no New Message. */
+  newMessage?: boolean;
 }
 
-export function ModuleRail({ active, onSelect, mailUnread }: ModuleRailProps) {
+/** The top of the side column: the brand, New Message and the modules in one row. */
+export function ModuleRail({ active, onSelect, mailUnread, newMessage = true }: ModuleRailProps) {
   const button = (m: ModuleInfo) => (
     <button
       type="button"
@@ -25,22 +30,15 @@ export function ModuleRail({ active, onSelect, mailUnread }: ModuleRailProps) {
     </button>
   );
 
-  const main = MODULES.filter((m) => m.id !== "settings");
-  const settings = MODULES.find((m) => m.id === "settings");
-
   return (
-    <nav className="rail" aria-label="Modules">
-      <div className="rail-logo" title="WeMailIt">
-        <Icon name="logo" />
-        <span className="visually-hidden">WeMailIt</span>
-      </div>
+    <nav className="rail on-dark" aria-label="Modules">
+      <SideBrand />
+      {newMessage && <NewMessageButton />}
       <ul>
-        {main.map((m) => (
+        {MODULES.map((m) => (
           <li key={m.id}>{button(m)}</li>
         ))}
       </ul>
-      <div className="rail-spacer" />
-      {settings && button(settings)}
     </nav>
   );
 }

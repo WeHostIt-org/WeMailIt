@@ -167,7 +167,7 @@ export function Drawer({
       <div className="drawer-scrim" aria-hidden="true" onClick={onClose} />
       <div
         ref={panel}
-        className="drawer"
+        className="drawer on-dark"
         role="dialog"
         // Only while open: the mail window's shortcuts pause while a modal is shown.
         aria-modal={open ? "true" : undefined}

@@ -2,7 +2,9 @@
  * Base styles and shared controls. Values come from tokens.css only.
  * Layout and component rules follow design/mockups/main-window.html.
  */
+@import "@fontsource-variable/lexend/index.css";
 @import "./tokens.css";
+@import "./themes/night-field.css";
 @import "./forms.css";
 
 *,
@@ -21,11 +23,18 @@ body {
   margin: var(--space-0);
   font-family: var(--font-sans);
   font-size: var(--font-size-md);
+  font-weight: var(--font-weight-regular);
   line-height: var(--line-height-tight);
   color: var(--color-text);
-  background: var(--color-bg-app);
+  background: var(--field-bg);
   overflow: hidden;
   min-width: var(--app-min-w);
+}
+
+/* Thin and quiet: the panes stand on one field, without a bar between them. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-meter-track) transparent;
 }
 
 button {

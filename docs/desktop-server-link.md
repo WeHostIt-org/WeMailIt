@@ -36,7 +36,7 @@ You can link in step 3 of the app's First Time Setup (choose **Link To A WeMailI
 Server**, type the address and press **Check Server**, then go on from step 4 below), or
 at any time later:
 
-1. Open **Settings** (at the bottom of the left rail) and choose **WeMailIt Server**.
+1. Open **Settings** (the last button in the row under **New Message**) and choose **WeMailIt Server**.
 2. Press **Link To A WeMailIt Server**.
 3. Type the **Server Address** your administrator gave you, for example
    `webmail.example.com`, and press **Continue**. Only `https` is used; an address

@@ -1,0 +1,75 @@
+/* Proposal: the screens Night Field has not been approved on yet. Added over the app's own
+   styles when the pictures are taken; moves into the app's files once approved. */
+
+/* A headline as in Mail: name, then what is waiting. */
+.c-list-head h2, .cal-tools h2, .two-tone { font-size: var(--font-size-headline); font-weight: var(--font-weight-light); line-height: var(--line-height-headline); letter-spacing: var(--letter-spacing-headline); }
+.c-list-head h2::after, .cal-tools h2::after, .desktop-settings .page-title::after, .admin-layout .page-title:not(.mc-headline)::after { content: "."; }
+
+/* Contacts */
+.app[data-layout="desktop"] .c-list { background: none; border: 0; }
+.app[data-layout="desktop"] .c-list-head { display: block; padding: var(--space-4) var(--space-7) var(--space-3); }
+.app[data-layout="desktop"] .c-meta { font-size: var(--font-size-sm); }
+.app[data-layout="desktop"] .c-tools { border: 0; padding: var(--space-2) var(--space-7) var(--space-4); }
+.app[data-layout="desktop"] .c-tools .c-search { order: -1; flex-basis: 100%; border-radius: var(--radius-sm); background: var(--color-field-control); }
+.app[data-layout="desktop"] .c-scroll { padding: 0 var(--space-4); }
+.c-letter { position: static; background: none; padding: var(--space-5) var(--space-5) var(--space-2); font-size: var(--font-size-sm); font-weight: var(--font-weight-regular); letter-spacing: 0; }
+.c-row { border: 0; border-radius: var(--radius-row); }
+.c-row:hover { background: var(--color-row-hover); }
+.c-row[aria-selected="true"] { background: var(--color-row-selected); }
+.c-row[aria-selected="true"]::after { content: none; }
+.app[data-layout="desktop"] .contacts > .c-list + * { background: var(--color-surface); border-radius: var(--radius-panel) var(--radius-panel) 0 0; margin-right: var(--space-7); }
+
+/* Calendar */
+.app[data-layout="desktop"] .cal-main { background: none; padding: 0 var(--space-7); }
+.app[data-layout="desktop"] .cal-tools { border: 0; padding: var(--space-4) 0 var(--space-5); gap: var(--space-4); }
+.app[data-layout="desktop"] .cal-tools h2 { order: -2; margin: 0; }
+.app[data-layout="desktop"] .cal-tools > .spacer { order: -1; }
+.app[data-layout="desktop"] .cal-body { background: var(--color-surface); border-radius: var(--radius-panel) var(--radius-panel) 0 0; }
+.app[data-layout="desktop"] .cal-tools .segmented button { padding-inline: var(--space-4); }
+.app[data-layout="desktop"] .calendar > .det { border: 0; background: none; }
+
+/* Settings: the pages stand in the side column, under the modules */
+.app:has(> .desktop-settings) .settings-bar .settings-sep { display: none; }
+@media (min-width: 1100px) {
+  .desktop-settings { padding: var(--space-4) var(--space-10) var(--space-10) !important; }
+  .desktop-settings__nav { position: fixed !important; left: 0; top: 112px; width: var(--folders-w); padding: 0 var(--side-gap); color: var(--side-text, inherit); }
+  .desktop-settings__nav .sub-head { display: none; }
+  .desktop-settings__layout { grid-template-columns: minmax(0, 1fr) !important; padding-left: var(--settings-side, 0); }
+  .desktop-settings__nav .menu-item[aria-current="page"] { background: var(--color-side-current); box-shadow: none; color: var(--color-text); }
+  .desktop-settings__nav .menu-item:hover { background: var(--color-side-hover); }
+  .desktop-settings .page-inner, .settings-shell--side .page-inner { max-width: 1040px; }
+}
+/* Cards: no icon tile, the title carries the card */
+.set-head > .set-icon { background: none; color: var(--color-text-muted); }
+.set-card { border-radius: 16px; }
+.sync-choice:has(input:checked) { background: var(--color-row-selected); border-color: transparent; border-radius: var(--radius-row); }
+table.people th { background: none; text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+
+/* Composer: the subject is the headline of what you write */
+.composer { background: none; }
+.cmp-head { border: 0; padding-top: var(--space-6); }
+.cmp-title { font-size: var(--font-size-title); font-weight: var(--font-weight-light); letter-spacing: var(--letter-spacing-title); }
+.composer .fmt { border: 0; }
+.cmp-actions { border: 0; }
+
+/* Phone */
+.app[data-layout="phone"] :is(.appbar, .status-line, .phone-status) { background: none; border: 0; }
+.app[data-layout="phone"] .fab { background: var(--color-action); color: var(--color-text-on-accent); border: 0; border-radius: 16px; }
+.cal-tools > .spacer { flex: 1; }
+.app .tg { --color-surface-sunken: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg-app)); }
+.app[data-layout="desktop"] .c-card-name { font-size: var(--font-size-title); font-weight: var(--font-weight-light); letter-spacing: var(--letter-spacing-title); }
+.c-sec-head { text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+@media (min-width: 1100px) { .desktop-settings__nav { top: 124px; } }
+.app[data-layout="phone"] .phone-head { padding: 0 var(--gutter-touch) var(--space-4); }
+.app[data-layout="phone"] .phone-head p { margin: 0; font-size: 32px; line-height: 1.15; font-weight: var(--font-weight-light); letter-spacing: var(--letter-spacing-headline); }
+.app[data-layout="phone"] .phone-head p + p { color: var(--color-text-muted); }
+.app[data-layout="phone"] .status-line { border: 0; background: none; }
+.app[data-layout="phone"] .reader, .app[data-layout="phone"] .phone-screen { background: var(--color-surface); }
+.app[data-layout="phone"] .reader-subject, .app[data-layout="phone"] .reader h2 { font-weight: var(--font-weight-light); }
+.app[data-layout="phone"] .list-pane .appbar-title { visibility: hidden; }
+.app[data-layout="phone"] .status-line-wrap { background: none; border: 0; }
+.app[data-layout="phone"] .status-line { min-height: 36px; }
+.app[data-layout="phone"] :is(.calendar, .contacts, .cal-main) { background: none; }
+.app[data-layout="phone"] .p-chips { border: 0; }
+.p-chip[aria-pressed="true"] { background: var(--color-chip-on); border-color: var(--color-chip-on); color: var(--color-chip-on-text); }
+.app[data-layout="phone"] .pa-day { background: none; border: 0; position: static; text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-regular); }

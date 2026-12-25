@@ -11,6 +11,7 @@ import { useAsync } from "../ui/useAsync.ts";
 import { clock, dayMonth, weekday } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import type { Account, Conversation, Person } from "./model.ts";
+import { PeopleField } from "./PeopleField.tsx";
 import { givenName, senderRecipient, useSenderFacts } from "./senderFacts.ts";
 
 interface ContactSidebarProps {
@@ -45,12 +46,17 @@ export function ContactSidebar({ conversation, accounts, open, onToggle }: Conta
       {open && (
         <div className="sidebar-body" id={BODY_ID}>
           {person && conversation ? (
-            <ContactDetails
-              key={person.address}
-              person={person}
-              conversationId={conversation.id}
-              accounts={accounts}
-            />
+            <>
+              {conversation.participants.length > 1 && (
+                <PeopleField people={conversation.participants} />
+              )}
+              <ContactDetails
+                key={person.address}
+                person={person}
+                conversationId={conversation.id}
+                accounts={accounts}
+              />
+            </>
           ) : (
             <p className="side-empty">No Conversation Selected</p>
           )}

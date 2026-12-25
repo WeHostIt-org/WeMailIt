@@ -33,7 +33,7 @@ const LEFT: { icon: IconName; title: string; text: string }[] = [
 export function OverviewView({ section }: { section: Section }) {
   const id = useId();
   const { data, failure, loading, reload } = useRead(section, () => section.client.overview());
-  const { setCount, nowMs, open } = section;
+  const { setCount, setOverview, nowMs } = section;
 
   useEffect(() => {
     if (!data) return;
@@ -41,7 +41,8 @@ export function OverviewView({ section }: { section: Section }) {
     setCount("domains", data.domains);
     setCount("quarantine", data.quarantine);
     setCount("queue", data.queue);
-  }, [data, setCount]);
+    setOverview(data);
+  }, [data, setCount, setOverview]);
 
   if (!data && loading) return <Loading what="the overview" />;
   if (!data && failure) return <ReadFailure failure={failure} onRetry={reload} />;
@@ -131,15 +132,7 @@ export function OverviewView({ section }: { section: Section }) {
             </div>
           ) : (
             <ul className="mc-attn">
-              {data.needsAttention.map((a, i) => (
-                <AttentionItem
-                  key={i}
-                  a={a}
-                  nowMs={nowMs}
-                  open={open}
-                  openPeople={section.openPeople}
-                />
-              ))}
+              <AttentionItems items={data.needsAttention} section={section} />
             </ul>
           )}
         </section>
@@ -163,6 +156,33 @@ export function OverviewView({ section }: { section: Section }) {
         </section>
       </div>
     </div>
+  );
+}
+
+function AttentionItems({ items, section }: { items: Attention[]; section: Section }) {
+  return items.map((a, i) => (
+    <AttentionItem
+      key={i}
+      a={a}
+      nowMs={section.nowMs}
+      open={section.open}
+      openPeople={section.openPeople}
+    />
+  ));
+}
+
+/** Needs Attention beside a list, from the last overview; nothing while there is none. */
+export function NeedsAttentionAside({ section }: { section: Section }) {
+  const id = useId();
+  const items = section.overview?.needsAttention ?? [];
+  if (items.length === 0) return null;
+  return (
+    <aside className="mc-needs" aria-labelledby={id}>
+      <h2 id={id}>Needs Attention</h2>
+      <ul className="mc-attn">
+        <AttentionItems items={items} section={section} />
+      </ul>
+    </aside>
   );
 }
 

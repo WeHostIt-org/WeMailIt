@@ -132,7 +132,7 @@ export function FolderPane({
   });
 
   return (
-    <nav className="folders" aria-label="Folders">
+    <nav className="folders side-pane on-dark" aria-label="Folders">
       <div className="folder-section">
         <ul>
           <FolderRow

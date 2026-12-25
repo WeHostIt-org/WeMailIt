@@ -32,20 +32,25 @@ export interface PhoneChrome {
   password: PasswordNeeded | undefined;
 }
 
-/** The phone list's app bar: Folders, the folder and account, Search and Sync (view 1). */
+/**
+ * The phone list's app bar: Folders, Search and Sync, and under them the folder as a
+ * headline with what waits in it. `note`: the account, small.
+ */
 export function PhoneAppBar({
   chrome,
   title,
   sub,
+  note,
   status,
 }: {
   chrome: PhoneChrome;
   title: string;
   sub: string;
+  note: string;
   status: SourceStatus;
 }) {
   return (
-    <header className="appbar">
+    <header className="appbar appbar--headline">
       <button
         type="button"
         className="icon-btn tap"
@@ -59,6 +64,7 @@ export function PhoneAppBar({
       <div className="appbar-title">
         <h2 id="list-title">{title}</h2>
         {sub && <span className="appbar-sub">{sub}</span>}
+        {note && <span className="appbar-note">{note}</span>}
       </div>
       {chrome.search ? (
         <button

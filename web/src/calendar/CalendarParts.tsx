@@ -220,18 +220,22 @@ export function PhoneBar({
   title,
   titleId,
   sub,
+  note,
   left,
   right,
 }: {
   drawer?: (DrawerButton & { label: string }) | undefined;
   title: string;
   titleId?: string;
+  /** The headline's second line. */
   sub: string;
+  /** Small, under the headline: when it was synced. */
+  note?: string;
   left?: ReactNode;
   right?: ReactNode;
 }) {
   return (
-    <header className="appbar module-appbar">
+    <header className="appbar appbar--headline module-appbar">
       {left ??
         (drawer && (
           <button
@@ -250,6 +254,7 @@ export function PhoneBar({
           {title}
         </h2>
         {sub && <span className="appbar-sub">{sub}</span>}
+        {note && <span className="appbar-note">{note}</span>}
       </div>
       <span className="spacer" />
       {right}

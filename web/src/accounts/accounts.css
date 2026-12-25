@@ -32,6 +32,31 @@
   min-width: 0;
 }
 
+.app--settings[data-layout="desktop"] .desktop-settings {
+  padding-top: var(--space-4);
+}
+
+.app--settings[data-layout="desktop"] .desktop-settings__layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app--settings[data-layout="desktop"] .page-inner {
+  max-width: var(--page-max);
+}
+
+/* No New Message here: the pages follow the modules directly. */
+.app--settings[data-layout="desktop"] > .side-pane {
+  grid-column: 1;
+  grid-row: 2;
+  min-height: var(--space-0);
+  overflow-y: auto;
+  margin-top: calc(var(--side-head-h) - var(--topbar-h) - var(--side-btn-h) - var(--side-gap));
+}
+
+.app--settings[data-layout="desktop"] > .side-pane .sub-head {
+  display: none;
+}
+
 .page-head {
   display: flex;
   align-items: flex-end;

@@ -2062,18 +2062,14 @@ export function ContactsView({
         ? `Synced · ${syncedAt(lastSynced)}`
         : "";
   const page = listed?.page ?? null;
-  const meta = [
-    inDeleted
-      ? deleted
-        ? plural(deleted.length, "Contact", "Contacts")
-        : ""
-      : page
-        ? plural(page.total, "Contact", "Contacts")
-        : "",
-    syncLine,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const countLine = inDeleted
+    ? deleted
+      ? plural(deleted.length, "Contact", "Contacts")
+      : ""
+    : page
+      ? plural(page.total, "Contact", "Contacts")
+      : "";
+  const meta = [countLine, syncLine].filter(Boolean).join(" · ");
 
   const syncButton = (
     <button
@@ -2138,7 +2134,8 @@ export function ContactsView({
           <PhoneBar
             drawer={phoneDrawer}
             title="Contacts"
-            sub={syncLine}
+            sub=""
+            note={syncLine}
             right={load.kind === "ready" ? syncButton : null}
           />
         )}
@@ -2317,7 +2314,8 @@ export function ContactsView({
           drawer={phoneDrawer}
           title={title}
           titleId={listHeadingId}
-          sub={meta}
+          sub={countLine}
+          note={syncLine}
           left={
             inDrawer ? null : (
               <button
@@ -2352,8 +2350,6 @@ export function ContactsView({
         </div>
       )}
       <div className="c-tools">
-        {newButton}
-        {newListButton}
         <label className="visually-hidden" htmlFor={`${listHeadingId}-q`}>
           Search Contacts
         </label>
@@ -2386,6 +2382,10 @@ export function ContactsView({
             }}
           />
         </span>
+        {newButton}
+        {newListButton}
+        {!phone && syncButton}
+        {!phone && listMenu}
         <button
           type="button"
           className="btn btn-ghost"
@@ -2420,8 +2420,6 @@ export function ContactsView({
             </button>
           ))}
         </div>
-        {!phone && syncButton}
-        {!phone && listMenu}
       </div>
       {banners}
       {chooseBar}
@@ -3046,7 +3044,8 @@ export function ContactsView({
           <PhoneBar
             drawer={phoneDrawer}
             title="Possible Duplicates"
-            sub={syncLine}
+            sub=""
+            note={syncLine}
             left={
               inDrawer ? null : (
                 <button
@@ -3119,18 +3118,22 @@ function PhoneBar({
   title,
   titleId,
   sub,
+  note,
   left,
   right,
 }: {
   drawer?: (DrawerButton & { label: string }) | undefined;
   title: string;
   titleId?: string;
+  /** The headline's second line. */
   sub: string;
+  /** Small, under the headline: when it was synced. */
+  note?: string;
   left?: ReactNode;
   right?: ReactNode;
 }) {
   return (
-    <header className="appbar module-appbar">
+    <header className="appbar appbar--headline module-appbar">
       {drawer && (
         <button
           type="button"
@@ -3148,6 +3151,7 @@ function PhoneBar({
           {title}
         </h2>
         {sub && <span className="appbar-sub">{sub}</span>}
+        {note && <span className="appbar-note">{note}</span>}
       </div>
       <span className="spacer" />
       {left}
@@ -3217,7 +3221,7 @@ function BooksPane({
     </li>
   );
   return (
-    <nav className="c-books" aria-label="Address Books">
+    <nav className="c-books side-pane on-dark" aria-label="Address Books">
       <ul className="c-book-list">{item("all", "All Contacts", String(total), false)}</ul>
       {accounts.map((a) => {
         const msg = bookMessage(syncs[a.accountId] ?? a.sync);

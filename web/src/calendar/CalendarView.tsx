@@ -2219,7 +2219,10 @@ export function CalendarView({
 
   const inDrawer = !!folderSlot;
   const pane = (
-    <nav className={inDrawer ? "cal-pane in-drawer" : "cal-pane"} aria-label="Calendars And Dates">
+    <nav
+      className={inDrawer ? "cal-pane on-dark in-drawer" : "cal-pane side-pane on-dark"}
+      aria-label="Calendars And Dates"
+    >
       {anyCalendars && (
         <MiniMonth
           month={miniMonth}
@@ -2316,7 +2319,8 @@ export function CalendarView({
           <PhoneBar
             drawer={phoneDrawer}
             title="Calendar"
-            sub={statusText}
+            sub=""
+            note={statusText}
             right={ready ? syncChip : null}
           />
         )}
@@ -2948,7 +2952,7 @@ export function CalendarView({
   }[current];
 
   if (phone) {
-    const phoneTitle = phoneView === "agenda" ? "Calendar" : label;
+    const phoneTitle = phoneView === "agenda" ? "Agenda" : label;
     // The editor's full-screen sheet is modal: the calendar behind it is inert (no Tab, no
     // screen-reader cursor) until it closes.
     const behindSheet = writeStep?.kind === "edit" ? true : undefined;
@@ -2994,7 +2998,8 @@ export function CalendarView({
           <PhoneBar
             drawer={phoneDrawer}
             title={phoneTitle}
-            sub={phoneView === "agenda" ? spanText(range) : statusText}
+            sub={phoneView === "agenda" ? spanText(range) : ""}
+            note={phoneView === "agenda" ? "" : statusText}
             right={
               <>
                 {searching && (

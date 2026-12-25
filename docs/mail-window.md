@@ -24,12 +24,12 @@ From left to right:
 
 | Area            | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                                                                                                                                                        |
-| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                                                                                                                                                                                    |
-| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. Folders inside folders are indented one step per level (up to four), named by their own part of the path; screen readers hear the level ("Renewals, level 4"). A folder that only holds other folders is shown greyed. |
-| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button.                                                                                                                                                        |
+| Module rail     | At the top of the dark side column: the WeMailIt name, **New Message**, and a row of buttons for Mail, Calendar, Contacts, Tasks, Notes and Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                                                                       |
+| Top bar         | **Send And Receive**, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                                                                                                                                                                           |
+| Folder pane     | Under the module buttons: All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. Folders inside folders are indented one step per level (up to four), named by their own part of the path; screen readers hear the level ("Renewals, level 4"). A folder that only holds other folders is shown greyed. |
+| Message list    | A headline with the folder's name and how many are unread, then the folder's conversations, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button.                                                                                                                                                        |
 | Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                                                                                                                                                                             |
-| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                                                                                                                                                                           |
+| Contact sidebar | When two or more other people take part, a small picture of everyone in the conversation and you. Then the main person: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                                                                                                                                                                           |
 | Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                                                                                                                                                                             |
 
 ### The Vacation Reply Bar
@@ -435,7 +435,7 @@ web client, with your computer doing the server's part. The differences:
 
 ## Writing and Sending
 
-In the web client, **New Message** (top bar) opens the composer in the reading pane.
+In the web client, **New Message** (top of the side column) opens the composer in the reading pane.
 **Reply**, **Reply All** and **Forward** (reading pane toolbar), or clicking into the
 quick reply box, open it below the conversation; switch between the three at the top
 of the composer. What happens when a message is sent, and the limits, are described in
@@ -1048,8 +1048,9 @@ The web client fits the window it is in, and changes as you resize it or turn a 
 
 On a phone:
 
-- **The list** has its own bar: Folders, the folder and account, **Search** and **Sync**.
-  The line under it shows the counts and the sync status; tap it when it reports a
+- **The list** has its own bar: Folders, **Search** and **Sync**. Under it stand the folder
+  and how many are unread in large type (and the account, for one account's folder), then
+  a line with the counts and the sync status; tap it when it reports a
   problem. Pull the list down to sync. The round **New Message** button is at the bottom
   right. Nothing opens by itself: tap a conversation to read it.
 - **Reading**: the conversation fills the screen, the newest message open. The top bar
@@ -1091,7 +1092,7 @@ one line ("Step 2 Of 5 · …") with a **Steps** button for the list of steps.
 
 - **Theme**: the sun, moon or screen button in the top bar opens a menu with **Follow
   System**, **Light** and **Dark**. Follow System (the default) matches your operating
-  system's light or dark setting and changes with it.
+  system's light or dark setting and changes with it. The side column is dark in both.
 - **Density**: **Comfortable** shows avatars and a preview line for each conversation.
   **Compact** fits more on screen: two-line rows without avatars or previews, and tighter
   spacing everywhere.
