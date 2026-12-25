@@ -415,4 +415,96 @@ describe("administration: single sign-on", () => {
       await screen.findByRole("heading", { level: 1, name: "Two-Step Verification" }),
     ).toBeVisible();
   });
+
+  it("shows who has mail and why not, and connects and disconnects a mailbox", async () => {
+    const { fake } = await openSingleSignOn({ people: "mixed" }, (f) => {
+      f.ssoMail.people.set("lee.chen@example.test", {
+        state: "waiting",
+        reason: "ask_an_administrator",
+      });
+    });
+    expect(screen.getByRole("region", { name: "1 Person Is Waiting For Mail." })).toBeVisible();
+    expect(within(row("Lee Chen")).getByText("Waiting For You")).toBeVisible();
+    fireEvent.click(
+      within(row("Lee Chen")).getByRole("button", { name: "Connect Mailbox For Lee Chen" }),
+    );
+    await confirmWithPassword();
+    const connect = await screen.findByRole("dialog", {
+      name: "Connect lee.chen@example.test To Lee Chen?",
+    });
+    expect(within(connect).getByText(/does not mark it as verified/)).toBeVisible();
+    fireEvent.click(within(connect).getByRole("button", { name: "Connect Mailbox" }));
+    expect(
+      await screen.findByText(
+        "Done: lee.chen@example.test is connected to Lee Chen. Recorded under Changes.",
+      ),
+    ).toBeVisible();
+    expect(within(row("Lee Chen")).getByText("Connected")).toBeVisible();
+    expect(
+      within(row("Lee Chen")).getByText(`Connected by ${FAKE_ADMIN.name} today`, { exact: false }),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: /Waiting For Mail/ })).toBeNull();
+
+    fireEvent.click(
+      within(row("Lee Chen")).getByRole("button", { name: "Disconnect Mailbox Of Lee Chen" }),
+    );
+    const disconnect = await screen.findByRole("dialog", {
+      name: "Disconnect lee.chen@example.test From Lee Chen?",
+    });
+    fireEvent.click(within(disconnect).getByRole("button", { name: "Disconnect Mailbox" }));
+    await screen.findByText(
+      "Done: lee.chen@example.test is disconnected from Lee Chen. Recorded under Changes.",
+    );
+    expect(within(row("Lee Chen")).getByText("Not Connected")).toBeVisible();
+    expect(fake.ssoMail.people.get("lee.chen@example.test")?.by).toBe("administrator");
+  });
+
+  it("makes a person's own disconnect final", async () => {
+    const { fake } = await openSingleSignOn({ people: "mixed" }, (f) => {
+      f.ssoMail.people.set("lee.chen@example.test", {
+        state: "disconnected",
+        reason: "disconnected_by_person",
+        by: "person",
+        at: 1,
+      });
+    });
+    const name = "Keep Mailbox Disconnected For Lee Chen";
+    fireEvent.click(within(row("Lee Chen")).getByRole("button", { name }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("dialog", {
+      name: "Keep lee.chen@example.test Disconnected?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Disconnected" }));
+    await screen.findByText(/^Done: lee.chen@example.test is disconnected/);
+    expect(fake.ssoMail.people.get("lee.chen@example.test")?.by).toBe("administrator");
+    expect(within(row("Lee Chen")).queryByRole("button", { name })).toBeNull();
+  });
+
+  it("says when mailboxes cannot be connected, and opens Mailcow or the other person", async () => {
+    await openSingleSignOn({ people: "mixed" }, (f) => {
+      f.ssoMail.mailcow = "changes_off";
+      f.ssoMail.people.set("lee.chen@example.test", { state: "waiting", reason: "changes_off" });
+      f.ssoMail.people.set("morgan.hale@example.test", {
+        state: "not_connected",
+        reason: "belongs_to_other",
+        other: { id: "u-pn", name: "Priya Nair" },
+      });
+    });
+    const region = screen.getByRole("region", {
+      name: "1 Person Has No Mail Because Mailcow Changes Are Off.",
+    });
+    expect(
+      within(row("Lee Chen")).getByRole("button", { name: "Connect Mailbox For Lee Chen" }),
+    ).toBeDisabled();
+    expect(
+      within(row("Morgan Hale")).getByText("The address belongs to Priya Nair in WeMailIt"),
+    ).toBeVisible();
+    expect(
+      within(row("Morgan Hale")).getByRole("button", { name: "Open Priya Nair" }),
+    ).toBeVisible();
+    fireEvent.click(within(region).getByRole("button", { name: "Open Mailcow" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: "Mailcow" })).toBeVisible();
+    });
+  });
 });

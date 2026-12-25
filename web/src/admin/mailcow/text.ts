@@ -8,6 +8,7 @@ import type {
   MailboxState,
   MailcowConnection,
   MailcowFailure,
+  MailcowMailbox,
   MailcowStatus,
   Protocols,
 } from "../../api/mailcow.ts";
@@ -170,6 +171,17 @@ const WITHDRAWN_WHY: Record<string, string> = {
   address_changed: "the Mailcow address changed",
 };
 
+/** Why Link To Me links ended without Unlink. */
+const UNLINKED_WHY: Record<string, string> = {
+  blocked: "This administrator was blocked",
+  not_administrator: "No longer an administrator, or blocked",
+};
+
+const DISCONNECTED_WHY: Record<string, string> = {
+  blocked: "This person was blocked",
+  sign_in_ended: "Their single sign-on ended",
+};
+
 /** "quarantine:11" and "queue:all" as words. */
 function targetWords(target: string): string {
   if (target === "queue:all") return "";
@@ -255,6 +267,28 @@ export function changeWhat(e: ChangeEntry): string {
       return `Turned on alias ${target}`;
     case "mailcow.alias.turned_off":
       return `Turned off alias ${target}`;
+    case "mailcow.mailbox.linked_to_me":
+    case "mailcow.mailbox.unlinked_from_me": {
+      const box = typeof d.person === "string" ? `${target} (${d.person})` : target;
+      const who = typeof d.administrator === "string" ? d.administrator : e.actor;
+      if (e.action === "mailcow.mailbox.unlinked_from_me") return `Unlinked ${box} from ${who}`;
+      return d.result === "done" ? `Linked ${box} to ${who}` : `Tried to link ${box} to ${who}`;
+    }
+    case "mailcow.mailbox.connected":
+    case "mailcow.mailbox.disconnected": {
+      const person = typeof d.person === "string" ? d.person : "a person";
+      if (e.action === "mailcow.mailbox.disconnected")
+        return `Disconnected ${target} from ${person}`;
+      return d.result === "done"
+        ? `Connected ${target} to ${person}`
+        : `Did not connect ${target} to ${person}`;
+    }
+    case "mailcow.mailbox_access.set":
+      return d.to === "automatic"
+        ? `Set ${target} to connect mailboxes automatically`
+        : d.to === "ask"
+          ? `Set ${target} to ask an administrator before connecting mailboxes`
+          : `Turned off connecting mailboxes for ${target}`;
     case "mailcow.app_password.created":
       return `Made an app password for ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_on":
@@ -279,6 +313,30 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
   const notes: string[] = [];
   if (e.action === "mailcow.app_password.created") notes.push("Password value not recorded");
   if (e.action === "mailcow.connection.saved") notes.push("Key value not recorded");
+  if (e.action === "mailcow.mailbox.linked_to_me") {
+    if (result === "done") notes.push("App password made; value not recorded");
+    if (e.details.allowed === true) notes.push("Ticked: allowed to open this mailbox");
+  }
+  if (e.action === "mailcow.mailbox.connected" && result === "done") {
+    if (e.details.by === "automatic") {
+      const verified = e.details.addressVerified === true ? "" : "; address not marked as verified";
+      notes.push(`Automatically, at single sign-on${verified}`);
+    }
+    notes.push("App password made; value not recorded");
+  }
+  if (
+    e.action === "mailcow.mailbox.unlinked_from_me" ||
+    e.action === "mailcow.mailbox.disconnected"
+  ) {
+    const words = e.action === "mailcow.mailbox.disconnected" ? DISCONNECTED_WHY : UNLINKED_WHY;
+    const why = typeof e.details.why === "string" ? words[e.details.why] : undefined;
+    if (why) notes.push(why);
+    notes.push(
+      e.details.appPassword === "turned_off"
+        ? "App password turned off in Mailcow"
+        : "Nobody has the app password; turning it off in Mailcow is listed separately",
+    );
+  }
   switch (result) {
     case "done":
       return { text: "Done", kind: "tag-on", note: notes.join(" · ") };
@@ -298,7 +356,12 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
       return {
         text: "Failed",
         kind: "tag-bad",
-        note: reason ? words(reason) : "WeMailIt could not finish it",
+        note:
+          reason === "not_accepted"
+            ? `The mail server did not accept the app password; ${e.details.appPassword === "turned_off" ? "it was turned off again" : "it is still on in Mailcow, but nobody has it"}`
+            : reason
+              ? words(reason)
+              : "WeMailIt could not finish it",
       };
     default:
       return { text: capitalise(result), kind: "tag-warn", note: words(reason) };
@@ -308,4 +371,15 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
 /** "Alias already exists" from "alias_already_exists". */
 function words(reason: string): string {
   return capitalise(reason.replace(/_/g, " "));
+}
+
+/** "today at 10:42", "yesterday at 17:40" or "on 18 December 2026". */
+export function linkedWhen(at: number, nowMs: number): string {
+  const text = formatWhen(at, nowMs);
+  return text.includes(", ") ? text.replace(", ", " at ") : `on ${text}`;
+}
+
+/** The mailbox is in the administrator's Mail through Link To Me (also when it stopped). */
+export function isLinkedToMe(box: MailcowMailbox): boolean {
+  return box.linkToMe.state === "linked" || box.linkToMe.state === "stopped";
 }

@@ -1490,6 +1490,7 @@ async fn answer_panel(state: &AppState, you: i64, public_id: String) -> ApiResul
 /// `not_done`: the Mailcow block was asked but cannot be sent now; it is
 /// stored as failed with its class (except `busy`: the change that runs
 /// records its own outcome) and recorded with its own row.
+#[allow(clippy::too_many_lines)] // one transaction, read top to bottom
 fn block_in_tx(
     c: &Conn,
     cur: &CurrentSession,
@@ -1544,6 +1545,13 @@ fn block_in_tx(
     // open WeMailIt password link too.
     if body.block_sign_in {
         super::password_links::withdraw_for_block(&tx, cur, ip, &target, now)?;
+        // Link To Me D14: every mailbox they linked as an administrator ends.
+        let who = crate::mailcow::Actor {
+            user_id: cur.session.user.id,
+            email: cur.session.user.email.clone(),
+            client_ip: ip.to_owned(),
+        };
+        super::link_to_me::end_links_in_tx(&tx, Some(&who), target.id, Some("blocked"), now)?;
     }
     // `person.blocked` only when WeMailIt sign-in was blocked now; a Mailcow
     // block alone is its own action, so Recent Activity never says "blocked"
@@ -1688,6 +1696,14 @@ pub async fn block(
         // The trigger ended the person's pending sign-ins: drop the mailbox
         // passwords waiting in memory for them now, not at the next sweep.
         super::admin::drop_orphaned_mailbox_passwords(&state).await;
+        // Turns off the app passwords of their Link To Me links in Mailcow;
+        // what fails is tried again every minute, then less often.
+        let st = state.clone();
+        state.mailcow_change_tasks().spawn(async move {
+            if let Err(e) = super::link_to_me::tidy(&st).await {
+                tracing::warn!(error = %e, "cannot tidy up Link To Me links");
+            }
+        });
     }
     if counts.sessions_ended > 0 || counts.mail_passwords_deleted > 0 {
         tracing::info!(

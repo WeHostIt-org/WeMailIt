@@ -90,7 +90,7 @@ use crate::AppState;
 // Errors
 // ---------------------------------------------------------------------------
 
-fn api_error(e: MailcowError) -> AppError {
+pub(super) fn api_error(e: MailcowError) -> AppError {
     match e {
         MailcowError::NotSetUp => AppError::new(
             StatusCode::CONFLICT,
@@ -167,7 +167,7 @@ fn not_found(what: &str) -> AppError {
     )
 }
 
-fn field(name: &str, code: &str, message: &str) -> AppError {
+pub(super) fn field(name: &str, code: &str, message: &str) -> AppError {
     AppError::validation(vec![FieldError {
         field: name.to_owned(),
         code: code.to_owned(),
@@ -175,7 +175,7 @@ fn field(name: &str, code: &str, message: &str) -> AppError {
     }])
 }
 
-fn mailbox_param(address: &str) -> ApiResult<String> {
+pub(super) fn mailbox_param(address: &str) -> ApiResult<String> {
     let a = client::normalise_address(address);
     if client::valid_mailbox(&a) {
         Ok(a)
@@ -184,7 +184,7 @@ fn mailbox_param(address: &str) -> ApiResult<String> {
     }
 }
 
-fn actor(current: &CurrentSession, ip: std::net::IpAddr) -> Actor {
+pub(super) fn actor(current: &CurrentSession, ip: std::net::IpAddr) -> Actor {
     Actor {
         user_id: current.session.user.id,
         email: current.session.user.email.clone(),
@@ -705,7 +705,7 @@ pub async fn put_connection(
     Ok(Json(status_view(&state, &current).await?))
 }
 
-fn audit_detail(
+pub(super) fn audit_detail(
     c: &wemailit_sql::Conn,
     who: &Actor,
     action: &str,
@@ -1330,6 +1330,8 @@ pub struct MailboxView {
     /// Reset Password), not by an administrator: a new link keeps the block and
     /// allows sign-in when used.
     pub blocked_for_link: bool,
+    /// "Your Access": whether you linked it with Link To Me.
+    pub link_to_me: super::link_to_me::LinkToMeView,
 }
 
 /// A domain a mailbox can be added in.
@@ -1378,7 +1380,10 @@ pub struct MailboxList {
         (status = 504, description = "`mailcow_unreachable`", body = ApiError),
     )
 )]
-pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<MailboxList>> {
+pub async fn get_mailboxes(
+    State(state): State<AppState>,
+    current: CurrentSession,
+) -> ApiResult<Json<MailboxList>> {
     let loaded = loaded_for_read(&state).await?;
     let read_boxes = read(&state, &loaded, Read::Mailboxes).await?;
     let rows = client::elements(&read_boxes);
@@ -1390,13 +1395,14 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
         .filter_map(Domain::of)
         .collect();
     let read_at = touch(&state, None).await?;
-    let (people, links, link_blocks) = state
+    let (people, links, link_blocks, access) = state
         .db()
         .call(move |c| {
             Ok((
                 mstore::people_by_email(c)?,
                 mstore::open_links(c, read_at)?,
                 mstore::link_blocks(c)?,
+                super::link_to_me::Access::load(c, &current.session.user, read_at)?,
             ))
         })
         .await?;
@@ -1424,6 +1430,7 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
                 reset_link_expires_at: links.get(&m.address).copied(),
                 blocked_for_link: m.state == MailboxState::SignInBlocked
                     && link_blocks.contains(&m.address),
+                link_to_me: access.of(&m.address),
                 address: m.address,
                 name: m.name,
                 domain: m.domain,
@@ -1685,7 +1692,7 @@ pub enum AppProtocol {
 }
 
 impl AppProtocol {
-    fn field(self) -> &'static str {
+    pub(super) fn field(self) -> &'static str {
         match self {
             Self::Imap => "imap_access",
             Self::Smtp => "smtp_access",
@@ -2132,7 +2139,7 @@ pub async fn get_changes(State(state): State<AppState>) -> ApiResult<Json<Change
 // ---------------------------------------------------------------------------
 
 /// Reads one mailbox (the state before a change).
-async fn current_mailbox(
+pub(super) async fn current_mailbox(
     state: &AppState,
     loaded: &Loaded,
     mailbox: &str,
@@ -2760,7 +2767,8 @@ pub struct PasswordLinkCreated {
 /// and never the administrator's own mailbox (409 with `own_message`). Own
 /// means the administrator's WeMailIt address, or any mail account linked to
 /// their own person (Link Mailbox or Mailbox Login, linked or unlinked, kept in
-/// the mail engine or only in the link record), each compared with the domain
+/// the mail engine or only in the link record; not one linked with Link To Me,
+/// which is somebody else's), each compared with the domain
 /// in every IDNA form ([`client::same_mailbox_any_form`]). If the mail engine
 /// cannot list the accounts the change is refused (fails closed). Then the
 /// mailbox must be a WeMailIt person's who is not an administrator (409
@@ -2779,9 +2787,16 @@ async fn recovery_mailbox(
         return Err(own());
     }
     let user_id = user.id;
-    let linked: Vec<String> = state
+    let owner = crate::mail::owner_of(&user.public_id)?;
+    let o = owner.as_str().to_owned();
+    let (linked, not_own): (Vec<String>, Vec<i64>) = state
         .db()
-        .call(move |c| store::links::emails_of_person(c, user_id))
+        .call(move |c| {
+            Ok((
+                store::links::emails_of_person(c, user_id)?,
+                store::links::administrator_accounts(c, &o)?,
+            ))
+        })
         .await?;
     if linked
         .iter()
@@ -2789,7 +2804,6 @@ async fn recovery_mailbox(
     {
         return Err(own());
     }
-    let owner = crate::mail::owner_of(&user.public_id)?;
     let accounts = state
         .engine()
         .for_owner(owner)
@@ -2798,6 +2812,7 @@ async fn recovery_mailbox(
         .map_err(|e| anyhow::anyhow!("listing accounts: {}", e.code.as_str()))?;
     if accounts
         .iter()
+        .filter(|a| !not_own.contains(&a.id.0))
         .any(|a| client::same_mailbox_any_form(&mailbox, &a.config.email))
     {
         return Err(own());
@@ -3317,7 +3332,7 @@ pub struct AppPasswordCreated {
 
 /// 16 random characters in four groups (`Q7mR-2vXk-9pLt-Hc4W`), from letters
 /// and digits without look-alikes; about 92 bits.
-fn new_app_password() -> anyhow::Result<Zeroizing<String>> {
+pub(super) fn new_app_password() -> anyhow::Result<Zeroizing<String>> {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let bytes = Zeroizing::new(random_bytes::<64>()?);
     let mut out = Zeroizing::new(String::with_capacity(19));

@@ -16,11 +16,13 @@ import { useClients } from "../api/clientsContext.ts";
 import type {
   ChangeProviderResult,
   FieldProblem,
+  MailAccess,
   NewPeoplePolicy,
   ProviderChange,
   ProviderChangeEffects,
   RemoveProviderResult,
   SingleSignOnAdmin,
+  SsoMailcow,
   SsoProviderPeople,
   SsoProviderType,
 } from "../api/types.ts";
@@ -55,6 +57,7 @@ interface Values {
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
+  mailAccess: MailAccess;
   allowAdministrators: boolean;
 }
 
@@ -102,6 +105,7 @@ function initialValues(p: SsoProviderPeople, allowAdministrators: boolean): Valu
     newPeople: p.newPeople,
     requireVerifiedEmail: p.requireVerifiedEmail,
     privateNetwork: p.privateNetwork,
+    mailAccess: p.mailAccess,
     allowAdministrators,
   };
 }
@@ -118,6 +122,7 @@ function toChange(v: Values): ProviderChange {
     newPeople: v.newPeople,
     requireVerifiedEmail: v.requireVerifiedEmail,
     privateNetwork: v.privateNetwork,
+    mailAccess: v.mailAccess,
     allowAdministrators: v.allowAdministrators,
   };
 }
@@ -248,11 +253,192 @@ function TextField({
   );
 }
 
+const MAIL_CHOICES: { access: MailAccess; label: string; help: string }[] = [
+  {
+    access: "ask",
+    label: "Ask An Administrator",
+    help: "WeMailIt finds the mailbox with the person's address. You connect it with one click in the People list.",
+  },
+  {
+    access: "automatic",
+    label: "Automatically",
+    help: "The mailbox with the person's address is connected when they sign in. Works with Authentik's default settings.",
+  },
+  {
+    access: "off",
+    label: "Off",
+    help: "People can sign in, but have no mail until they get it another way.",
+  },
+];
+
+/** Mail (design/mockups/single-sign-on-mail.html, view 2). */
+function MailCard({
+  id,
+  name,
+  access,
+  mailcow,
+  verifiedOnly,
+  turnsAutomatic,
+  vouched,
+  onAccess,
+  onVouched,
+  onOpenMailcow,
+}: {
+  id: string;
+  name: string;
+  access: MailAccess;
+  mailcow: SsoMailcow;
+  /** New people need an address the provider marks as verified. */
+  verifiedOnly: boolean;
+  turnsAutomatic: boolean;
+  vouched: boolean;
+  onAccess: (access: MailAccess) => void;
+  onVouched: (vouched: boolean) => void;
+  onOpenMailcow: () => void;
+}) {
+  const unavailable = mailcow === "not_mailcow" || mailcow === "read_only_key";
+  return (
+    <section className="set-card" aria-labelledby={`${id}-h`}>
+      <header className="set-head">
+        <span className="set-icon on">
+          <Icon name="mail" />
+        </span>
+        <div>
+          <h2 className="set-title" id={`${id}-h`}>
+            Mail
+          </h2>
+          <p className="set-desc">
+            How people who sign in with {name} get their mailbox. Nobody types a mailbox password.
+          </p>
+        </div>
+      </header>
+      <div className="set-body">
+        {mailcow === "not_mailcow" && (
+          <div className="callout">
+            <Icon name="info" />
+            <p>
+              <strong>Only With Mailcow.</strong> The mail server is not a connected Mailcow, so
+              people signing in with {name} cannot open mail without a mailbox password.
+            </p>
+          </div>
+        )}
+        {mailcow === "read_only_key" && (
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>Mailcow Is Connected With A Read-Only Key.</strong> WeMailIt needs a
+                read-write key to make app passwords.
+              </p>
+              <p>
+                <button type="button" className="btn btn-secondary" onClick={onOpenMailcow}>
+                  <Icon name="server" size="sm" />
+                  Open Mailcow Connection
+                </button>
+              </p>
+            </div>
+          </div>
+        )}
+        {mailcow === "changes_off" && (
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>Mailcow Changes Are Off.</strong> You can choose here, but nobody&rsquo;s
+                mailbox is connected until changes are allowed. Those people sign in without mail.
+              </p>
+              <p>
+                <button type="button" className="btn btn-secondary" onClick={onOpenMailcow}>
+                  <Icon name="server" size="sm" />
+                  Open Mailcow
+                </button>
+              </p>
+            </div>
+          </div>
+        )}
+        {verifiedOnly && access !== "off" && !unavailable && (
+          <div className="callout warn">
+            <Icon name="alert" />
+            <p>
+              <strong>New People May Not Be Able To Sign In With {name} Yet.</strong> Require A
+              Verified Email Address is on under Who Gets In, and Authentik marks every address as
+              not verified by default. Turn it off there, or new people never get as far as their
+              mail.
+            </p>
+          </div>
+        )}
+        <fieldset className="field" disabled={unavailable}>
+          <legend>Connect Mailboxes</legend>
+          <div className="radios">
+            {MAIL_CHOICES.map((c) => (
+              <div className="check" key={c.access}>
+                <input
+                  type="radio"
+                  name={id}
+                  id={`${id}-${c.access}`}
+                  checked={access === c.access}
+                  aria-describedby={`${id}-${c.access}-h`}
+                  onChange={() => {
+                    onAccess(c.access);
+                  }}
+                />
+                <label htmlFor={`${id}-${c.access}`}>{c.label}</label>
+                <p className="help" id={`${id}-${c.access}-h`}>
+                  {c.help}
+                </p>
+              </div>
+            ))}
+          </div>
+        </fieldset>
+        {access === "automatic" && !unavailable && (
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>Whoever Has The Address Gets The Mailbox.</strong> WeMailIt then trusts
+                every address {name} sends, also when it is not marked as verified. Someone who can
+                change their own email in {name} could open a colleague&rsquo;s mail.
+              </p>
+              <p>
+                In Authentik, check under System, Settings, that <b>Allow users to change email</b>{" "}
+                is off, and that nobody can choose their own address when signing up.
+              </p>
+            </div>
+          </div>
+        )}
+        {turnsAutomatic && !unavailable && (
+          <div className="check">
+            <input
+              type="checkbox"
+              id={`${id}-vouch`}
+              checked={vouched}
+              onChange={(e) => {
+                onVouched(e.target.checked);
+              }}
+            />
+            <label htmlFor={`${id}-vouch`}>
+              People cannot change or choose their own email address in {name}
+            </label>
+          </div>
+        )}
+        <p className="help">
+          Changing this ends no connection that already exists. People who already signed up are
+          included from their next sign-in.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 interface ProviderFormProps {
   provider: SsoProviderPeople;
   allowAdministrators: boolean;
   /** Removing it turns single sign-on off. */
   onlyProvider: boolean;
+  /** Whether WeMailIt can connect mailboxes in Mailcow now. */
+  mailcow: SsoMailcow;
+  /** Opens the Mailcow page. */
+  onOpenMailcow: () => void;
   proof: ProofRun;
   onCancel: () => void;
   onSaved: (page: SingleSignOnAdmin, message: string) => void;
@@ -268,6 +454,8 @@ export function ProviderForm({
   provider,
   allowAdministrators,
   onlyProvider,
+  mailcow,
+  onOpenMailcow,
   proof,
   onCancel,
   onSaved,
@@ -289,6 +477,8 @@ export function ProviderForm({
   );
   const [warning, setWarning] = useState<Warning | null>(null);
   const [removing, setRemoving] = useState(false);
+  // Automatically was chosen here: "People cannot change their address" has to be ticked.
+  const [vouched, setVouched] = useState(false);
   // An element id to focus after a render, kept until it is shown, enabled and focused;
   // the title when the form opens.
   const askFocus = useLayoutFocusRequest(`${id}-title`);
@@ -300,6 +490,7 @@ export function ProviderForm({
   const key = JSON.stringify(change);
   // The latest dry run; `exact` only when it is for the values on screen now.
   const effects = checked?.effects ?? null;
+  const turnsAutomatic = v.mailAccess === "automatic" && start.mailAccess !== "automatic";
   const exact = checked?.key === key ? checked.effects : null;
   const preset = PRESETS[v.type];
   const fieldId = (k: FieldKey) =>
@@ -356,7 +547,11 @@ export function ProviderForm({
   ): Promise<void> => {
     switch (result.kind) {
       case "ok":
-        onSaved(result.page, savedMessage(sent.buttonName, 0, known));
+        onSaved(
+          result.page,
+          savedMessage(sent.buttonName, 0, known) +
+            (turnsAutomatic ? ` Mailboxes connect when people sign in with ${name}.` : ""),
+        );
         return;
       case "invalid":
         showErrors(fromProblems(result.fields));
@@ -379,8 +574,11 @@ export function ProviderForm({
         return;
       }
       case "confirmRequired": {
-        const again = await proof(`change who can sign in with ${name}`, () =>
-          admin.changeProvider(provider.id, sent),
+        const again = await proof(
+          turnsAutomatic && !whoChanged(v, start)
+            ? `connect mailboxes automatically for everyone who signs in with ${name}`
+            : `change who can sign in with ${name}`,
+          () => admin.changeProvider(provider.id, sent),
         );
         if (again !== null) await handle(again, sent, known);
         return;
@@ -390,7 +588,7 @@ export function ProviderForm({
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || (turnsAutomatic && !vouched)) return;
     setFormError(null);
     const local: Errors = { fields: {}, other: [] };
     if (secretOpen && !secret)
@@ -404,7 +602,11 @@ export function ProviderForm({
     setErrors(NO_ERRORS);
     // `version`: the settings this form was opened with, so a change someone else saved
     // meanwhile is refused instead of overwritten.
-    const base: ProviderChange = { ...change, version: provider.version };
+    const base: ProviderChange = {
+      ...change,
+      ...(turnsAutomatic ? { mailAddressesTrusted: vouched } : {}),
+      version: provider.version,
+    };
     const sent: ProviderChange = secretOpen ? { ...base, clientSecret: secret } : base;
     setBusy(true);
     try {
@@ -435,7 +637,9 @@ export function ProviderForm({
     else if (effects.confirmRequired)
       foot = whoChanged(v, start)
         ? "Saving asks Confirm It Is You, because you changed who can get in."
-        : "Saving asks Confirm It Is You, because WeMailIt may then connect to a private address.";
+        : turnsAutomatic
+          ? "Saving asks Confirm It Is You, because this opens mailboxes."
+          : "Saving asks Confirm It Is You, because WeMailIt may then connect to a private address.";
   }
 
   let issuerNote: ReactNode = null;
@@ -890,8 +1094,27 @@ export function ProviderForm({
             </div>
           </section>
 
+          <MailCard
+            id={`${id}-mail`}
+            name={name}
+            access={v.mailAccess}
+            mailcow={mailcow}
+            verifiedOnly={v.requireVerifiedEmail && v.newPeople === "create_automatically"}
+            turnsAutomatic={turnsAutomatic}
+            vouched={vouched}
+            onAccess={(access) => {
+              set("mailAccess", access);
+            }}
+            onVouched={setVouched}
+            onOpenMailcow={onOpenMailcow}
+          />
+
           <div className="form-foot">
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || (turnsAutomatic && !vouched)}
+            >
               <Icon name="check" size="sm" />
               Save
             </button>

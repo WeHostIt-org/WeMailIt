@@ -7,7 +7,7 @@
  * password was accepted, Unlink hides the mailbox and a new link shows it again.
  */
 
-import type { LinkedMailbox } from "./peopleTypes.ts";
+import type { LinkedMailbox, MailboxLink } from "./peopleTypes.ts";
 
 /** The only mailbox password the fake mail server accepts for Link Mailbox. */
 export const FAKE_LINK_PASSWORD = "fake-mailbox-password";
@@ -34,6 +34,8 @@ export interface LinksCaller {
   ssoOn: boolean;
   ssoProviders: { id: string; name: string }[];
   administratorsMayUseSso: boolean;
+  /** Link To Me (fakeMailcow.ts): `administratorMailboxes` and `openedBy`. */
+  linkToMe: Pick<MailboxLink, "administratorMailboxes" | "openedBy">;
   /** Every other person's WeMailIt address. */
   otherAddresses: string[];
   /**
@@ -116,6 +118,7 @@ export class FakeLinks {
       main: m.main,
       passwordSaved: m.passwordSaved,
       linkedAt: m.linkedAt,
+      singleSignOn: false,
     };
   }
 
@@ -127,6 +130,7 @@ export class FakeLinks {
       allowedDomains: caller.allowedDomains,
       canLink: caller.method === "local_accounts" && !caller.recovery,
       mailboxes: this.mailServer ? this.shown(caller).map((m) => this.view(m)) : [],
+      ...caller.linkToMe,
     };
   }
 
@@ -219,6 +223,7 @@ export class FakeLinks {
         passwordSaved: true,
         linkedAt: now,
         hidden: false,
+        singleSignOn: false,
       };
       this.mailboxes.push(mailbox);
     }

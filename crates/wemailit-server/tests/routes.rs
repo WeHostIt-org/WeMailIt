@@ -68,6 +68,8 @@ const MAILCOW_ADMIN: &[(&str, &str)] = &[
         "POST",
         "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
     ),
+    ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/unlink-from-me"),
     ("GET", "/admin/mailcow/aliases"),
     ("POST", "/admin/mailcow/aliases"),
     ("PUT", "/admin/mailcow/aliases/{id}"),
@@ -553,6 +555,14 @@ const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
     ),
     (
         "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",
+    ),
+    (
+        "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
     ),
     (
@@ -878,6 +888,14 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ),
     (
         "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect",
+    ),
+    (
+        "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
     ),
     ("POST", "/admin/mailcow/test"),
@@ -888,6 +906,8 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/mailcow/mailboxes/{address}"),
     ("POST", "/admin/mailcow/mailboxes/{address}/state"),
     ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/unlink-from-me"),
     ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     (
         "POST",
@@ -1077,7 +1097,8 @@ fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
             "apiKey": "Some-Key-Value",
             "changesAllowed": false
         }),
-        ("PUT", "/admin/mailcow/changes-allowed") => json!({ "allowed": true }),
+        ("PUT", "/admin/mailcow/changes-allowed")
+        | ("POST", "/admin/mailcow/mailboxes/{address}/link-to-me") => json!({ "allowed": true }),
         ("POST", "/admin/mailcow/mailboxes") => json!({
             "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
             "quotaMib": 1024, "addPerson": false

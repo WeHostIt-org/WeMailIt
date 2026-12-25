@@ -990,8 +990,8 @@ Left out on purpose, because they would delete something or change Mailcow itsel
   sends a cancellation or decline only when asked. They delete an event in SOGo
   (WeMailIt keeps a copy for 30 days), so they are not part of this list; they can be
   done later on test mailboxes if you want.
-- **Mailcow Control changes** (Block Sign-In, Turn Off, app passwords, Reset Password,
-  Release from quarantine): they change Mailcow and need a read-write key.
+- **Mailcow Control changes** (Block Sign-In, Turn Off, app passwords, Link To Me, Reset
+  Password, Release from quarantine): they change Mailcow and need a read-write key.
 - **Subscribed calendars**: WeMailIt reads them from the internet itself; they never
   reach SOGo or Mailcow, so a Mailcow test adds nothing.
 

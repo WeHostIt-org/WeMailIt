@@ -1391,6 +1391,243 @@
         ]
       }
     },
+    "/account/single-sign-on-mailbox": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "How your mailbox stands, for a person who signs in with single sign-on.",
+        "operationId": "get_own",
+        "responses": {
+          "200": {
+            "description": "How it stands (`none` without single sign-on)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoMailView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the recovery sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/single-sign-on-mailbox/check": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Looks for your mailbox in Mailcow, and connects it when the provider is set\nto do so automatically (the Mail page, while there is no mail; Check Again).\nNever connects one that was disconnected, or that stopped working. Answers\nhow it stands afterwards; `connecting` when that takes longer.",
+        "operationId": "check_own",
+        "responses": {
+          "200": {
+            "description": "How it stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoMailView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the recovery sign-in; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/single-sign-on-mailbox/connect": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Connect Mailbox and Connect Again: connects a mailbox that was connected to\nyou before and that you disconnected, or whose app password stopped working.\nNot one an administrator disconnected.",
+        "operationId": "connect_own",
+        "responses": {
+          "200": {
+            "description": "How it stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoMailView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the recovery sign-in; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/single-sign-on-mailbox/disconnect": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Disconnects your mailbox that was connected through single sign-on: it leaves\nyour Mail at once, WeMailIt erases its app password and turns it off in\nMailcow (later, if Mailcow does not let it now). No mail is deleted. It is\nnot connected again by itself.",
+        "operationId": "disconnect_own",
+        "responses": {
+          "200": {
+            "description": "Disconnected; how it stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoMailView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the recovery sign-in; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none is connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another change of your mailboxes runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/sso/{providerId}/link": {
       "post": {
         "tags": [
@@ -4066,6 +4303,144 @@
         ]
       }
     },
+    "/admin/mailcow/mailboxes/{address}/link-to-me": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Link To Me: opens a mailbox in the signed-in administrator's own WeMailIt\nthrough an app password WeMailIt makes in Mailcow. The app password is never\nshown. Every link needs its own \"Confirm It Is You\". See the module docs.",
+        "operationId": "link_to_me",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkToMeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked, or still running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkToMeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required` (for every link)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` (your own mailbox, already linked, sign-in blocked, IMAP off, the Mail Server is not this Mailcow, or another change runs), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`allowed`: `required`, for a person's mailbox), `mailcow_refused`, or `mail_authentication_failed`: the mail server did not accept the new app password, which was turned off again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`, `mailcow_outcome_unknown` or `mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/mailcow/mailboxes/{address}/password-link": {
       "post": {
         "tags": [
@@ -4543,6 +4918,94 @@
           },
           "504": {
             "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/unlink-from-me": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Unlink: takes a mailbox linked with Link To Me out of your Mail. Always\nworks here: the mailbox is hidden and WeMailIt's copy of the app password\nerased. The app password is turned off in Mailcow when changes are allowed\nand Mailcow answers. No mail is deleted; linking again shows it again.",
+        "operationId": "unlink_from_me",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unlinked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlinkFromMeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not linked to you with Link To Me",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another change of your mailboxes runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6679,7 +7142,7 @@
           "admin"
         ],
         "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
-        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`). Recorded as `sso.provider_changed` (never the secret).",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on `mailAccess: automatic`, \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`). Recorded as `sso.provider_changed` (never the secret).",
         "operationId": "change_provider",
         "parameters": [
           {
@@ -7301,6 +7764,230 @@
           },
           "409": {
             "description": "`conflict`: this person has no permission to re-link (it was used, expired or cancelled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/connect": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Connect Mailbox: connects the mailbox with the person's address to them. For\na provider set to Ask An Administrator, and for one that was disconnected or\nconnected for another provider account before. Needs a fresh \"Confirm It Is\nYou\".",
+        "operationId": "connect_person",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Connected, or still running (`connecting`); the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such person, provider or mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` (the address is another person's or not the one the provider sent, connected already, sign-in blocked, IMAP off, or another change runs), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`, or `mail_authentication_failed`: the mail server did not accept the new app password, which was turned off again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`, `mailcow_outcome_unknown` or `mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/people/{userId}/mailbox/disconnect": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Disconnect Mailbox: the person keeps their sign-in, but has no mail. Only an\nadministrator connects it again; for one the person disconnected, that is all\nthat changes. Also while Single Sign-On is off. No mail is deleted.",
+        "operationId": "disconnect_person",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disconnected; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such person or provider, or none is connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another change of the person's mailboxes runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27056,6 +27743,42 @@
         },
         "additionalProperties": false
       },
+      "AdministratorMailboxView": {
+        "type": "object",
+        "description": "A mailbox linked with Link To Me (Administration, Mailcow).",
+        "required": [
+          "accountId",
+          "email",
+          "linkedAt",
+          "passwordSaved"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The mail account id."
+          },
+          "email": {
+            "type": "string",
+            "description": "The mailbox address."
+          },
+          "linkedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was linked."
+          },
+          "passwordSaved": {
+            "type": "boolean",
+            "description": "Its app password is stored (`false`: the mail server refused it, link it\nagain)."
+          },
+          "personName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose mailbox it is; `null` for a shared one."
+          }
+        }
+      },
       "AdoptTagRequest": {
         "type": "object",
         "description": "The body of `POST /mail/tags/adopt`.",
@@ -27262,6 +27985,14 @@
             "description": "Seconds to wait before retrying (`rate_limited`, `server_busy` and the\nother answers that say so)."
           }
         }
+      },
+      "AppPasswordAfter": {
+        "type": "string",
+        "description": "The app password in Mailcow after Unlink.",
+        "enum": [
+          "turned_off",
+          "still_on"
+        ]
       },
       "AppPasswordCreated": {
         "type": "object",
@@ -34761,6 +35492,86 @@
           }
         }
       },
+      "LinkToMeInput": {
+        "type": "object",
+        "description": "`POST /admin/mailcow/mailboxes/{address}/link-to-me`.",
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "\"I am allowed to open this mailbox\": required for a person's mailbox."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkToMeResponse": {
+        "type": "object",
+        "description": "The answer of Link To Me.",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/LinkToMeResult",
+            "description": "How far it is."
+          }
+        }
+      },
+      "LinkToMeResult": {
+        "type": "string",
+        "description": "How far a link is.",
+        "enum": [
+          "linked",
+          "running"
+        ]
+      },
+      "LinkToMeState": {
+        "type": "string",
+        "description": "How a mailbox stands to the signed-in administrator.",
+        "enum": [
+          "none",
+          "own",
+          "own_linked",
+          "linking",
+          "linked",
+          "stopped"
+        ]
+      },
+      "LinkToMeView": {
+        "type": "object",
+        "description": "\"Your Access\" of one mailbox.",
+        "required": [
+          "state",
+          "others"
+        ],
+        "properties": {
+          "linkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When you linked it."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OtherAdministrator"
+            },
+            "description": "Other administrators who linked it."
+          },
+          "personName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The WeMailIt person whose mailbox it is (their address, or linked by\nthem with its password); `null` for a shared one. Linking a person's\nmailbox needs `allowed: true`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/LinkToMeState",
+            "description": "How it stands to you."
+          }
+        }
+      },
       "LinkTokenInput": {
         "type": "object",
         "description": "A Reset Password link's token (from the page address after `#`).",
@@ -34783,7 +35594,8 @@
           "accountId",
           "email",
           "main",
-          "passwordSaved"
+          "passwordSaved",
+          "singleSignOn"
         ],
         "properties": {
           "accountId": {
@@ -34809,6 +35621,10 @@
           "passwordSaved": {
             "type": "boolean",
             "description": "Its password is stored (encrypted)."
+          },
+          "singleSignOn": {
+            "type": "boolean",
+            "description": "It was connected through single sign-on, without its password\n(`GET /account/single-sign-on-mailbox`): Replace Password and Unlink do\nnot apply."
           }
         }
       },
@@ -35240,6 +36056,15 @@
             "description": "The script's text (shown as is, as text); `null` when too large."
           }
         }
+      },
+      "MailAccess": {
+        "type": "string",
+        "description": "How people who sign in with a provider get their Mailcow mailbox\n(design/mockups/single-sign-on-mail.html).",
+        "enum": [
+          "ask",
+          "automatic",
+          "off"
+        ]
       },
       "MailAccountView": {
         "type": "object",
@@ -35889,7 +36714,9 @@
           "administrator",
           "allowedDomains",
           "canLink",
-          "mailboxes"
+          "mailboxes",
+          "administratorMailboxes",
+          "openedBy"
         ],
         "properties": {
           "address": {
@@ -35899,6 +36726,13 @@
           "administrator": {
             "type": "boolean",
             "description": "The person is an administrator (only their own address can be linked)."
+          },
+          "administratorMailboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdministratorMailboxView"
+            },
+            "description": "The mailboxes the person linked as an administrator with Link To Me."
           },
           "allowedDomains": {
             "type": "array",
@@ -35927,7 +36761,14 @@
             "items": {
               "$ref": "#/components/schemas/LinkedMailboxView"
             },
-            "description": "The shown mailboxes at the Mail Server (at most one for now)."
+            "description": "The shown mailboxes at the Mail Server (at most one for now), without\nthose linked with Link To Me."
+          },
+          "openedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenedByView"
+            },
+            "description": "Administrators who linked the person's own mailbox with Link To Me: they\ncan read it and send from it."
           }
         }
       },
@@ -36087,7 +36928,8 @@
           "messages",
           "lastSignIn",
           "protocols",
-          "blockedForLink"
+          "blockedForLink",
+          "linkToMe"
         ],
         "properties": {
           "address": {
@@ -36108,6 +36950,10 @@
               "$ref": "#/components/schemas/SignInTime"
             },
             "description": "Last sign-ins, newest first."
+          },
+          "linkToMe": {
+            "$ref": "#/components/schemas/LinkToMeView",
+            "description": "\"Your Access\": whether you linked it with Link To Me."
           },
           "messages": {
             "type": "integer",
@@ -37272,6 +38118,30 @@
           }
         }
       },
+      "OpenedByView": {
+        "type": "object",
+        "description": "An administrator who can open the person's mailbox.",
+        "required": [
+          "administrator",
+          "email",
+          "linkedAt"
+        ],
+        "properties": {
+          "administrator": {
+            "type": "string",
+            "description": "The administrator's name."
+          },
+          "email": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "linkedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When they linked it."
+          }
+        }
+      },
       "OpenedDraftView": {
         "type": "object",
         "description": "A saved draft, read back for the composer.",
@@ -37448,6 +38318,25 @@
           "name": {
             "type": "string",
             "description": "Its name in Mailcow."
+          }
+        }
+      },
+      "OtherAdministrator": {
+        "type": "object",
+        "description": "Another administrator who linked the mailbox to themselves.",
+        "required": [
+          "name",
+          "linkedAt"
+        ],
+        "properties": {
+          "linkedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name."
           }
         }
       },
@@ -39098,6 +39987,21 @@
               "null"
             ],
             "description": "Issuer or discovery URL (https). Omit for Google."
+          },
+          "mailAccess": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailAccess",
+                "description": "How people who sign in with it get their mailbox; omit or `null` to keep\nthe stored value. Changing it ends no connection."
+              }
+            ]
+          },
+          "mailAddressesTrusted": {
+            "type": "boolean",
+            "description": "People cannot change or choose their own email address at the provider.\nMust be `true` when `mailAccess` becomes `automatic`, otherwise `422`\nwith the field code `required`. Ignored by the check. Default `false`."
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
@@ -43017,6 +43921,7 @@
           "enabled",
           "allowAdministrators",
           "relinkDays",
+          "mailcow",
           "providers"
         ],
         "properties": {
@@ -43027,6 +43932,10 @@
           "enabled": {
             "type": "boolean",
             "description": "Single sign-on is on."
+          },
+          "mailcow": {
+            "$ref": "#/components/schemas/SsoMailcow",
+            "description": "Whether WeMailIt can connect mailboxes in Mailcow now."
           },
           "providers": {
             "type": "array",
@@ -43525,6 +44434,104 @@
           "relink_allowed"
         ]
       },
+      "SsoMailOther": {
+        "type": "object",
+        "description": "Another WeMailIt person.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Person id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          }
+        }
+      },
+      "SsoMailState": {
+        "type": "string",
+        "description": "How the mailbox of a person who signs in with single sign-on stands.",
+        "enum": [
+          "none",
+          "not_checked",
+          "sign_in_again",
+          "connecting",
+          "connected",
+          "stopped",
+          "waiting",
+          "off",
+          "no_mailbox",
+          "not_connected",
+          "blocked",
+          "unavailable",
+          "disconnected"
+        ]
+      },
+      "SsoMailView": {
+        "type": "object",
+        "description": "\"Your mailbox\" for a person who signs in with single sign-on.",
+        "required": [
+          "state",
+          "address",
+          "disconnectedByYou",
+          "canConnect"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The mailbox: the connected one, or the one with the person's address."
+          },
+          "canConnect": {
+            "type": "boolean",
+            "description": "Connect Mailbox or Connect Again works."
+          },
+          "connectedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was connected."
+          },
+          "disconnectedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was disconnected."
+          },
+          "disconnectedByYou": {
+            "type": "boolean",
+            "description": "The person disconnected it themselves."
+          },
+          "providerName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's button name, for example \"Authentik\"."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SsoMailState",
+            "description": "How it stands."
+          }
+        }
+      },
+      "SsoMailcow": {
+        "type": "string",
+        "description": "Whether WeMailIt can connect mailboxes now, for the Single Sign-On page.",
+        "enum": [
+          "ready",
+          "not_mailcow",
+          "read_only_key",
+          "changes_off"
+        ]
+      },
       "SsoPerson": {
         "type": "object",
         "description": "One person who signs in with a provider.",
@@ -43561,6 +44568,17 @@
             ],
             "format": "int64",
             "description": "When the current link was made."
+          },
+          "mail": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SsoPersonMail",
+                "description": "Their mailbox; `null` when single sign-on does not matter for it (they\nlinked it with its password), or they are not linked."
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -43641,6 +44659,74 @@
           }
         }
       },
+      "SsoPersonMail": {
+        "type": "object",
+        "description": "The Mail column of the Single Sign-On page.",
+        "required": [
+          "state",
+          "mailbox",
+          "addressVerified",
+          "canConnect"
+        ],
+        "properties": {
+          "addressVerified": {
+            "type": "boolean",
+            "description": "The provider marked the address as verified."
+          },
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was connected or disconnected."
+          },
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`automatic`, `administrator`, `person`, or `ended`: who connected or\ndisconnected it."
+          },
+          "byName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The administrator who did."
+          },
+          "canConnect": {
+            "type": "boolean",
+            "description": "Connect Mailbox works, as far as is known here."
+          },
+          "mailbox": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "other": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SsoMailOther",
+                "description": "The person whose mailbox it is instead."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, as a reason class, when it is not connected."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SsoMailState",
+            "description": "How it stands."
+          }
+        }
+      },
       "SsoPersonName": {
         "type": "object",
         "description": "A person who would lose their link.",
@@ -43716,6 +44802,21 @@
             "description": "Issuer or discovery URL (https). Omit for Google. A trailing\n`/.well-known/openid-configuration` is removed.",
             "example": "https://sso.example.com/application/o/wemailit/"
           },
+          "mailAccess": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailAccess",
+                "description": "How people who sign in with it get their mailbox. Omit or `null` to keep\nthe stored value (`ask` for a new provider). `automatic` on an existing\nprovider needs a fresh \"Confirm It Is You\"."
+              }
+            ]
+          },
+          "mailAddressesTrusted": {
+            "type": "boolean",
+            "description": "Accept that WeMailIt trusts every email address the provider sends: people\ncannot change or choose their own there. Must be `true` when `mailAccess`\nbecomes `automatic`; otherwise it is not needed. Default `false`."
+          },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
             "description": "Default `create_automatically`. Changing it on an existing provider needs\na fresh \"Confirm It Is You\"."
@@ -43766,6 +44867,7 @@
           "newPeople",
           "requireVerifiedEmail",
           "privateNetwork",
+          "mailAccess",
           "people",
           "invitations",
           "version",
@@ -43825,6 +44927,10 @@
             ],
             "format": "int64",
             "description": "When an administrator last changed the issuer."
+          },
+          "mailAccess": {
+            "$ref": "#/components/schemas/MailAccess",
+            "description": "How its people get their mailbox."
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
@@ -43908,7 +45014,8 @@
           "emailClaim",
           "newPeople",
           "requireVerifiedEmail",
-          "privateNetwork"
+          "privateNetwork",
+          "mailAccess"
         ],
         "properties": {
           "adminGroup": {
@@ -43941,6 +45048,10 @@
           "issuer": {
             "type": "string",
             "description": "Issuer URL."
+          },
+          "mailAccess": {
+            "$ref": "#/components/schemas/MailAccess",
+            "description": "How its people get their mailbox."
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
@@ -45503,6 +46614,19 @@
           "exists",
           "unavailable"
         ]
+      },
+      "UnlinkFromMeResponse": {
+        "type": "object",
+        "description": "The answer of Unlink.",
+        "required": [
+          "appPassword"
+        ],
+        "properties": {
+          "appPassword": {
+            "$ref": "#/components/schemas/AppPasswordAfter",
+            "description": "The app password in Mailcow."
+          }
+        }
       },
       "UpdateContactRequest": {
         "type": "object",

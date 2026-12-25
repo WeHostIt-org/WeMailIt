@@ -11,10 +11,12 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
+  MailAccess,
   RelinkAllResult,
   RelinkResult,
   SingleSignOnAdmin,
   SsoInvitation,
+  SsoMailcow,
   SsoPerson,
   SsoProviderPeople,
   SsoTestOutcome,
@@ -29,6 +31,13 @@ import { ErrorLine } from "../twostep/parts.tsx";
 import { useProof } from "../twostep/useProof.tsx";
 import { formatDay, formatWhen } from "../twostep/text.ts";
 import { ProviderForm } from "./ProviderForm.tsx";
+import {
+  MailActions,
+  MailCell,
+  MailNotice,
+  PersonMailboxDialog,
+  type MailChange,
+} from "./SsoMail.tsx";
 import { AddPersonDialog, RemoveLinkDialog } from "./SsoPeopleDialogs.tsx";
 import {
   capitalise,
@@ -54,6 +63,10 @@ interface SingleSignOnPageProps {
    * administrator), as on the server. Allow Re-Link for anyone else and Cancel stay.
    */
   recovery?: boolean;
+  /** Opens Administration · Mailcow. */
+  onOpenMailcow?: () => void;
+  /** Opens the person with this address in Administration · People. */
+  onOpenPerson?: (address: string) => void;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
 }
@@ -94,6 +107,8 @@ export function SingleSignOnPage({
   toast,
   you,
   recovery = false,
+  onOpenMailcow = () => undefined,
+  onOpenPerson = () => undefined,
   now = Date.now,
 }: SingleSignOnPageProps) {
   const { admin, account } = useClients();
@@ -102,6 +117,11 @@ export function SingleSignOnPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [allowing, setAllowing] = useState<Allowing | null>(null);
   const [unlinking, setUnlinking] = useState<{
+    provider: SsoProviderPeople;
+    person: SsoPerson;
+  } | null>(null);
+  const [mailing, setMailing] = useState<{
+    change: MailChange;
     provider: SsoProviderPeople;
     person: SsoPerson;
   } | null>(null);
@@ -202,6 +222,8 @@ export function SingleSignOnPage({
           provider={editingProvider}
           allowAdministrators={data.allowAdministrators}
           onlyProvider={data.providers.length === 1}
+          mailcow={data.mailcow}
+          onOpenMailcow={onOpenMailcow}
           proof={proof.run}
           onCancel={() => {
             askFocus(changeId(editingProvider));
@@ -230,6 +252,21 @@ export function SingleSignOnPage({
     try {
       const ok = await proof.run(`remove the link for ${person.name}`, () => Promise.resolve(true));
       if (ok) setUnlinking({ provider, person });
+    } catch (err: unknown) {
+      setActionError(failureMessage(err));
+    }
+  };
+
+  /** Connect Mailbox and Disconnect: Confirm It Is You, then the dialog. */
+  const startMail = async (
+    provider: SsoProviderPeople,
+    person: SsoPerson,
+    change: MailChange,
+  ): Promise<void> => {
+    setActionError(null);
+    try {
+      const ok = await proof.run(mailAction(change, person), () => Promise.resolve(true));
+      if (ok) setMailing({ change, provider, person });
     } catch (err: unknown) {
       setActionError(failureMessage(err));
     }
@@ -356,6 +393,14 @@ export function SingleSignOnPage({
             }}
           />
         ))}
+        {data.providers.map((p) => (
+          <MailNotice
+            key={`m-${p.id}`}
+            provider={p}
+            mailcow={data.mailcow}
+            onOpenMailcow={onOpenMailcow}
+          />
+        ))}
         {data.providers.length === 0 && (
           <section className="set-card" aria-labelledby="sso-none-h">
             <header className="set-head">
@@ -381,6 +426,12 @@ export function SingleSignOnPage({
             you={you}
             recovery={recovery}
             relinkDays={data.relinkDays}
+            mailcow={data.mailcow}
+            onMail={(person, change) => {
+              void startMail(p, person, change);
+            }}
+            onOpenMailcow={onOpenMailcow}
+            onOpenPerson={onOpenPerson}
             prominent={banners.includes(p)}
             peopleHeadingId={peopleId(p)}
             actId={(person) => actId(p, person)}
@@ -432,6 +483,41 @@ export function SingleSignOnPage({
             setData(page);
             toast(
               `Link removed for ${person.name}. Their single sign-on sessions ended. Recorded in the audit log.`,
+            );
+          }}
+        />
+      )}
+      {mailing?.person.mail && (
+        <PersonMailboxDialog
+          change={mailing.change}
+          provider={mailing.provider}
+          person={mailing.person}
+          mail={mailing.person.mail}
+          run={() =>
+            proof.run(mailAction(mailing.change, mailing.person), () =>
+              mailing.change === "connect"
+                ? admin.connectMailbox(mailing.provider.id, mailing.person.id)
+                : admin.disconnectMailbox(mailing.provider.id, mailing.person.id),
+            )
+          }
+          onCancel={() => {
+            setMailing(null);
+          }}
+          onDone={(page) => {
+            const { change, provider, person } = mailing;
+            const box = person.mail?.mailbox ?? person.email;
+            const mail = page.providers
+              .find((x) => x.id === provider.id)
+              ?.people.find((x) => x.id === person.id)?.mail;
+            askFocus(actId(provider, person));
+            setMailing(null);
+            setData(page);
+            toast(
+              change === "disconnect"
+                ? `Done: ${box} is disconnected from ${person.name}. Recorded under Changes.`
+                : mail?.state === "connected"
+                  ? `Done: ${box} is connected to ${person.name}. Recorded under Changes.`
+                  : `${box} is still being connected to ${person.name}. Reload the page in a moment.`,
             );
           }}
         />
@@ -532,6 +618,13 @@ function Notice({
   );
 }
 
+/** What Confirm It Is You says it is for. */
+function mailAction(change: MailChange, person: SsoPerson): string {
+  return change === "connect"
+    ? `connect a mailbox to ${person.name}`
+    : `disconnect the mailbox of ${person.name}`;
+}
+
 interface ProviderSectionProps {
   provider: SsoProviderPeople;
   allowAdministrators: boolean;
@@ -551,6 +644,10 @@ interface ProviderSectionProps {
   onUnlink: (person: SsoPerson) => void;
   onAdd: () => void;
   onCancelAdded: (invitation: SsoInvitation) => void;
+  mailcow: SsoMailcow;
+  onMail: (person: SsoPerson, change: MailChange) => void;
+  onOpenMailcow: () => void;
+  onOpenPerson: (address: string) => void;
 }
 
 function ProviderSection(props: ProviderSectionProps) {
@@ -661,6 +758,15 @@ function issuerHost(issuer: string): string {
     return issuer;
   }
 }
+
+const MAIL_ACCESS: Record<MailAccess, [string, string]> = {
+  ask: ["Ask An Administrator", "You connect each person’s mailbox in People below."],
+  automatic: [
+    "Automatically",
+    "The mailbox with the person’s address is connected when they sign in.",
+  ],
+  off: ["Off", "Nobody gets a mailbox by signing in."],
+};
 
 function ProviderCard({
   provider: p,
@@ -823,6 +929,13 @@ function ProviderCard({
           <dd>{p.requireVerifiedEmail ? "On" : "Off"}</dd>
         </div>
         <div className="kv-row">
+          <dt>Mail</dt>
+          <dd>
+            {MAIL_ACCESS[p.mailAccess][0]}
+            <span className="faint">{MAIL_ACCESS[p.mailAccess][1]}</span>
+          </dd>
+        </div>
+        <div className="kv-row">
           <dt>Private Network</dt>
           <dd>{p.privateNetwork ? "On" : "Off"}</dd>
         </div>
@@ -873,6 +986,10 @@ function PeopleCard({
   onAdd,
   onCancelAdded,
   recovery,
+  mailcow,
+  onMail,
+  onOpenMailcow,
+  onOpenPerson,
 }: ProviderSectionProps) {
   const people = p.people;
   const nl = notLinked(people);
@@ -933,6 +1050,7 @@ function PeopleCard({
             <tr>
               <th scope="col">Person</th>
               <th scope="col">Status</th>
+              <th scope="col">Mail</th>
               <th scope="col">Last Sign-In</th>
               <th scope="col" className="act">
                 <span className="visually-hidden">Actions</span>
@@ -959,12 +1077,29 @@ function PeopleCard({
                 <td>
                   <StatusCell person={person} nowMs={nowMs} you={you} />
                 </td>
+                <td data-label="Mail">
+                  <MailCell person={person} provider={p} mailcow={mailcow} nowMs={nowMs} />
+                </td>
                 <td data-label="Last Sign-In">
                   {person.lastSignInAt === null
                     ? "Never"
                     : capitalise(formatWhen(person.lastSignInAt, nowMs))}
                 </td>
                 <td className="act">
+                  {!recovery && (
+                    <MailActions
+                      person={person}
+                      mailcow={mailcow}
+                      onConnect={() => {
+                        onMail(person, "connect");
+                      }}
+                      onDisconnect={() => {
+                        onMail(person, "disconnect");
+                      }}
+                      onOpenMailcow={onOpenMailcow}
+                      onOpenPerson={onOpenPerson}
+                    />
+                  )}
                   <ActionCell
                     person={person}
                     id={actId(person)}
@@ -995,6 +1130,9 @@ function PeopleCard({
                 </td>
                 <td>
                   <AddedStatus invitation={invitation} nowMs={nowMs} you={you} />
+                </td>
+                <td data-label="Mail">
+                  <span className="sub">After they sign in</span>
                 </td>
                 <td data-label="Last Sign-In">Never</td>
                 <td className="act">

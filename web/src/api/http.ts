@@ -256,6 +256,7 @@ import type {
   MailboxLinkResult,
   OwnDevice,
   OwnSignInMethods,
+  OwnSsoMailbox,
   PeopleClient,
   PeoplePage,
   PeopleResult,
@@ -1849,6 +1850,34 @@ class HttpAdminClient implements AdminClient {
     );
   }
 
+  async connectMailbox(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.mailboxAction(providerId, userId, "connect", "Connecting the mailbox");
+  }
+
+  async disconnectMailbox(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.mailboxAction(providerId, userId, "disconnect", "Disconnecting the mailbox");
+  }
+
+  /**
+   * POST …/people/{u}/mailbox/connect and /disconnect → 200 the page [needs proof]. Mailcow
+   * and the mail server have answers of their own, whose messages say what to do.
+   */
+  private async mailboxAction(
+    providerId: string,
+    userId: string,
+    action: "connect" | "disconnect",
+    what: string,
+  ): Promise<RelinkResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/people/${encodeURIComponent(userId)}/mailbox/${action}`,
+      "session",
+    );
+    if (reply.status !== 403 && [409, 422, 429, 502, 504].includes(reply.status))
+      return { kind: "refused", message: errorMessage(reply.body) };
+    return this.pageResult(reply, what);
+  }
+
   /** POST …/providers/{p}/invitations { name, email } → 200 the page [needs proof]; 422; 409. */
   async addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult> {
     const reply = await this.http.request(
@@ -2040,6 +2069,33 @@ class HttpPeopleClient implements PeopleClient {
     return ownLinkFailure(reply, "Unlinking your mailbox");
   }
 
+  async ssoMailbox(): Promise<OwnSsoMailbox> {
+    return this.ssoMailboxRequest("GET", "");
+  }
+
+  async checkSsoMailbox(): Promise<OwnSsoMailbox> {
+    return this.ssoMailboxRequest("POST", "/check");
+  }
+
+  async connectSsoMailbox(): Promise<OwnSsoMailbox> {
+    return this.ssoMailboxRequest("POST", "/connect");
+  }
+
+  async disconnectSsoMailbox(): Promise<OwnSsoMailbox> {
+    return this.ssoMailboxRequest("POST", "/disconnect");
+  }
+
+  private async ssoMailboxRequest(method: "GET" | "POST", path: string): Promise<OwnSsoMailbox> {
+    const reply = await this.http.request(
+      method,
+      `/account/single-sign-on-mailbox${path}`,
+      method === "GET" ? "none" : "session",
+    );
+    if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.state !== "string")
+      throw accountFailure(reply, "Reading your mailbox connection");
+    return reply.body as unknown as OwnSsoMailbox;
+  }
+
   async signInMethods(): Promise<OwnSignInMethods> {
     const reply = await this.http.request("GET", "/account/sign-in-methods", "none");
     if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.providers))
@@ -2217,8 +2273,10 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
     privateNetwork: change.privateNetwork,
     allowAdministrators: change.allowAdministrators,
   };
+  if (change.mailAccess !== undefined) body.mailAccess = change.mailAccess;
   if (change.adminGroup !== undefined) body.adminGroup = change.adminGroup;
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
+  if (withSecret && change.mailAddressesTrusted === true) body.mailAddressesTrusted = true;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
   if (withSecret && change.version !== undefined) body.version = change.version;
   return body;
@@ -2234,6 +2292,7 @@ function parseSingleSignOn(body: unknown): SingleSignOnAdmin {
     !isObject(body) ||
     typeof body.enabled !== "boolean" ||
     typeof body.relinkDays !== "number" ||
+    typeof body.mailcow !== "string" ||
     objects(body.providers) === null ||
     !(body.providers as Json[]).every((p) => objects(p.people) !== null)
   )
