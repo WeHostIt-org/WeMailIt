@@ -33,6 +33,17 @@
   border-top: var(--border-width) solid var(--color-divider);
 }
 
+/* Directly in a card (not a dialog), rows and notes line up with the card's head. */
+.set-card > .ma-row {
+  padding-inline: var(--space-7);
+}
+
+.set-card > .help {
+  margin: var(--space-0);
+  padding: var(--space-6) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
 .ma-row > .icon {
   flex: none;
   color: var(--color-text-muted);
