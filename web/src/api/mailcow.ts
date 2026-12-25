@@ -46,7 +46,6 @@ export interface MailcowStatus {
   /** First Time Setup saved an API key for that address. */
   setupKeyAvailable: boolean;
   /** Confirm It Is You was done for Mailcow changes in this session. */
-  sessionConfirmed: boolean;
   /** This is the administrator recovery sign-in: nothing can be set up or changed. */
   recoverySession: boolean;
   /** Mailcow refused the key several times; WeMailIt waits this long. */

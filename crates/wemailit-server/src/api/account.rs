@@ -3,31 +3,29 @@
 //!
 //! # Confirm It Is You
 //!
-//! Sensitive changes (setting up or replacing the authenticator app, new recovery
-//! codes, turning two-step verification off, the administrator's two-step
-//! settings and resets, changing the two-step policy) need a proof made in **this
-//! session** within the last [`crate::two_step::CONFIRM_SECONDS`]: `POST
-//! /account/confirm`. The proof is a time stored on the session row
-//! (`sessions.confirmed_until`), so it cannot be carried to another session, and
-//! a new session (signing in again, changing the password) starts without one.
-//! What confirms depends on whether the person has two-step verification on, and
-//! otherwise on how the session was signed in:
+//! Opening somebody else's mail or account, changing how you sign in, and
+//! changing who can sign in at all need a proof made in **this session** within
+//! the last [`crate::two_step::CONFIRM_SECONDS`] (8 hours). The proof is a time
+//! stored on the session row (`sessions.confirmed_until`), so it cannot be
+//! carried to another session. Signing in counts as one when it proved at least
+//! what is asked here ([`crate::two_step::sign_in_confirms_until`]); changing the
+//! password keeps the session's proof. Later, what confirms depends on how the
+//! session was signed in and whether the person has two-step verification on:
 //!
 //! | Session                                         | Confirm with                    |
 //! |-------------------------------------------------|---------------------------------|
-//! | Any, two-step on                                | a code or a recovery code       |
+//! | Single sign-on                                  | a new sign-in at the provider, or a code with two-step on |
+//! | Any other, two-step on                          | a code or a recovery code       |
 //! | WeMailIt password, recovery sign-in             | the WeMailIt password           |
 //! | Mailbox Login, the person has a WeMailIt password | the WeMailIt password         |
 //! | Mailbox Login, no WeMailIt password             | the mailbox password            |
-//! | Single sign-on, two-step off                    | not possible (`409 conflict`)   |
+//! | Google, two-step off                            | not possible (it does not say when people signed in) |
 //!
-//! With two-step verification on, a password alone never confirms: a session
-//! that is older than the authenticator, or one that skipped the second step,
-//! cannot replace or turn off the authenticator with the password only. A
-//! Mailbox Login session of a person who also has a WeMailIt password confirms
-//! with the WeMailIt password, so the mailbox password alone cannot change the
-//! person's two-step verification; for the same reason such a session needs a
-//! fresh proof to sign out the person's other sessions.
+//! Outside single sign-on a password alone never confirms while two-step
+//! verification is on. Replacing or turning off the person's own authenticator
+//! app, and making new recovery codes (which would stand in for it), need a code
+//! or recovery code typed in the last 5 minutes, whatever else confirmed
+//! (`require_code_proof`).
 //!
 //! Wrong passwords count towards the person's password-change lock; wrong codes
 //! and recovery codes towards the person's two-step lock (shared with sign-in).
@@ -37,7 +35,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -55,19 +53,40 @@ use super::two_step::{
     EmptyRequest, RecoveryCodesResponse, SetUpOutcome, TwoStepSetupResponse,
 };
 use crate::crypto::hash_token;
-use crate::settings::{Errors, SecretString, TwoStepPolicy};
+use crate::settings::{Errors, SecretString, TwoStepPolicy, GOOGLE_ISSUER};
 use crate::store::{self, NewAudit, Role, SecondStep, SessionKind, User};
 use crate::throttle::Scope;
 use crate::two_step::{self as ts, FirstStep};
 use crate::AppState;
 
-/// `403 confirm_required` unless this session confirmed it is you within the
-/// last few minutes.
+/// `403 confirm_required` unless this session confirmed it is you, or was
+/// signed in, within [`ts::CONFIRM_SECONDS`].
 pub(crate) fn require_proof(current: &CurrentSession, now: i64) -> ApiResult<()> {
     if current.session.confirmed_until > now {
         Ok(())
     } else {
         Err(AppError::confirm_required())
+    }
+}
+
+/// Changing the person's own authenticator app or recovery codes: with an app, a
+/// code or recovery code typed in this session within
+/// [`ts::CODE_CONFIRM_SECONDS`] (else `403 confirm_code_required`), so a
+/// computer left signed in cannot take the app away from its owner; without an
+/// app, [`require_proof`].
+async fn require_code_proof(state: &AppState, current: &CurrentSession, now: i64) -> ApiResult<()> {
+    let uid = current.session.user.id;
+    let has_app = state
+        .db()
+        .call(move |c| Ok(store::two_step_credential(c, uid)?.is_some()))
+        .await?;
+    if !has_app {
+        return require_proof(current, now);
+    }
+    if current.session.code_confirmed_until > now {
+        Ok(())
+    } else {
+        Err(AppError::confirm_code_required())
     }
 }
 
@@ -140,15 +159,27 @@ pub enum ConfirmKind {
     /// The mailbox password (Mailbox Login without two-step verification, for a
     /// person without a WeMailIt password).
     MailboxPassword,
-    /// Not possible in this session (single sign-on without two-step
-    /// verification).
+    /// Signing in again at the single sign-on provider (`POST
+    /// /account/confirm/provider`); with two-step verification on, a code too.
+    Provider,
+    /// Not possible in this session (single sign-on with a provider that does
+    /// not say when people signed in, without two-step verification).
     Unavailable,
 }
 
-/// What confirms "Confirm It Is You" (see the module docs): a code whenever
+/// What confirms "Confirm It Is You" (see the module docs): the provider for a
+/// single sign-on session where it can (`provider`), else a code whenever
 /// two-step verification is on, else the strongest password the session can
 /// give.
-fn confirm_kind(method: &str, two_step_enabled: bool, has_password: bool) -> ConfirmKind {
+fn confirm_kind(
+    method: &str,
+    provider: bool,
+    two_step_enabled: bool,
+    has_password: bool,
+) -> ConfirmKind {
+    if provider {
+        return ConfirmKind::Provider;
+    }
     if two_step_enabled {
         return ConfirmKind::Code;
     }
@@ -160,30 +191,47 @@ fn confirm_kind(method: &str, two_step_enabled: bool, has_password: bool) -> Con
     }
 }
 
+/// The provider this session was signed in with, when signing in there again
+/// can confirm it is you: single sign-on is on, the provider is set up, and it
+/// says when somebody signed in (Google does not).
+fn confirm_provider(
+    conn: &Connection,
+    method: &str,
+) -> anyhow::Result<Option<store::StoredProvider>> {
+    if !store::sign_in(conn)?.is_some_and(|s| s.sso_enabled) {
+        return Ok(None);
+    }
+    let Some(p) = store::providers(conn)?
+        .into_iter()
+        .find(|p| store::session_method_sso(&p.public_id) == method)
+    else {
+        return Ok(None);
+    };
+    let usable = p.issuer != GOOGLE_ISSUER
+        && store::secret_exists(conn, &store::sso_secret_name(&p.public_id))?;
+    Ok(usable.then_some(p))
+}
+
+/// Whether this session can confirm it is you at all.
+pub(super) async fn can_confirm(state: &AppState, current: &CurrentSession) -> ApiResult<bool> {
+    let method = current.session.method.clone();
+    if current.session.user.two_step_enabled
+        || FirstStep::of_method(&method) != FirstStep::SingleSignOn
+    {
+        return Ok(true);
+    }
+    Ok(state
+        .db()
+        .call(move |c| Ok(confirm_provider(c, &method)?.is_some()))
+        .await?)
+}
+
 /// Whether the person has a WeMailIt password.
 async fn has_password(state: &AppState, user_id: i64) -> ApiResult<bool> {
     Ok(state
         .db()
         .call(move |c| Ok(store::password_facts(c, user_id)?.0.is_some()))
         .await?)
-}
-
-/// A Mailbox Login session changes things that belong to the whole person (the
-/// person's other sessions) only with a fresh proof when the person also has a
-/// WeMailIt password: the mailbox password alone must not sign out the owner.
-async fn require_proof_for_mailbox_session(
-    state: &AppState,
-    current: &CurrentSession,
-    now: i64,
-) -> ApiResult<()> {
-    if FirstStep::of_method(&current.session.method) != FirstStep::Mailbox {
-        return Ok(());
-    }
-    if has_password(state, current.session.user.id).await? {
-        require_proof(current, now)
-    } else {
-        Ok(())
-    }
 }
 
 /// Which password the person has.
@@ -304,6 +352,15 @@ pub struct SessionView {
 pub struct ConfirmView {
     /// What confirms.
     pub kind: ConfirmKind,
+    /// The button name of the provider to sign in at again (`kind` is
+    /// `provider`).
+    pub provider_name: Option<String>,
+    /// A code from the authenticator app, or a recovery code, confirms too:
+    /// two-step verification is on.
+    pub code_offered: bool,
+    /// Until when a typed code lasts for changing the authenticator app and
+    /// recovery codes, `null` when there is none.
+    pub code_confirmed_until: Option<i64>,
     /// Until when the current proof lasts, `null` when there is none.
     pub confirmed_until: Option<i64>,
     /// A passkey or security key can confirm too (`POST
@@ -343,6 +400,7 @@ pub struct AccountSecurityResponse {
         (status = 401, description = "`unauthenticated`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one answer, gathered in one read
 pub async fn security(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -353,26 +411,29 @@ pub async fn security(
     let user = current.session.user.clone();
     let uid = user.id;
     let rp_id = super::passkeys::relying_party(&state).map(|rp| rp.id);
-    let (policy, settings, cred, left, browsers, sessions, facts, first, key_confirms) = state
-        .db()
-        .call(move |c| {
-            let (policy, settings) = policy_and_settings(c)?;
-            let facts = store::password_facts(c, uid)?;
-            let key_confirms = store::passkeys::settings(c)?.second_step
-                && store::passkeys::has_usable_key(c, uid, rp_id.as_deref())?;
-            Ok((
-                policy,
-                settings,
-                store::two_step_credential(c, uid)?,
-                store::recovery_codes_left(c, uid)?,
-                store::user_trusted_browsers(c, uid, now)?,
-                store::user_sessions(c, uid, now)?,
-                facts.clone(),
-                ts::usual_first_step(facts.0.is_some(), facts.1.as_deref()),
-                key_confirms,
-            ))
-        })
-        .await?;
+    let method = current.session.method.clone();
+    let (policy, settings, cred, left, browsers, sessions, facts, first, key_confirms, provider) =
+        state
+            .db()
+            .call(move |c| {
+                let (policy, settings) = policy_and_settings(c)?;
+                let facts = store::password_facts(c, uid)?;
+                let key_confirms = store::passkeys::settings(c)?.second_step
+                    && store::passkeys::has_usable_key(c, uid, rp_id.as_deref())?;
+                Ok((
+                    policy,
+                    settings,
+                    store::two_step_credential(c, uid)?,
+                    store::recovery_codes_left(c, uid)?,
+                    store::user_trusted_browsers(c, uid, now)?,
+                    store::user_sessions(c, uid, now)?,
+                    facts.clone(),
+                    ts::usual_first_step(facts.0.is_some(), facts.1.as_deref()),
+                    key_confirms,
+                    confirm_provider(c, &method)?.map(|p| p.button_name),
+                ))
+            })
+            .await?;
     // The stored fact (D9): on with keys only, or with recovery codes only.
     let enabled = user.two_step_enabled;
     let session_first = FirstStep::of_method(&current.session.method);
@@ -436,7 +497,16 @@ pub async fn security(
         },
         sessions,
         confirm: ConfirmView {
-            kind: confirm_kind(&current.session.method, enabled, facts.0.is_some()),
+            kind: confirm_kind(
+                &current.session.method,
+                provider.is_some(),
+                enabled,
+                facts.0.is_some(),
+            ),
+            provider_name: provider,
+            code_offered: enabled,
+            code_confirmed_until: (current.session.code_confirmed_until > now)
+                .then_some(current.session.code_confirmed_until),
             confirmed_until: (current.session.confirmed_until > now)
                 .then_some(current.session.confirmed_until),
             passkey_offered: key_confirms,
@@ -469,7 +539,7 @@ pub struct ConfirmRequest {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmResponse {
-    /// Unix seconds; 5 minutes from now.
+    /// Unix seconds; 8 hours from now.
     pub confirmed_until: i64,
 }
 
@@ -485,8 +555,9 @@ fn missing_field(field: &str) -> AppError {
     AppError::validation(e.into_vec())
 }
 
-/// Confirm it is you, for the sensitive changes of the next 5 minutes in this
-/// session.
+/// Confirm it is you, for the sensitive changes of the next 8 hours in this
+/// session. A code also allows changing the authenticator app and the recovery
+/// codes for 5 minutes.
 #[utoipa::path(
     post,
     path = "/account/confirm",
@@ -494,10 +565,10 @@ fn missing_field(field: &str) -> AppError {
     security(("session" = [], "csrf" = [])),
     request_body = ConfirmRequest,
     responses(
-        (status = 200, description = "Confirmed for 5 minutes in this session", body = ConfirmResponse),
+        (status = 200, description = "Confirmed for 8 hours in this session", body = ConfirmResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
-        (status = 409, description = "`conflict`: this session cannot confirm (single sign-on without two-step verification, or the mail server that checked the mailbox password is no longer the one that checks them)", body = ApiError),
+        (status = 409, description = "`conflict`: this session cannot confirm (single sign-on without two-step verification: use `POST /account/confirm/provider`; or the mail server that checked the mailbox password is no longer the one that checks them)", body = ApiError),
         (status = 422, description = "`validation_failed` (`password`: `incorrect` or `required`; `code`: `required`), `invalid_code` (a wrong code or recovery code) or `code_already_used`", body = ApiError),
         (status = 429, description = "`rate_limited`: locked after wrong passwords or codes, or the server is busy", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`: the mail server could not check the mailbox password", body = ApiError),
@@ -513,15 +584,17 @@ pub async fn confirm(
     let now = state.clock().now();
     let user = current.session.user.clone();
     let ip_text = ip.to_string();
+    // A code sent by a session that confirms at its provider is checked too.
     let kind = confirm_kind(
         &current.session.method,
+        false,
         user.two_step_enabled,
         has_password(&state, user.id).await?,
     );
     let method = match kind {
-        ConfirmKind::Unavailable => {
+        ConfirmKind::Unavailable | ConfirmKind::Provider => {
             return Err(conflict(
-                "This session cannot confirm it is you: turn on two-step verification, or sign in again.",
+                "This session confirms by signing in again at its sign-in provider.",
             ))
         }
         ConfirmKind::Password => {
@@ -548,6 +621,13 @@ pub async fn confirm(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             store::set_session_confirmed_until(&tx, &hash, until)?;
+            if kind == ConfirmKind::Code {
+                store::set_session_code_confirmed_until(
+                    &tx,
+                    &hash,
+                    now + ts::CODE_CONFIRM_SECONDS,
+                )?;
+            }
             audit_self(
                 &tx,
                 &user,
@@ -563,6 +643,71 @@ pub async fn confirm(
     Ok(Json(ConfirmResponse {
         confirmed_until: until,
     }))
+}
+
+/// Where to sign in again.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmProviderResponse {
+    /// The provider's address, to open in a window of its own.
+    pub url: String,
+}
+
+/// Confirm it is you by signing in again at the single sign-on provider of this
+/// session.
+///
+/// Open `url` in a window of its own (this answer carries the flow cookie). The
+/// provider is told to ask for a new sign-in; the window comes back to
+/// `/confirmed?result=confirmed`, `other_person`, `not_new` or `failed`. Only a
+/// sign-in newer than this request, by the same person at the same provider, in
+/// the browser of this session counts; then this session is confirmed for 8
+/// hours.
+#[utoipa::path(
+    post,
+    path = "/account/confirm/provider",
+    tag = "account",
+    security(("session" = [], "csrf" = [])),
+    request_body = EmptyRequest,
+    responses(
+        (status = 200, description = "Where to sign in again", body = ConfirmProviderResponse),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`", body = ApiError),
+        (status = 409, description = "`conflict`: this session was not signed in with a provider that can confirm", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 502, description = "`internal`: the provider could not be reached", body = ApiError),
+    )
+)]
+pub async fn confirm_with_provider(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    current: CurrentSession,
+    ApiJson(_empty): ApiJson<EmptyRequest>,
+) -> ApiResult<Response> {
+    let user = &current.session.user;
+    super::links::throttle_hit(&state, Scope::SsoSelfLink, user)?;
+    let method = current.session.method.clone();
+    let provider = state
+        .db()
+        .call(move |c| confirm_provider(c, &method))
+        .await?
+        .ok_or_else(|| conflict("This session cannot confirm it is you at a sign-in provider."))?;
+    let starter = crate::oidc::Starter {
+        user_id: user.id,
+        session: current.token_hash,
+    };
+    let (url, flow_cookie) = super::oidc::begin_confirm(&state, &provider, ip, starter)
+        .await
+        .map_err(|reason| {
+            tracing::warn!(reason, "confirming at the sign-in provider could not start");
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::Internal,
+                "The sign-in provider could not be reached. Try again later.",
+            )
+        })?;
+    let mut res = Json(ConfirmProviderResponse { url }).into_response();
+    res.headers_mut().append(header::SET_COOKIE, flow_cookie);
+    Ok(res)
 }
 
 /// Checks the person's own two-step code, or a recovery code (`XXXXX-XXXXX`,
@@ -690,7 +835,8 @@ async fn confirm_mailbox_password(
 // ---------------------------------------------------------------------------
 
 /// Start setting up an authenticator app: turning two-step verification on, or
-/// replacing the app.
+/// replacing the app. Replacing it needs a code or recovery code typed into
+/// "Confirm It Is You" within the last 5 minutes (`403 confirm_code_required`).
 ///
 /// Returns a new secret; it changes nothing until it is confirmed with a code
 /// (`POST /account/two-step/setup/confirm`) within 15 minutes, in this session.
@@ -703,7 +849,7 @@ async fn confirm_mailbox_password(
     responses(
         (status = 200, description = "The secret to add", body = TwoStepSetupResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required` or `confirm_code_required`", body = ApiError),
     )
 )]
 pub async fn start_setup(
@@ -712,7 +858,7 @@ pub async fn start_setup(
     ApiJson(_empty): ApiJson<EmptyRequest>,
 ) -> ApiResult<Json<TwoStepSetupResponse>> {
     let now = state.clock().now();
-    require_proof(&current, now)?;
+    require_code_proof(&state, &current, now).await?;
     let st = state.clone();
     let hash = current.token_hash;
     let user = current.session.user;
@@ -844,7 +990,8 @@ pub async fn confirm_setup(
     }
 }
 
-/// Make new recovery codes. The old ones stop working.
+/// Make new recovery codes. The old ones stop working. With an authenticator app
+/// it needs a code typed within the last 5 minutes (`403 confirm_code_required`).
 #[utoipa::path(
     post,
     path = "/account/two-step/recovery-codes",
@@ -854,7 +1001,7 @@ pub async fn confirm_setup(
     responses(
         (status = 200, description = "Ten new codes (shown only here)", body = RecoveryCodesResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required` or `confirm_code_required`", body = ApiError),
         (status = 409, description = "`wrong_step`: two-step verification is off", body = ApiError),
     )
 )]
@@ -865,7 +1012,7 @@ pub async fn new_recovery_codes(
     ApiJson(_empty): ApiJson<EmptyRequest>,
 ) -> ApiResult<Json<RecoveryCodesResponse>> {
     let now = state.clock().now();
-    require_proof(&current, now)?;
+    require_code_proof(&state, &current, now).await?;
     let st = state.clone();
     let user = current.session.user;
     let ip_text = ip.to_string();
@@ -912,7 +1059,9 @@ pub struct TurnOffRequest {
 /// clears the stored "on" fact. Second-step-only keys are removed (marked,
 /// kept) and the sessions where one of them was a step end; passkeys that sign
 /// in stay unless `alsoRemovePasskeys` (passkeys.html, D32). No other session
-/// ends. Refused when the policy requires it for this person.
+/// ends. Refused when the policy requires it for this person. With an
+/// authenticator app it needs a code typed within the last 5 minutes (`403
+/// confirm_code_required`).
 #[utoipa::path(
     post,
     path = "/account/two-step/disable",
@@ -922,7 +1071,7 @@ pub struct TurnOffRequest {
     responses(
         (status = 204, description = "Off"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, `confirm_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required`, `confirm_code_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in", body = ApiError),
         (status = 409, description = "`wrong_step`: it is already off", body = ApiError),
     )
 )]
@@ -942,7 +1091,7 @@ pub async fn disable(
         ));
     }
     let now = state.clock().now();
-    require_proof(&current, now)?;
+    require_code_proof(&state, &current, now).await?;
     let user = current.session.user;
     let ip_text = ip.to_string();
     state
@@ -1104,7 +1253,7 @@ pub async fn forget_trusted_browsers(
     responses(
         (status = 204, description = "Signed out"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")", body = ApiError),
+        (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: none of yours has this id", body = ApiError),
         (status = 409, description = "`conflict`: this is the current session (use `POST /auth/logout`)", body = ApiError),
     )
@@ -1116,7 +1265,6 @@ pub async fn sign_out_session(
     Path(session_id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let now = state.clock().now();
-    require_proof_for_mailbox_session(&state, &current, now).await?;
     let user = current.session.user;
     let keep = current.token_hash;
     let ip_text = ip.to_string();
@@ -1166,7 +1314,7 @@ pub struct SignedOutResponse {
     responses(
         (status = 200, description = "Signed out", body = SignedOutResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")", body = ApiError),
+        (status = 403, description = "`csrf_rejected`", body = ApiError),
     )
 )]
 pub async fn sign_out_other_sessions(
@@ -1175,7 +1323,6 @@ pub async fn sign_out_other_sessions(
     current: CurrentSession,
 ) -> ApiResult<Response> {
     let now = state.clock().now();
-    require_proof_for_mailbox_session(&state, &current, now).await?;
     let user = current.session.user;
     let uid = user.id;
     let keep = current.token_hash;

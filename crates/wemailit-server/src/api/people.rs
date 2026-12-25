@@ -46,18 +46,17 @@
 //!   and a refused key is always counted. Past the budget the answer is
 //!   `running` ("not known yet; the result will appear shortly") with the
 //!   pending state; the task records the outcome when Mailcow answers.
-//! - Block and Unblock need a fresh "Confirm It Is You" when the administrator
-//!   has two-step verification on (decision 9). Every Mailcow change (Block
+//! - Block and Unblock ask no "Confirm It Is You" (Unblock does from the
+//!   recovery sign-in). Every Mailcow change (Block
 //!   with the Mailcow box, Try Again, Allow) also passes Administration ·
 //!   Mailcow's gate (`api::mailcow::require_change`, through
-//!   [`crate::mailcow_control::MailcowControl::gate_change`]): changes allowed,
-//!   a read-write key not refused, and Confirm It Is You for Mailcow in this
-//!   session, asked once per session even without two-step verification.
+//!   [`crate::mailcow_control::MailcowControl::gate_change`]): changes allowed
+//!   and a read-write key not refused.
 //! - Mailcow never stops an administrator from blocking a person in WeMailIt:
 //!   when the Mailcow box is ticked but the gate refuses, Mailcow does not
 //!   allow changes, or another Mailcow change of the person still runs, the
 //!   WeMailIt half is done and the Mailcow half is reported (and stored) as
-//!   failed with its class (`confirm_required`, `read_only`, `key_refused`,
+//!   failed with its class (`read_only`, `key_refused`,
 //!   `busy`, ...): Partly Done, with Try Again where it can work. The gate
 //!   still guards every Mailcow write.
 //! - Mailcow is reached through [`crate::AppState::people_mailcow`]: the
@@ -934,15 +933,6 @@ fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
     Ok(())
 }
 
-/// Decision 9: a fresh "Confirm It Is You" when the administrator has
-/// two-step verification on.
-fn require_proof_if_two_step(current: &CurrentSession, now: i64) -> ApiResult<()> {
-    if current.session.user.two_step_enabled {
-        super::account::require_proof(current, now)?;
-    }
-    Ok(())
-}
-
 /// The actor, read again inside the write transaction: still an
 /// administrator who can sign in (another administrator may have blocked or
 /// demoted them a moment ago).
@@ -1624,12 +1614,11 @@ fn block_in_tx(
 /// the mailbox is then blocked in Mailcow too (`active: 2`: mail still
 /// arrives; it is not instant, open sessions and about five minutes of cached
 /// sign-in remain). Mailcow never stops the WeMailIt block: when the Mailcow
-/// half cannot be sent (Confirm It Is You for Mailcow needed, Mailcow does not
-/// allow changes, another Mailcow change of the person runs), WeMailIt sign-in
+/// half cannot be sent (Mailcow does not allow
+/// changes, another Mailcow change of the person runs), WeMailIt sign-in
 /// is still blocked and `outcome` says the Mailcow half failed and why. Refused
 /// for yourself, and for a person already blocked when only WeMailIt sign-in
-/// is asked. Needs a fresh "Confirm It Is You" when you have two-step
-/// verification on. Recorded as `person.blocked` when WeMailIt sign-in is
+/// is asked. Recorded as `person.blocked` when WeMailIt sign-in is
 /// blocked now, otherwise (only the Mailcow block asked, or the person was
 /// already blocked) as `person.mailcow_block_asked`; the Mailcow outcome then
 /// as `person.mailcow_blocked`, `person.mailcow_block_failed`, or
@@ -1647,7 +1636,7 @@ fn block_in_tx(
     responses(
         (status = 200, description = "Blocked (see `outcome`: the Mailcow part may have failed, or still run)", body = BlockResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required` (two-step verification on; or, when only the Mailcow block is asked, Confirm It Is You for Mailcow)", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: yourself, already blocked, or neither part asked. When only the Mailcow block is asked: `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off`, `mailcow_key_refused`, or `conflict` (another Mailcow change for the person still runs)", body = ApiError),
     )
@@ -1661,7 +1650,6 @@ pub async fn block(
 ) -> ApiResult<Json<BlockResponse>> {
     refuse_recovery(&current)?;
     let now = state.clock().now();
-    require_proof_if_two_step(&current, now)?;
     if !body.block_sign_in && !body.block_mailcow {
         return Err(conflict("Choose what to block."));
     }
@@ -1736,8 +1724,7 @@ pub async fn block(
 /// Unblock: the person can sign in to WeMailIt again by every method they had.
 /// Their linked desktop apps open after they sign in again in the app; the
 /// stored mail password is not restored; sign-in to the mailbox stays blocked
-/// in Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh
-/// "Confirm It Is You" when you have two-step verification on. Recorded as
+/// in Mailcow (Allow Sign-In In Mailcow Again does that). Recorded as
 /// `person.unblocked`. Works from the recovery sign-in too (an administrator
 /// can always recover another person's account): there it always needs a
 /// fresh "Confirm It Is You", never works on yourself, and the audit entry has
@@ -1764,13 +1751,11 @@ pub async fn unblock(
 ) -> ApiResult<Json<PersonResponse>> {
     // Allowed from the recovery sign-in (owner's decision, 2026-12-05: an
     // administrator can always recover another person's account). From there
-    // a fresh proof is always needed, as for Reset, and never for yourself.
+    // a proof is always needed, as for Reset, and never for yourself.
     let from_recovery = current.session.kind == SessionKind::Recovery;
     let now = state.clock().now();
     if from_recovery {
         super::account::require_proof(&current, now)?;
-    } else {
-        require_proof_if_two_step(&current, now)?;
     }
     let ip = ip.to_string();
     let cur = current.clone();

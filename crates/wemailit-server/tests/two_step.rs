@@ -118,8 +118,7 @@ async fn put_two_step_code(a: &mut Client<'_>, key: &str, body: &Value) -> Res {
 }
 
 fn settings(policy: &str) -> Value {
-    json!({ "policy": policy, "askAfterMailboxLogin": true, "askAfterSingleSignOn": false,
-            "allowTrustedBrowsers": true })
+    json!({ "policy": policy, "askAfterMailboxLogin": true, "allowTrustedBrowsers": true })
 }
 
 async fn audit_actions(a: &mut Client<'_>) -> Vec<Value> {
@@ -671,12 +670,12 @@ async fn recovery_codes_are_single_use() {
 async fn new_recovery_codes_replace_the_old_and_the_last_one_asks_for_new() {
     let s = TestServer::new();
     let (mut a, key, old) = admin_with_two_step(&s).await;
-    // Needs a fresh proof.
+    // Needs a code typed just now.
     s.clock.advance(301);
     let r = a
         .post("/api/v1/account/two-step/recovery-codes", &json!({}))
         .await;
-    assert_eq!(r.code(), "confirm_required");
+    assert_eq!(r.code(), "confirm_code_required");
     confirm_code(&mut a, &key).await;
     let r = a
         .post("/api/v1/account/two-step/recovery-codes", &json!({}))
@@ -1019,10 +1018,16 @@ async fn policies_decide_who_must_enrol_at_the_next_sign_in() {
         StatusCode::OK
     );
 
-    // Changing the policy needs a proof, and is recorded.
-    let r = a.put("/api/v1/admin/two-step", &settings("everyone")).await;
+    // Making it stricter needs no proof, making it looser does; both are
+    // recorded.
+    s.signed_in_long_ago();
+    let r = a
+        .put("/api/v1/admin/two-step", &settings("administrators_only"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a.put("/api/v1/admin/two-step", &settings("optional")).await;
     assert_eq!(r.code(), "confirm_required");
-    let r = put_two_step(&mut a, &settings("everyone")).await;
+    let r = a.put("/api/v1/admin/two-step", &settings("everyone")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["policy"], "everyone");
     let people = r.json()["people"].as_array().unwrap().clone();
@@ -1053,7 +1058,7 @@ async fn policies_decide_who_must_enrol_at_the_next_sign_in() {
     assert!(log
         .iter()
         .any(|e| e["action"] == "settings.two_step.updated"
-            && e["details"]["policyBefore"] == "optional"
+            && e["details"]["policyBefore"] == "administrators_only"
             && e["details"]["policy"] == "everyone"));
 }
 
@@ -1082,7 +1087,7 @@ async fn turning_off_follows_the_policy() {
     // User: allowed, with a proof.
     s.clock.advance(301);
     let r = u.post("/api/v1/account/two-step/disable", &json!({})).await;
-    assert_eq!(r.code(), "confirm_required");
+    assert_eq!(r.code(), "confirm_code_required");
     confirm_code(&mut u, &ukey).await;
     let r = u.post("/api/v1/account/two-step/disable", &json!({})).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
@@ -1100,14 +1105,33 @@ async fn turning_off_follows_the_policy() {
 // Confirm It Is You
 // ---------------------------------------------------------------------------
 
-/// The proof lasts 5 minutes and belongs to the session that made it; wrong
-/// passwords and codes are refused and counted.
+/// Signing in counts for 8 hours, in that session; after that it is asked, wrong
+/// passwords are refused, and a proof lasts 8 hours and stays with its session.
 #[tokio::test]
-async fn confirm_is_short_lived_and_bound_to_the_session() {
+async fn signing_in_counts_for_8_hours_and_is_bound_to_the_session() {
+    const LASTS: i64 = 8 * 3600;
     let s = TestServer::new();
     let mut a = s.set_up().await;
+    logout(&mut a).await;
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
     let mut b = s.client();
     b.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let sec = a.get("/api/v1/account/security").await.json();
+    assert_eq!(sec["confirm"]["kind"], "password");
+    assert_eq!(
+        sec["confirm"]["confirmedUntil"],
+        json!(s.clock.now() + LASTS)
+    );
+    s.clock.advance(LASTS - 1);
+    for c in [&mut a, &mut b] {
+        let r = c.post("/api/v1/account/two-step/setup", &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    s.clock.advance(2);
+    for c in [&mut a, &mut b] {
+        let r = c.post("/api/v1/account/two-step/setup", &json!({})).await;
+        assert_eq!(r.code(), "confirm_required");
+    }
 
     let r = a
         .post(
@@ -1120,34 +1144,13 @@ async fn confirm_is_short_lived_and_bound_to_the_session() {
     let r = a.post("/api/v1/account/confirm", &json!({})).await;
     assert_eq!(r.field_errors(), ["password"]);
     let r = a.confirm_password(ADMIN_PASSWORD).await;
-    assert_eq!(r.json()["confirmedUntil"], json!(s.clock.now() + 300));
-    let sec = a.get("/api/v1/account/security").await.json();
-    assert_eq!(sec["confirm"]["kind"], "password");
-    assert_eq!(sec["confirm"]["confirmedUntil"], json!(s.clock.now() + 300));
-
-    // Another session of the same person has no proof.
+    assert_eq!(r.json()["confirmedUntil"], json!(s.clock.now() + LASTS));
+    // The other session of the same person has no proof from it.
     let r = b.post("/api/v1/account/two-step/setup", &json!({})).await;
     assert_eq!(r.code(), "confirm_required");
-    assert_eq!(
-        b.get("/api/v1/account/security").await.json()["confirm"]["confirmedUntil"],
-        Value::Null
-    );
-    // Within 5 minutes it works; after, it does not.
-    s.clock.advance(299);
-    assert_eq!(
-        a.post("/api/v1/account/two-step/setup", &json!({}))
-            .await
-            .status,
-        StatusCode::OK
-    );
-    s.clock.advance(2);
-    assert_eq!(
-        a.post("/api/v1/account/two-step/setup", &json!({}))
-            .await
-            .code(),
-        "confirm_required"
-    );
     // A setup started in one session cannot be confirmed from another.
+    let r = a.post("/api/v1/account/two-step/setup", &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b.confirm_password(ADMIN_PASSWORD).await;
     let r = b
         .post(
@@ -1156,6 +1159,92 @@ async fn confirm_is_short_lived_and_bound_to_the_session() {
         )
         .await;
     assert_eq!(r.code(), "wrong_step");
+}
+
+/// A code skipped on a trusted browser does not count, and neither does the
+/// recovery sign-in.
+#[tokio::test]
+async fn a_skipped_code_and_the_recovery_sign_in_do_not_count() {
+    let s = TestServer::new();
+    let (mut a, key, _) = admin_with_two_step(&s).await;
+    logout(&mut a).await;
+    next_step(&s);
+    login_pending(&mut a, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let r = a
+        .post(
+            "/api/v1/auth/two-step/code",
+            &json!({ "code": totp(&key, s.clock.now(), 0), "trustBrowser": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut a, &r);
+    let confirmed = |r: Res| r.json()["confirm"]["confirmedUntil"].clone();
+    // Typed: it counts.
+    let sec = a.get("/api/v1/account/security").await;
+    assert_ne!(confirmed(sec), Value::Null);
+    logout_any(&mut a).await;
+    let r = a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sec = a.get("/api/v1/account/security").await;
+    assert_eq!(confirmed(sec), Value::Null);
+
+    let mut r = s.client();
+    let begun = r
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    keep_csrf(&mut r, &begun);
+    next_step(&s);
+    assert_eq!(code(&mut r, &key, 0).await.status, StatusCode::OK);
+    let sec = r.get("/api/v1/account/security").await;
+    assert_eq!(confirmed(sec), Value::Null);
+}
+
+/// Replacing or turning off the authenticator app and making new recovery codes
+/// need a code typed in the last 5 minutes, however fresh the sign-in is.
+#[tokio::test]
+async fn changing_the_authenticator_app_needs_a_code_each_time() {
+    let s = TestServer::new();
+    let (mut a, key, codes) = admin_with_two_step(&s).await;
+    logout(&mut a).await;
+    next_step(&s);
+    login_pending(&mut a, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let r = code(&mut a, &key, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut a, &r);
+    let routes = [
+        "/api/v1/account/two-step/setup",
+        "/api/v1/account/two-step/recovery-codes",
+        "/api/v1/account/two-step/disable",
+    ];
+    for path in routes {
+        let r = a.post(path, &json!({})).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "confirm_code_required"),
+            "{path}"
+        );
+    }
+    confirm_code(&mut a, &key).await;
+    let sec = a.get("/api/v1/account/security").await.json();
+    assert_eq!(
+        sec["confirm"]["codeConfirmedUntil"],
+        json!(s.clock.now() + 300)
+    );
+    let r = a.post(routes[0], &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.clock.advance(301);
+    let r = a.post(routes[1], &json!({})).await;
+    assert_eq!(r.code(), "confirm_code_required");
+    // A recovery code does as well as one from the app.
+    let r = a
+        .post("/api/v1/account/confirm", &json!({ "code": codes[0] }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a.post(routes[1], &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
 /// With two-step verification on, a Mailbox Login or single sign-on session
@@ -1196,6 +1285,7 @@ async fn single_sign_on_sessions_confirm_with_a_code_or_not_at_all() {
                     passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
+                    confirmed_until: 0,
                 },
                 1_800_000_000,
             )
@@ -1219,7 +1309,7 @@ async fn single_sign_on_sessions_confirm_with_a_code_or_not_at_all() {
         (StatusCode::CONFLICT, "conflict")
     );
 
-    // Under Everyone, SSO people are required only when asked after SSO.
+    // Under Everyone, single sign-on people are never required.
     put_two_step(&mut a, &settings("everyone")).await;
     let person = |r: &Res| {
         r.json()["people"]
@@ -1233,14 +1323,6 @@ async fn single_sign_on_sessions_confirm_with_a_code_or_not_at_all() {
     let r = a.get("/api/v1/admin/two-step").await;
     assert_eq!(person(&r)["signsInWith"], "single_sign_on");
     assert_eq!(person(&r)["required"], false);
-    let mut asked = settings("everyone");
-    asked["askAfterSingleSignOn"] = json!(true);
-    let r = put_two_step(&mut a, &asked).await;
-    assert_eq!(person(&r)["required"], true);
-    assert_eq!(
-        c.get("/api/v1/account/security").await.json()["twoStep"]["askedAfterThisSignIn"],
-        true
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1362,6 +1444,7 @@ async fn administrators_reset_others_but_not_themselves() {
         .to_owned();
 
     let path = format!("/api/v1/admin/two-step/people/{them}/reset");
+    s.signed_in_long_ago();
     let r = a.post(&path, &json!({ "reason": "Lost phone" })).await;
     assert_eq!(r.code(), "confirm_required");
     a.confirm_password(ADMIN_PASSWORD).await;
@@ -1900,7 +1983,7 @@ async fn with_two_step_on_only_a_code_or_a_recovery_code_confirms() {
         a.post("/api/v1/account/two-step/recovery-codes", &json!({}))
             .await
             .code(),
-        "confirm_required"
+        "confirm_code_required"
     );
 
     let r = a
@@ -2006,6 +2089,7 @@ async fn a_mailbox_session_needs_the_wemailit_password_for_the_whole_person() {
                     passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
+                    confirmed_until: 0,
                 },
                 now,
             )
@@ -2019,28 +2103,7 @@ async fn a_mailbox_session_needs_the_wemailit_password_for_the_whole_person() {
     keep_csrf(&mut m, &r);
     let sec = m.get("/api/v1/account/security").await.json();
     assert_eq!(sec["confirm"]["kind"], "password");
-    let other = sec["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|x| x["current"] == false)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    assert_eq!(
-        m.delete("/api/v1/account/sessions").await.code(),
-        "confirm_required"
-    );
-    assert_eq!(
-        m.delete(&format!("/api/v1/account/sessions/{other}"))
-            .await
-            .code(),
-        "confirm_required"
-    );
-    assert_eq!(u.get("/api/v1/auth/session").await.status, StatusCode::OK);
-    m.confirm_password(USER_PASSWORD).await;
+    // Signing out other sessions only takes access away: never asked.
     let r = m.delete("/api/v1/account/sessions").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["signedOut"], 1);

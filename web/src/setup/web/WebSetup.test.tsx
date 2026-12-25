@@ -1107,9 +1107,9 @@ describe("web setup: review and finish", () => {
   it("asks for the set-up the administrator chose, even when two-step verification is optional", async () => {
     const fake = renderSetup();
     await toReview();
-    fireEvent.click(stepButton(/Sign-In Methods/));
-    await heading("Choose How People Sign In");
-    fireEvent.click(screen.getByLabelText("Optional For Everyone"));
+    click("Edit Administrator");
+    await heading("Create The Administrator");
+    fireEvent.click(screen.getByLabelText("Set Up Two-Step Verification At First Sign-In"));
     fireEvent.click(stepButton(/Review/));
     await heading("Review And Finish");
     click("Finish Setup");
@@ -1128,6 +1128,11 @@ describe("web setup: review and finish", () => {
   it("sends the setup to the server; the administrator then sets up two-step verification", async () => {
     const fake = renderSetup();
     await toReview();
+    click("Edit Administrator");
+    await heading("Create The Administrator");
+    fireEvent.click(screen.getByLabelText("Set Up Two-Step Verification At First Sign-In"));
+    fireEvent.click(stepButton(/Review/));
+    await heading("Review And Finish");
     click("Finish Setup");
     expect(await heading("Setup Is Complete")).toHaveFocus();
     const sent = fake.sent("/setup/complete");
@@ -1142,7 +1147,7 @@ describe("web setup: review and finish", () => {
       },
       mailServer: { kind: "mailcow", host: "mail.example.test", apiKey: API_KEY },
       signInMethods: {
-        localAccounts: { enabled: true, twoStepPolicy: "administrators_only" },
+        localAccounts: { enabled: true, twoStepPolicy: "optional" },
         mailboxLogin: { enabled: true, server: "mail_server", allowedDomains: [] },
         singleSignOn: {
           enabled: true,
@@ -1160,16 +1165,14 @@ describe("web setup: review and finish", () => {
     // the sign-in frame.
     expect(screen.queryByRole("navigation", { name: "Setup Steps" })).not.toBeInTheDocument();
     expect(screen.getByText("All Steps Done", { selector: ".signin-step" })).toBeInTheDocument();
-    // Required for administrators: no session yet, only the pending sign-in.
+    // Asked for in setup: no session yet, only the pending sign-in.
     expect(fake.session).toBeNull();
     expect(fake.pendingSignIn).toBe(true);
     expect(screen.getByText(/Next you set up two-step verification/)).toBeInTheDocument();
 
     click("Open WeMailIt");
     expect(await heading("Set Up Two-Step Verification")).toHaveFocus();
-    expect(
-      screen.getByText(/requires two-step verification for administrators/),
-    ).toBeInTheDocument();
+    expect(screen.getByText("You chose this during setup.")).toBeInTheDocument();
     type("6-Digit Code", fake.codeFor("ada@example.test", { setup: true }));
     click("Verify Code");
     expect(await heading("Save Your Recovery Codes")).toHaveFocus();

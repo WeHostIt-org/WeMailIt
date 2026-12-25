@@ -97,11 +97,11 @@ such as Aegis, Google Authenticator, Microsoft Authenticator or 1Password). Code
 change every 30 seconds. WeMailIt never sends codes by text message or email.
 Passkeys and security keys are shown as "Not Available Yet".
 
-Your administrator decides who must use it: administrators only (the default),
-everyone, or nobody (optional, you can still turn it on yourself). It is asked after a
+Your administrator decides who must use it: nobody (the default; you can still turn it on
+yourself), administrators only, or everyone. It is asked after a
 WeMailIt password and, unless the administrator turned that off, after a Mail Account
-password. After single sign-on it is not asked by default, because your identity
-provider usually asks its own.
+password. After single sign-on it is never asked, because your identity
+provider asks its own.
 
 ### Setting It Up
 
@@ -157,11 +157,17 @@ Open it from the menu under your initials. It shows:
 - **Sessions**: where you are signed in (browser, address, how you signed in, last
   active). Sign out one, or all others.
 
-Sensitive changes first ask you to **Confirm It Is You**, at most every 5 minutes:
-with a code from your app whenever two-step verification is on; otherwise with your
-WeMailIt password if you have one, or, with a Mail Account and no WeMailIt password,
-with your mailbox password. If you signed in with a Mail Account but also have a
-WeMailIt password, signing out your other sessions asks you to confirm too.
+Some changes ask you to **Confirm It Is You**, but only when you signed in more than 8
+hours ago: how you sign in, and, for administrators, opening somebody else's mail and
+changing who can sign in. Confirm with a code from your app when two-step verification is
+on; otherwise with your WeMailIt password, or, with a Mail Account and no WeMailIt
+password, with your mailbox password. If you use single sign-on, a small window opens at
+your identity provider: sign in there, and WeMailIt carries on by itself. One
+confirmation lasts 8 hours.
+
+Replacing your authenticator app, making new recovery codes and turning two-step
+verification off always ask for a code from the app or a recovery code. The full list is
+under [Confirm It Is You](sign-in.md#confirm-it-is-you).
 
 ### Recovery Sign-In
 

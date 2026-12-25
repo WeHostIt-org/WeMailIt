@@ -27,8 +27,7 @@
 //!   (which would make Block Person try).
 //! - [`MailcowControl::gate_change`] is the check before a change. The adapter
 //!   uses Administration · Mailcow's gate (`api::mailcow::require_change`:
-//!   not the recovery sign-in, a key not refused, read-write, the switch on,
-//!   Confirm It Is You for Mailcow in this session); the default (for fakes)
+//!   not the recovery sign-in, a key not refused, read-write, the switch on); the default (for fakes)
 //!   asks for a fresh confirmation when the administrator has two-step
 //!   verification on. A refusal is a [`Gate::Refused`] with its failure class,
 //!   so Block Person can still block in WeMailIt and report the Mailcow half
@@ -387,29 +386,18 @@ pub trait MailcowControl: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(), MailcowFailure>>;
 
     /// The check before a change, for the administrator `current` (a route
-    /// already refused the recovery sign-in). The default asks for a fresh
-    /// Confirm It Is You when they have two-step verification on.
+    /// already refused the recovery sign-in). The default lets it through.
     ///
     /// # Errors
     ///
     /// An unexpected failure (the database); a refusal is [`Gate::Refused`].
     fn gate_change<'a>(
         &'a self,
-        current: &'a CurrentSession,
+        _current: &'a CurrentSession,
         _ip: IpAddr,
-        now: i64,
+        _now: i64,
     ) -> BoxFuture<'a, ApiResult<Gate>> {
-        Box::pin(async move {
-            if current.session.user.two_step_enabled {
-                if let Err(error) = crate::api::account::require_proof(current, now) {
-                    return Ok(Gate::Refused {
-                        failure: MailcowFailure::ConfirmRequired,
-                        error,
-                    });
-                }
-            }
-            Ok(Gate::Open)
-        })
+        Box::pin(async { Ok(Gate::Open) })
     }
 
     /// The calls have their own time limits: a change is then never cut off

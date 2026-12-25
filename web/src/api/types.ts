@@ -561,7 +561,8 @@ export interface SessionEntry {
   clientIp: string | null;
 }
 
-export type ConfirmKind = "password" | "code" | "mailbox_password" | "unavailable";
+/** `provider`: a new sign-in at the single sign-on provider of this session. */
+export type ConfirmKind = "password" | "code" | "mailbox_password" | "provider" | "unavailable";
 
 /** Wire: `AccountSecurityResponse`. */
 export interface AccountSecurity {
@@ -574,7 +575,7 @@ export interface AccountSecurity {
     lastUsedAt: number | null;
     /** The policy requires it for this person: it cannot be turned off. */
     required: boolean;
-    /** False e.g. after single sign-on when the administrator does not ask then. */
+    /** False after single sign-on, and after Mailbox Login when the administrator says so. */
     askedAfterThisSignIn: boolean;
     recoveryCodesLeft: number | null;
     trustedBrowsersAllowed: boolean;
@@ -584,7 +585,18 @@ export interface AccountSecurity {
   /** The current session first, then the newest. */
   sessions: SessionEntry[];
   /** `passkeyOffered`: a usable key can confirm too (keys allowed as a second step, D14). */
-  confirm: { kind: ConfirmKind; confirmedUntil: number | null; passkeyOffered: boolean };
+  confirm: {
+    kind: ConfirmKind;
+    /** The provider's button name (kind `provider`). */
+    providerName: string | null;
+    /** A code or recovery code confirms too. */
+    codeOffered: boolean;
+    /** Signing in counts, for 8 hours. */
+    confirmedUntil: number | null;
+    /** Until when a typed code allows changing the authenticator app and recovery codes. */
+    codeConfirmedUntil: number | null;
+    passkeyOffered: boolean;
+  };
 }
 
 export type ConfirmResult =
@@ -595,8 +607,15 @@ export type ConfirmResult =
   | { kind: "unavailable" }
   | Exclude<CodeProblem, { kind: "wrongStep" }>;
 
-/** An action that needs a fresh "Confirm It Is You" (`403 confirm_required`). */
-export type ProofResult<T> = ({ kind: "ok" } & T) | { kind: "confirmRequired" };
+/** Where to sign in again, to confirm it is you. */
+export type ConfirmAtProviderResult =
+  { kind: "ok"; url: string } | { kind: "throttled"; retryAfterSeconds: number };
+
+/**
+ * An action that needs "Confirm It Is You" (`403 confirm_required`). `code`: only a typed
+ * code or recovery code will do (`403 confirm_code_required`).
+ */
+export type ProofResult<T> = ({ kind: "ok" } & T) | { kind: "confirmRequired"; code?: boolean };
 
 export type AccountSetupConfirmResult =
   /** `recoveryCodes` is null when the app was replaced (the codes did not change). */
@@ -609,6 +628,8 @@ export type AccountSetupConfirmResult =
 export interface AccountClient {
   security(): Promise<AccountSecurity>;
   confirm(proof: { password: string } | { code: string }): Promise<ConfirmResult>;
+  /** Starts confirming at the provider (kind `provider`): open the address in a new window. */
+  confirmAtProvider(): Promise<ConfirmAtProviderResult>;
   /** Turning on, or replacing the authenticator app. */
   startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>>;
   confirmSetup(code: string): Promise<AccountSetupConfirmResult>;
@@ -621,13 +642,9 @@ export interface AccountClient {
   forgetTrustedBrowser(id: string): Promise<void>;
   /** How many were forgotten. */
   forgetTrustedBrowsers(): Promise<number>;
-  /**
-   * Needs a fresh proof only in a Mailbox Login session of someone who also has a
-   * WeMailIt password.
-   */
-  signOutSession(id: string): Promise<ProofResult<object>>;
-  /** Every session but this one; `signedOut`: how many. Proof: as `signOutSession`. */
-  signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>>;
+  signOutSession(id: string): Promise<void>;
+  /** Every session but this one: how many. */
+  signOutOtherSessions(): Promise<number>;
 }
 
 // ---------------------------------------------------------------- administrator
@@ -654,11 +671,12 @@ export interface TwoStepPerson {
 export interface TwoStepSettings {
   policy: TwoStepPolicy;
   askAfterMailboxLogin: boolean;
-  askAfterSingleSignOn: boolean;
   allowTrustedBrowsers: boolean;
 }
 
 export interface TwoStepAdmin extends TwoStepSettings {
+  /** The update made it optional, and nobody has saved the rule since. */
+  madeOptionalByUpdate: boolean;
   people: TwoStepPerson[];
 }
 

@@ -482,7 +482,7 @@ async fn blocking_drops_a_waiting_mailbox_password_at_once() {
         .put(
             "/api/v1/admin/two-step",
             &json!({ "policy": "everyone", "askAfterMailboxLogin": true,
-                     "askAfterSingleSignOn": false, "allowTrustedBrowsers": true }),
+                     "allowTrustedBrowsers": true }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -1033,67 +1033,23 @@ async fn an_administrator_can_unblock_from_the_recovery_sign_in() {
 }
 
 #[tokio::test]
-async fn block_needs_confirm_it_is_you_when_two_step_is_on() {
+async fn block_and_unblock_need_no_proof() {
     let mc = fake(MailcowState::ChangesAllowed);
     let s = server_with(&mc);
     let mut a = s.set_up().await;
     s.add_user(SAM, USER_PASSWORD).await;
-    // Turn two-step verification on for the administrator.
-    a.confirm_password(ADMIN_PASSWORD).await;
-    let r = a.post("/api/v1/account/two-step/setup", &json!({})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let key = r.json()["setupKey"].as_str().unwrap().to_owned();
-    let now = s.clock.now();
+    s.signed_in_long_ago();
     let r = a
         .post(
-            "/api/v1/account/two-step/setup/confirm",
-            &json!({ "code": common::totp(&key, now, 0) }),
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": true }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    // Long after the last proof.
-    s.clock.advance(3600);
-    let path = format!("/api/v1/admin/people/{}/block", id_of(SAM));
-    let body = json!({ "blockSignIn": true, "blockMailcow": true });
-    let r = a.post(&path, &body).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "confirm_required")
-    );
     let r = a
         .post(
             &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
             &json!({}),
-        )
-        .await;
-    assert_eq!(r.code(), "confirm_required");
-    assert_eq!(sessions_of(&s, SAM), 0);
-    assert_eq!(mc.calls(), Vec::<(String, bool)>::new());
-    // Confirm with a code, then it works.
-    s.clock.advance(30);
-    let now = s.clock.now();
-    let r = a
-        .post(
-            "/api/v1/account/confirm",
-            &json!({ "code": common::totp(&key, now, 0) }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let r = a.post(&path, &body).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-}
-
-#[tokio::test]
-async fn block_without_two_step_needs_no_proof() {
-    let mc = fake(MailcowState::ChangesAllowed);
-    let s = server_with(&mc);
-    let mut a = s.set_up().await;
-    s.add_user(SAM, USER_PASSWORD).await;
-    s.clock.advance(3600);
-    let r = a
-        .post(
-            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
-            &json!({ "blockSignIn": true, "blockMailcow": false }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);

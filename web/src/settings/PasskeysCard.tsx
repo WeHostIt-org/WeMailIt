@@ -36,7 +36,6 @@ import {
 } from "../passkeys/text.ts";
 import { createPasskey, passkeysSupported, WebAuthnError } from "../passkeys/webauthn.ts";
 import { ErrorLine, RecoveryCodesBlock } from "../twostep/parts.tsx";
-import { knownOf } from "../twostep/proofKnown.ts";
 import { NETWORK_ERROR } from "../twostep/text.ts";
 import { useProof } from "../twostep/useProof.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -77,7 +76,6 @@ function failure(err: unknown): string {
 export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: PasskeysCardProps) {
   const { passkeys, account } = useClients();
   const proof = useProof(account);
-  const { remember } = proof;
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [adding, setAdding] = useState<Adding | null>(null);
@@ -97,7 +95,6 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
     Promise.all([passkeys.list(), account.security()]).then(
       ([list, security]) => {
         if (stop) return;
-        remember(knownOf(security));
         setLoaded({ list, security });
         setLoadError(null);
       },
@@ -113,7 +110,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
     return () => {
       stop = true;
     };
-  }, [passkeys, account, remember, onSignedOut, revision]);
+  }, [passkeys, account, onSignedOut, revision]);
 
   const headId = useId();
   const whyId = `${headId}-why`;
@@ -175,7 +172,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
   const startAdd = async (kind: "passkey" | "key", replaces: PasskeyView | null = null) => {
     setRemoving(null);
     try {
-      if (!(await proof.confirm("add a key", { forKey: true }))) return;
+      if (!(await proof.ready("add a key"))) return;
     } catch (err: unknown) {
       toast(failure(err));
       return;
@@ -205,10 +202,8 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
     const name = current.name.trim();
     patchAdding({ busy: true, message: null, nameError: null });
     try {
-      const begun = await proof.run(
-        "add a key",
-        () => passkeys.registerBegin(name, current.replaces?.id),
-        { forKey: true },
+      const begun = await proof.run("add a key", () =>
+        passkeys.registerBegin(name, current.replaces?.id),
       );
       if (begun === null) {
         patchAdding({ busy: false });
@@ -216,9 +211,6 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
       }
       switch (begun.kind) {
         case "ok":
-          // Starting the registration used the proof up (D29). A refusal did not: the next
-          // Continue reuses it, so a recovery-code proof is not paid twice.
-          proof.forget();
           break;
         case "invalid":
           patchAdding({ busy: false, nameError: begun.message });

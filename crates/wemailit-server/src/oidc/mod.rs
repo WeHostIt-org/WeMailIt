@@ -80,17 +80,28 @@ pub struct Flow {
     /// The client address that started it ([`crate::net::throttle_key`]), for
     /// [`MAX_FLOWS_PER_CLIENT`].
     pub client: String,
-    /// Set when a signed-in person started it to link their own account
-    /// (Settings → Sign-In Methods): the callback then links instead of
-    /// signing in, and only for this person in this session.
-    pub link: Option<SelfLink>,
+    /// What the callback does with the answer.
+    pub purpose: Purpose,
 }
 
-/// Who started a self-link flow: the person and the hash of their session's
-/// token. The callback links only when the browser comes back with that same
-/// session, still live.
+/// What a flow is for.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SelfLink {
+pub enum Purpose {
+    /// Signing in.
+    SignIn,
+    /// A signed-in person links their own account (Settings → Sign-In
+    /// Methods): never opens a session.
+    Link(Starter),
+    /// A signed-in person confirms it is them by signing in again: never opens
+    /// a session.
+    Confirm(Starter),
+}
+
+/// Who started a [`Purpose::Link`] or [`Purpose::Confirm`] flow: the person and
+/// the hash of their session's token. The callback acts only when the browser
+/// comes back with that same session, still live.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Starter {
     /// The person (server user id).
     pub user_id: i64,
     /// SHA-256 of the session token that started it.
@@ -102,7 +113,7 @@ impl std::fmt::Debug for Flow {
         f.debug_struct("Flow")
             .field("provider_id", &self.provider_id)
             .field("expires_at", &self.expires_at)
-            .field("link", &self.link.is_some())
+            .field("sign_in", &(self.purpose == Purpose::SignIn))
             .finish_non_exhaustive()
     }
 }
@@ -129,15 +140,20 @@ impl Flow {
             verifier: Zeroizing::new(b64url(&random_bytes::<32>()?)),
             expires_at: now + FLOW_SECONDS,
             client: client.to_owned(),
-            link: None,
+            purpose: Purpose::SignIn,
         })
     }
 
-    /// This flow as a self-link of `link`'s person.
+    /// This flow for `purpose`.
     #[must_use]
-    pub fn for_link(mut self, link: SelfLink) -> Self {
-        self.link = Some(link);
+    pub fn for_purpose(mut self, purpose: Purpose) -> Self {
+        self.purpose = purpose;
         self
+    }
+
+    /// When it started (Unix seconds).
+    pub fn started_at(&self) -> i64 {
+        self.expires_at - FLOW_SECONDS
     }
 
     /// The PKCE `S256` challenge of the verifier.

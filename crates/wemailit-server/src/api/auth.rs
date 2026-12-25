@@ -343,6 +343,21 @@ pub struct SessionStart<'a> {
     pub first_step: Option<&'a str>,
     /// The key that was the first or the second step.
     pub passkey_id: Option<i64>,
+    /// How far the new session is already "Confirm It Is You".
+    pub proof: SessionProof,
+}
+
+/// What a new session's "Confirm It Is You" starts from.
+#[derive(Debug, Clone, Copy)]
+pub enum SessionProof {
+    /// A sign-in, which counts as [`crate::two_step::sign_in_confirms_until`]
+    /// says; for single sign-on, when the provider says the person signed in there.
+    SignIn {
+        /// See [`crate::two_step::sign_in_confirms_until`].
+        provider_auth_at: Option<i64>,
+    },
+    /// The session replaces another one of the person and keeps its proof.
+    Keep(i64),
 }
 
 /// Creates a session for `user` (synchronously, inside a database transaction) and
@@ -379,6 +394,21 @@ pub fn start_session(
     let first_step = start
         .first_step
         .unwrap_or_else(|| store::passkeys::first_step::of_method(method));
+    let confirmed_until = match start.proof {
+        SessionProof::Keep(until) => until,
+        SessionProof::SignIn { provider_auth_at } => {
+            // As stored now: the sign-in may just have turned two-step
+            // verification on in this transaction.
+            crate::two_step::sign_in_confirms_until(
+                crate::two_step::FirstStep::of_method(method),
+                start.second_step,
+                store::two_step_on(conn, user.id)?,
+                store::password_facts(conn, user.id)?.0.is_some(),
+                provider_auth_at,
+                now,
+            )
+        }
+    };
     let token = Token::generate()?;
     let public_id = super::admin::new_public_id()?;
     store::insert_session(
@@ -394,6 +424,7 @@ pub fn start_session(
             method,
             second_step: start.second_step,
             label: start.label,
+            confirmed_until,
             verified_endpoint: start.verified_endpoint,
             first_step,
             passkey_id: start.passkey_id,
@@ -412,7 +443,8 @@ pub fn start_session(
         method: method.to_owned(),
         second_step: start.second_step,
         public_id,
-        confirmed_until: 0,
+        confirmed_until,
+        code_confirmed_until: 0,
         first_step: first_step.to_owned(),
         passkey_id: start.passkey_id,
     };
@@ -1267,7 +1299,7 @@ pub struct ChangePasswordRequest {
 /// Signs out every session of this person, including other browsers, ends their
 /// pending sign-ins, forgets their trusted browsers, and returns a new session
 /// (new cookie and CSRF token) for this one. The new session keeps how this one
-/// was signed in (method and second step); it has no "Confirm It Is You" proof.
+/// was signed in (method and second step) and how long it is confirmed.
 /// Wrong current passwords count towards the same per-person lock as "Confirm It
 /// Is You" with a password.
 #[utoipa::path(
@@ -1318,6 +1350,9 @@ pub async fn change_password(
     // new session, so it still ends when its key is removed (D15, D28).
     let first_step = current.session.first_step.clone();
     let passkey_id = current.session.passkey_id;
+    // The password was typed, but with two-step verification on that confirms
+    // nothing: the new session is confirmed for exactly as long as this one.
+    let confirmed_until = current.session.confirmed_until;
     let ip_text = ip.to_string();
     let current_hash = current.token_hash;
     let label = label_of(&headers);
@@ -1355,6 +1390,7 @@ pub async fn change_password(
                     replaces: None,
                     first_step: Some(&first_step),
                     passkey_id,
+                    proof: SessionProof::Keep(confirmed_until),
                 },
                 now,
             )?;

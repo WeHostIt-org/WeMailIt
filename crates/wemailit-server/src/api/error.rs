@@ -123,6 +123,10 @@ pub enum ErrorCode {
     /// This change needs a fresh "Confirm It Is You" (`POST /account/confirm`)
     /// in this session (403).
     ConfirmRequired,
+    /// Changing the person's own authenticator app or recovery codes needs a
+    /// code or recovery code typed into "Confirm It Is You" in this session in
+    /// the last 5 minutes (403); nothing else confirms it.
+    ConfirmCodeRequired,
     /// Two-step verification: the request does not fit the sign-in's current
     /// stage, or no set-up was started (409).
     WrongStep,
@@ -333,6 +337,15 @@ impl AppError {
             StatusCode::FORBIDDEN,
             ErrorCode::ConfirmRequired,
             "Confirm it is you first.",
+        )
+    }
+
+    /// 403 `confirm_code_required`.
+    pub fn confirm_code_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::ConfirmCodeRequired,
+            "Enter a code from your authenticator app, or a recovery code, first.",
         )
     }
 

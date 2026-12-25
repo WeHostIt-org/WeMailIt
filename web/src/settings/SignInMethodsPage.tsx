@@ -14,10 +14,10 @@ import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } fro
 
 import { useClients } from "../api/clientsContext.ts";
 import type { OwnSignInMethods, OwnSsoProvider } from "../api/peopleTypes.ts";
-import { ApiError, type ConfirmKind } from "../api/types.ts";
+import { ApiError } from "../api/types.ts";
 import { failureMessage } from "../admin/ssoText.ts";
 import { ErrorLine, OneTimeCodeField } from "../twostep/parts.tsx";
-import { ConfirmDialog } from "../twostep/proof.tsx";
+import { useProof } from "../twostep/useProof.tsx";
 import { formatDay } from "../twostep/text.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
@@ -518,20 +518,18 @@ function UnlinkSsoDialog({
   const titleId = `${id}-title`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
+  const proof = useProof(account);
 
-  const go = async (afterProof = false) => {
+  const go = async () => {
     setBusy(true);
     setError(null);
     try {
-      const result = await people.unlinkSso(provider.id);
+      const result = await proof.run(`unlink ${provider.name}`, () =>
+        people.unlinkSso(provider.id),
+      );
+      if (result === null) return;
       if (result.kind === "ok") {
         onDone();
-        return;
-      }
-      if (result.kind === "confirmRequired" && !afterProof) {
-        const security = await account.security();
-        setConfirmKind(security.confirm.kind);
         return;
       }
       setError(
@@ -548,19 +546,7 @@ function UnlinkSsoDialog({
     }
   };
 
-  if (confirmKind)
-    return (
-      <ConfirmDialog
-        account={account}
-        kind={confirmKind}
-        action={`unlink ${provider.name}`}
-        onCancel={onCancel}
-        onConfirmed={() => {
-          setConfirmKind(null);
-          void go(true);
-        }}
-      />
-    );
+  if (proof.dialog) return proof.dialog;
 
   return (
     <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel} wide>

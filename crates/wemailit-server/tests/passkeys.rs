@@ -396,7 +396,7 @@ async fn set_policy(a: &mut Client<'_>, policy: &str) {
         .put(
             "/api/v1/admin/two-step",
             &json!({ "policy": policy, "askAfterMailboxLogin": true,
-                     "askAfterSingleSignOn": false, "allowTrustedBrowsers": true }),
+                     "allowTrustedBrowsers": true }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -456,6 +456,7 @@ async fn injected_session<'a>(
                     passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
+                    confirmed_until: 0,
                 },
                 now,
             )?;
@@ -519,8 +520,8 @@ async fn passkeys_need_an_https_public_url() {
 // Adding a passkey and signing in with it
 // ---------------------------------------------------------------------------
 
-/// A WeMailIt-password session adds a sign-in passkey after a proof that is
-/// used up (D10, D29); the first key turns two-step verification on with
+/// A WeMailIt-password session adds a sign-in passkey after a proof
+/// (D10); the first key turns two-step verification on with
 /// recovery codes (D9); the passkey then signs in alone, recorded under its
 /// root (D7, D22). Nothing secret is shown (D2, D8).
 #[tokio::test]
@@ -536,7 +537,8 @@ async fn a_password_session_adds_a_passkey_that_signs_in() {
     assert_eq!(l["twoStepOn"], false);
     assert_eq!(l["maxKeys"], 10);
 
-    // A fresh proof is needed, and starting uses it up (D29).
+    // A proof is needed; it is not used up.
+    s.signed_in_long_ago();
     let r = c
         .post(
             "/api/v1/account/passkeys/register/begin",
@@ -554,13 +556,6 @@ async fn a_password_session_adds_a_passkey_that_signs_in() {
     assert_eq!(r.field_errors(), vec!["name"]);
     let options = register_begin(&mut c, "Laptop").await;
     assert!(c.cookies.contains_key(CHALLENGE_COOKIE));
-    let r = c
-        .post(
-            "/api/v1/account/passkeys/register/begin",
-            &json!({ "name": "Second" }),
-        )
-        .await;
-    assert_eq!(r.code(), "confirm_required", "one proof, one key");
     assert_eq!(options["authenticatorSelection"]["residentKey"], "required");
     assert_eq!(options["user"]["name"], USER);
     assert!(!options["user"]["id"]
@@ -946,6 +941,7 @@ async fn turning_passkey_sign_in_off_ends_its_sessions_and_keeps_the_keys() {
     let mut q = s.client();
     let options = passkey_begin(&mut q).await;
 
+    s.signed_in_long_ago();
     let r = admin
         .put(
             "/api/v1/admin/passkeys",
@@ -1544,7 +1540,7 @@ async fn confirm_it_is_you_with_a_key() {
     let r = confirm_key(&mut c, &mut a).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let until = r.json()["confirmedUntil"].as_i64().unwrap();
-    assert_eq!(until, s.clock.now() + 300);
+    assert_eq!(until, s.clock.now() + 8 * 60 * 60);
     // Keys as a second step off: no key confirms.
     sql(
         &s,
@@ -1626,6 +1622,7 @@ async fn remove_replace_and_rename() {
     // be removed (D15); with codes it can.
     let new_id = l["keys"][0]["id"].as_str().unwrap().to_owned();
     let remove = format!("/api/v1/account/passkeys/{new_id}/remove");
+    s.signed_in_long_ago();
     assert_eq!(c.post(&remove, &json!({})).await.code(), "confirm_required");
     assert_eq!(codes.len(), 10);
     // Use the codes up through the database (the person has none left).
@@ -1764,6 +1761,7 @@ async fn keys_can_be_reviewed_right_after_a_password_change() {
         .unwrap()
         .to_owned();
     // Not a session opened by a password change.
+    s.signed_in_long_ago();
     let r = c
         .post(
             "/api/v1/account/passkeys/password-change-review",
@@ -1815,6 +1813,7 @@ async fn keys_can_be_reviewed_right_after_a_password_change() {
     );
     // After 15 minutes it is no longer offered.
     s.clock.advance(15 * 60 + 1);
+    s.signed_in_long_ago();
     let r = p
         .post(
             "/api/v1/account/passkeys/password-change-review",
@@ -2593,6 +2592,7 @@ async fn an_administrator_can_reset_two_step_from_the_recovery_sign_in() {
                     passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
+                    confirmed_until: 0,
                 },
                 now,
             )?;
@@ -2813,6 +2813,7 @@ async fn session_of<'a>(
                     passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
+                    confirmed_until: 0,
                 },
                 now,
             )
@@ -2870,6 +2871,7 @@ async fn only_the_session_a_password_change_opened_may_review_keys() {
     // A passkey sign-in right after the change (the attacker of D28).
     let mut p = s.client();
     assert_eq!(passkey_sign_in(&mut p, &mut a).await.status, StatusCode::OK);
+    s.signed_in_long_ago();
     assert_eq!(review(&mut p, &remove_all).await.code(), "confirm_required");
     // A single sign-on and a Mailbox Login session opened in the window.
     for (method, first, fill) in [
@@ -2903,6 +2905,7 @@ async fn only_the_session_a_password_change_opened_may_review_keys() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     q.csrf = r.json()["session"]["csrfToken"].as_str().map(str::to_owned);
     assert!(q.csrf.is_some(), "{}", r.body);
+    s.signed_in_long_ago();
     assert_eq!(review(&mut q, &remove_all).await.code(), "confirm_required");
     assert_eq!(
         count(
@@ -3002,6 +3005,7 @@ async fn a_stronger_hash_at_sign_in_is_not_a_password_change() {
         "rehashed"
     );
     assert_eq!(changed_at, 1, "a rehash is not a change");
+    s.signed_in_long_ago();
     assert_eq!(
         review(&mut c, &json!({ "removeAll": true })).await.code(),
         "confirm_required"
@@ -3142,37 +3146,6 @@ async fn taking_a_key_away_forgets_the_trusted_browsers() {
     assert!(audit
         .iter()
         .any(|d| d.contains("\"trustedBrowsersForgotten\":1")));
-}
-
-/// L1 (D29): one proof starts exactly one registration, even when two
-/// requests are sent together.
-#[tokio::test]
-async fn one_proof_starts_exactly_one_registration_even_when_sent_together() {
-    let s = server();
-    let _ = s.set_up().await;
-    let (mut c, mut a, _) = person_with_passkey(&s, USER).await;
-    for _ in 0..3 {
-        assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
-        let mut c2 = s.client();
-        c2.cookies = c.cookies.clone();
-        c2.csrf = c.csrf.clone();
-        let body = json!({ "name": "Twin" });
-        let (r1, r2) = tokio::join!(
-            c.post("/api/v1/account/passkeys/register/begin", &body),
-            c2.post("/api/v1/account/passkeys/register/begin", &body),
-        );
-        let ok = [&r1, &r2]
-            .iter()
-            .filter(|r| r.status == StatusCode::OK)
-            .count();
-        assert_eq!(ok, 1, "{} / {}", r1.body, r2.body);
-        let other = if r1.status == StatusCode::OK {
-            &r2
-        } else {
-            &r1
-        };
-        assert_eq!(other.code(), "confirm_required");
-    }
 }
 
 /// L2 and L4: no key is stored when the session ended, or the switch went

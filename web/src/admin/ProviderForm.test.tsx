@@ -363,8 +363,8 @@ describe("administration: change provider", () => {
         /Example SSO saved and 3 links removed\. Recorded in the audit log\./,
       ),
     ).toBeVisible();
-    expect(puts(fake).map((e) => e.status)).toEqual([422, 409, 200]);
-    expect(puts(fake)[2]?.request).toMatchObject({
+    expect(puts(fake).map((e) => e.status)).toEqual([422, 409, 403, 200]);
+    expect(puts(fake)[3]?.request).toMatchObject({
       removeIdentityLinks: true,
       clientSecret: "test-only-new-secret",
     });
@@ -440,8 +440,10 @@ describe("administration: change provider", () => {
       removeIdentityLinks: boolean;
       expectedLinkedPeople?: string[];
     }[];
-    expect(sent).toHaveLength(2);
+    // The second was refused until Confirm It Is You, then sent again the same.
+    expect(sent).toHaveLength(3);
     expect(sent[0]).toEqual({ removeIdentityLinks: false });
+    expect(sent[2]).toEqual(sent[1]);
     expect(sent[1]?.removeIdentityLinks).toBe(true);
     expect([...(sent[1]?.expectedLinkedPeople ?? [])].sort()).toEqual(["u-lc", "u-mh", "u3"]);
   });
@@ -465,7 +467,6 @@ describe("administration: change provider", () => {
       return page;
     };
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Provider" }));
-    await confirmWithPassword();
     expect(await within(dialog).findByText(/4 people are linked to Example SSO now/)).toBeVisible();
     expect(
       within(dialog).getByRole("checkbox", { name: "I Understand 4 People Will Lose Their Link" }),
@@ -487,7 +488,6 @@ describe("administration: change provider", () => {
     // Someone signs in with the provider while the dialog is open.
     fake.linkSsoPerson("Jamie Ross");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Provider" }));
-    await confirmWithPassword();
     expect(
       await within(dialog).findByText(
         "4 people are linked to Example SSO now. Check who loses their link, then tick the box again.",
@@ -506,8 +506,8 @@ describe("administration: change provider", () => {
     fireEvent.click(
       within(dialog).getByRole("checkbox", { name: "I Understand 4 People Will Lose Their Link" }),
     );
-    // Already confirmed: no second Confirm It Is You.
     fireEvent.click(remove);
+    await confirmWithPassword();
     await backOnPage();
     expect(
       await screen.findByText(/Example SSO removed. 4 links removed and their sessions ended./),
@@ -565,7 +565,6 @@ describe("administration: change provider", () => {
     const ok = within(dialog).queryByRole("checkbox");
     if (ok) fireEvent.click(ok);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Provider" }));
-    await confirmWithPassword();
     expect(
       await within(dialog).findByText(/Single sign-on is the only way to sign in that is on/),
     ).toBeVisible();

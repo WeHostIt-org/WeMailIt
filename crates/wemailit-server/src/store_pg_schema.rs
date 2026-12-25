@@ -1041,6 +1041,45 @@ CREATE TABLE shared_mailbox_people (
 CREATE INDEX shared_mailbox_people_by_person ON shared_mailbox_people (user_id);
 ";
 
+/// Migration 13: fewer codes and confirmations
+/// (design/mockups/fewer-confirmations.html).
+///
+/// - Two-step verification is optional by default. A server whose rule nobody
+///   saved after First Time Setup (no audit entry of a save that changed or set
+///   it) changes from Administrators Only to Optional (C2): `made_optional_at`
+///   shows the notice until the rule is saved, and the audit log records it.
+/// - Single sign-on never asks for WeMailIt's own second step (C3), so its
+///   switch goes.
+/// - `sessions.code_confirmed_until`: a code typed into Confirm It Is You, for
+///   changes of the person's own authenticator app.
+/// - `mailcow_confirmed_sessions` goes: everyday Mailcow changes no longer ask.
+pub const FEWER_CONFIRMATIONS: &str = r#"
+ALTER TABLE sessions ADD COLUMN code_confirmed_until BIGINT NOT NULL DEFAULT 0;
+DROP TABLE mailcow_confirmed_sessions;
+ALTER TABLE two_step_settings DROP COLUMN ask_after_single_sign_on;
+ALTER TABLE two_step_settings ADD COLUMN made_optional_at BIGINT;
+
+UPDATE two_step_settings SET made_optional_at = extract(epoch FROM now())::bigint
+ WHERE id = 1
+   AND EXISTS (SELECT 1 FROM sign_in_methods
+                WHERE method = 'local_accounts'
+                  AND coalesce(settings::jsonb ->> 'twoStepPolicy', 'administrators_only')
+                      = 'administrators_only')
+   AND NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'settings.two_step.updated')
+   AND NOT EXISTS (SELECT 1 FROM audit_log
+                    WHERE details LIKE '%"twoStepPolicyChanged":true%');
+
+UPDATE sign_in_methods
+   SET settings = jsonb_set(settings::jsonb, '{twoStepPolicy}', '"optional"')::text
+ WHERE method = 'local_accounts'
+   AND EXISTS (SELECT 1 FROM two_step_settings WHERE made_optional_at IS NOT NULL);
+
+INSERT INTO audit_log (at, actor, action, details)
+SELECT made_optional_at, 'server update', 'settings.two_step.updated',
+       '{"policyBefore":"administrators_only","policy":"optional","byUpdate":true}'
+  FROM two_step_settings WHERE made_optional_at IS NOT NULL;
+"#;
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -1057,4 +1096,5 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[SSO_MAIL],
     &[SSO_USERS_GROUP],
     &[SHARED_MAILBOXES],
+    &[FEWER_CONFIRMATIONS],
 ];

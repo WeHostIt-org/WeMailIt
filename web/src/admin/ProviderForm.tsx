@@ -579,16 +579,9 @@ export function ProviderForm({
         else setFormError("This provider no longer exists. Go back to Single Sign-On.");
         return;
       }
-      case "confirmRequired": {
-        const again = await proof(
-          turnsAutomatic && !whoChanged(v, start)
-            ? `connect mailboxes automatically for everyone who signs in with ${name}`
-            : `change who can sign in with ${name}`,
-          () => admin.changeProvider(provider.id, sent),
-        );
-        if (again !== null) await handle(again, sent, known);
+      case "confirmRequired":
+        // Asked before (`proof`).
         return;
-      }
     }
   };
 
@@ -616,7 +609,13 @@ export function ProviderForm({
     const sent: ProviderChange = secretOpen ? { ...base, clientSecret: secret } : base;
     setBusy(true);
     try {
-      await handle(await admin.changeProvider(provider.id, sent), sent, exact);
+      const result = await proof(
+        turnsAutomatic && !whoChanged(v, start)
+          ? `connect mailboxes automatically for everyone who signs in with ${name}`
+          : `change who can sign in with ${name}`,
+        () => admin.changeProvider(provider.id, sent),
+      );
+      if (result !== null) await handle(result, sent, exact);
     } catch (err: unknown) {
       setFormError(failureMessage(err));
       askFocus(`${id}-errsum`);

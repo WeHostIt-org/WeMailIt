@@ -1064,6 +1064,8 @@ pub(super) fn validate_save(
 pub(super) struct SaveChecks {
     /// The two-step policy changes.
     pub policy_changed: bool,
+    /// It changes so that fewer people must use two-step verification.
+    pub policy_loosened: bool,
     /// Administrators are let in through single sign-on (turned on).
     pub admins_allowed_now: bool,
     /// An existing provider's email claim, verified-email rule or who gets in
@@ -1088,7 +1090,8 @@ pub(super) struct SaveChecks {
 impl SaveChecks {
     /// Whether the save needs a fresh "Confirm It Is You". The one decision for
     /// every route that saves sign-in settings (`PUT /admin/settings/sign-in`,
-    /// Change Provider, Remove Provider): who must use two-step verification,
+    /// Change Provider, Remove Provider): fewer people who must use two-step
+    /// verification (more needs none),
     /// letting administrators in, who a provider lets in and how it recognises
     /// them (its issuer, client id, email claim, verified-email rule, who gets
     /// in), where WeMailIt may connect (private network), which providers
@@ -1096,7 +1099,7 @@ impl SaveChecks {
     /// (turning it on, or another server checking its passwords). First Time
     /// Setup does not come here.
     pub fn needs_proof(&self) -> bool {
-        self.policy_changed
+        self.policy_loosened
             || self.admins_allowed_now
             || self.rules_changed
             || self.identity_changed
@@ -1152,6 +1155,10 @@ pub(super) fn save_checks(
     );
     Ok(SaveChecks {
         policy_changed: before.local_accounts.two_step_policy != cfg.local.two_step_policy,
+        policy_loosened: cfg
+            .local
+            .two_step_policy
+            .looser_than(before.local_accounts.two_step_policy),
         admins_allowed_now: cfg.sso_allow_administrators
             && !before.single_sign_on.allow_administrators,
         rules_changed: provider_rules_changed(conn, cfg)?,
@@ -1685,11 +1692,11 @@ pub struct TwoStepAdminResponse {
     pub policy: crate::settings::TwoStepPolicy,
     /// Ask for the second step after Mailbox Login. Default on.
     pub ask_after_mailbox_login: bool,
-    /// Ask for the second step after single sign-on. Default off (the identity
-    /// provider usually asks its own).
-    pub ask_after_single_sign_on: bool,
     /// Offer "Trust This Browser For 30 Days". Default on.
     pub allow_trusted_browsers: bool,
+    /// The update to fewer confirmations changed the policy from Administrators
+    /// Only to Optional, and nobody has saved these settings since.
+    pub made_optional_by_update: bool,
     /// Everyone not disabled, administrators first.
     pub people: Vec<TwoStepPerson>,
 }
@@ -1734,8 +1741,8 @@ fn two_step_view(conn: &Connection, me: i64) -> anyhow::Result<TwoStepAdminRespo
     Ok(TwoStepAdminResponse {
         policy,
         ask_after_mailbox_login: settings.ask_after_mailbox_login,
-        ask_after_single_sign_on: settings.ask_after_single_sign_on,
         allow_trusted_browsers: settings.allow_trusted_browsers,
+        made_optional_by_update: store::two_step_made_optional(conn)?,
         people,
     })
 }
@@ -1768,15 +1775,15 @@ pub struct TwoStepSettingsInput {
     pub policy: crate::settings::TwoStepPolicy,
     /// Ask for the second step after Mailbox Login.
     pub ask_after_mailbox_login: bool,
-    /// Ask for the second step after single sign-on.
-    pub ask_after_single_sign_on: bool,
     /// Offer "Trust This Browser For 30 Days".
     pub allow_trusted_browsers: bool,
 }
 
 /// Change the two-step verification settings.
 ///
-/// Needs a fresh "Confirm It Is You". A stricter policy applies from each
+/// Loosening them (fewer people who must use it, not asking after Mailbox
+/// Login, trusted browsers on) needs "Confirm It Is You"; making them stricter
+/// does not. A stricter policy applies from each
 /// person's next sign-in. Turning trusted browsers off forgets every trusted
 /// browser of everyone at once.
 #[utoipa::path(
@@ -1799,7 +1806,6 @@ pub async fn put_two_step(
     ApiJson(body): ApiJson<TwoStepSettingsInput>,
 ) -> ApiResult<Json<TwoStepAdminResponse>> {
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let view = state
         .db()
@@ -1814,9 +1820,16 @@ pub async fn put_two_step(
             store::put_sign_in(&tx, &stored, now)?;
             let after = store::TwoStepSettings {
                 ask_after_mailbox_login: body.ask_after_mailbox_login,
-                ask_after_single_sign_on: body.ask_after_single_sign_on,
                 allow_trusted_browsers: body.allow_trusted_browsers,
             };
+            let looser = body.policy.looser_than(policy_before)
+                || (before.ask_after_mailbox_login && !after.ask_after_mailbox_login)
+                || (after.allow_trusted_browsers && !before.allow_trusted_browsers);
+            if looser {
+                if let Err(refused) = super::account::require_proof(&current, now) {
+                    return Ok(Err(refused));
+                }
+            }
             store::put_two_step_settings(&tx, &after, now)?;
             let forgotten = if before.allow_trusted_browsers && !after.allow_trusted_browsers {
                 store::delete_all_trusted_browsers(&tx)?
@@ -1832,7 +1845,6 @@ pub async fn put_two_step(
                     "policyBefore": policy_before,
                     "policy": body.policy,
                     "askAfterMailboxLogin": after.ask_after_mailbox_login,
-                    "askAfterSingleSignOn": after.ask_after_single_sign_on,
                     "allowTrustedBrowsers": after.allow_trusted_browsers,
                     "trustedBrowsersForgotten": forgotten,
                 }),

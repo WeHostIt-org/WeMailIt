@@ -83,7 +83,6 @@ describe("administration: shared mailboxes", () => {
     expect(within(dialog).getByRole("button", { name: "Save People" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(FAKE_USER.name) }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Save People" }));
-    await confirm();
     expect(await screen.findByText("People Saved.")).toBeVisible();
     expect(fake.sharedMailboxes.shared[0]?.people).toEqual([FAKE_ADMIN.email]);
     expect(fake.sharedMailboxes.links).toHaveLength(0);
@@ -101,7 +100,6 @@ describe("administration: shared mailboxes", () => {
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Stop Sharing" }),
     );
-    await confirm();
     await waitFor(() => {
       expect(fake.sharedMailboxes.shared).toHaveLength(0);
     });

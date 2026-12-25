@@ -56,6 +56,7 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
               "newPeople": "administrator_added_only", "requireVerifiedEmail": false }
         ] }
     });
+    s.signed_in_long_ago();
     // The two-step policy changes: a fresh "Confirm It Is You" is needed.
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
@@ -198,6 +199,7 @@ async fn changing_where_a_secret_is_sent_requires_the_secret_again() {
         vec!["singleSignOn.providers[0].clientSecret".to_owned()]
     );
     assert_eq!(r.json()["fields"][0]["code"], "resend_required");
+    s.signed_in_long_ago();
     // With the secret: a new issuer needs "Confirm It Is You", then it is saved and audited.
     let r = a
         .put(
@@ -436,12 +438,13 @@ async fn mailbox_login_changes_that_decide_whose_mail_opens_need_proof() {
     // Turning it off, and changing only the allowed domains, need nothing.
     let r = a.put(put, &with_mailbox(&current, &off)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.signed_in_long_ago();
     // Turning it on does.
     refused(&a.put(put, &with_mailbox(&current, &on)).await);
     a.confirm_password(ADMIN_PASSWORD).await;
     let r = a.put(put, &with_mailbox(&current, &on)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    s.clock.advance(6 * 60); // the proof has lapsed
+    s.signed_in_long_ago();
     let narrower = json!({ "enabled": true, "allowedDomains": ["example.com"] });
     let r = a.put(put, &with_mailbox(&current, &narrower)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -455,7 +458,7 @@ async fn mailbox_login_changes_that_decide_whose_mail_opens_need_proof() {
         .put(put, &with_mailbox(&current, &custom("imap.example.net")))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
     refused(
         &a.put(put, &with_mailbox(&current, &custom("imap2.example.net")))
             .await,
@@ -465,7 +468,7 @@ async fn mailbox_login_changes_that_decide_whose_mail_opens_need_proof() {
     a.confirm_password(ADMIN_PASSWORD).await;
     let r = a.put(put, &with_mailbox(&current, &on)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
 
     // The mail server route: while Mailbox Login checks passwords against the
     // mail server, a new host needs proof; the same host (normalised) does not.
@@ -487,7 +490,7 @@ async fn mailbox_login_changes_that_decide_whose_mail_opens_need_proof() {
     a.confirm_password(ADMIN_PASSWORD).await;
     let r = a.put(ms, &elsewhere).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
     // With Mailbox Login off, the mail server is not a verifier: no proof.
     let r = a.put(put, &with_mailbox(&current, &off)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);

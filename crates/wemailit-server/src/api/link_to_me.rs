@@ -1182,7 +1182,7 @@ impl Job {
 
 /// Link To Me: opens a mailbox in the signed-in administrator's own WeMailIt
 /// through an app password WeMailIt makes in Mailcow. The app password is never
-/// shown. Every link needs its own "Confirm It Is You". See the module docs.
+/// shown. Needs "Confirm It Is You". See the module docs.
 #[utoipa::path(
     post,
     path = "/admin/mailcow/mailboxes/{address}/link-to-me",
@@ -1194,7 +1194,7 @@ impl Job {
         (status = 200, description = "Linked, or still running", body = LinkToMeResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required` (for every link)", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict` (your own mailbox, already linked, sign-in blocked, IMAP off, the Mail Server is not this Mailcow, or another change runs), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` (`allowed`: `required`, for a person's mailbox), `mailcow_refused`, or `mail_authentication_failed`: the mail server did not accept the new app password, which was turned off again", body = ApiError),
@@ -1212,7 +1212,7 @@ pub async fn link_to_me(
 ) -> ApiResult<Json<LinkToMeResponse>> {
     let answer_by = tokio::time::Instant::now() + ANSWER_WAIT;
     let mailbox = mailbox_param(&address)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     throttle_hit(&state, Scope::MailboxLinkRequests, &current.session.user)?;
@@ -1234,15 +1234,6 @@ pub async fn link_to_me(
             return Err(f.error);
         }
     };
-    // One confirmation, one link (D3): requests sent together cannot share it.
-    let hash = current.token_hash;
-    if !state
-        .db()
-        .call(move |c| store::use_up_proof(c, &hash, now))
-        .await?
-    {
-        return Err(AppError::confirm_required());
-    }
     let task = state.mailcow_change_tasks().spawn(job.run());
     let result = match tokio::time::timeout_at(answer_by, task).await {
         Ok(Ok(done)) => {
@@ -1326,7 +1317,7 @@ pub(super) async fn turn_off_unlinked(
     responses(
         (status = 200, description = "Unlinked", body = UnlinkFromMeResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: not linked to you with Link To Me", body = ApiError),
         (status = 409, description = "`conflict`: another change of your mailboxes runs", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -1342,7 +1333,6 @@ pub async fn unlink_from_me(
     refuse_from_recovery(&current, "Mailcow")?;
     let mailbox = mailbox_param(&address)?;
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
     let owner = mail::owner_of(&user.public_id)?;

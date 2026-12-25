@@ -45,12 +45,12 @@ const LEVELS: { value: TwoStepPolicy; label: string; help: string }[] = [
   {
     value: "administrators_only",
     label: "Administrators Only",
-    help: "Default. Administrators must use it; everyone else may turn it on.",
+    help: "Administrators must use it; everyone else may turn it on.",
   },
   {
     value: "everyone",
     label: "Everyone",
-    help: "Everyone sets it up at their next sign-in, for the sign-in types below.",
+    help: "Everyone who signs in with a password sets it up at their next sign-in.",
   },
   {
     value: "optional",
@@ -63,7 +63,6 @@ function settingsOf(admin: TwoStepAdmin): TwoStepSettings {
   return {
     policy: admin.policy,
     askAfterMailboxLogin: admin.askAfterMailboxLogin,
-    askAfterSingleSignOn: admin.askAfterSingleSignOn,
     allowTrustedBrowsers: admin.allowTrustedBrowsers,
   };
 }
@@ -72,7 +71,6 @@ function sameSettings(a: TwoStepSettings, b: TwoStepSettings): boolean {
   return (
     a.policy === b.policy &&
     a.askAfterMailboxLogin === b.askAfterMailboxLogin &&
-    a.askAfterSingleSignOn === b.askAfterSingleSignOn &&
     a.allowTrustedBrowsers === b.allowTrustedBrowsers
   );
 }
@@ -80,7 +78,7 @@ function sameSettings(a: TwoStepSettings, b: TwoStepSettings): boolean {
 /** Whether `settings` ask this person for a code at all. */
 function asked(p: TwoStepPerson, s: TwoStepSettings): boolean {
   if (p.signsInWith === "mailbox_login") return s.askAfterMailboxLogin;
-  if (p.signsInWith === "single_sign_on") return s.askAfterSingleSignOn;
+  if (p.signsInWith === "single_sign_on") return false;
   return true;
 }
 
@@ -113,6 +111,7 @@ export function TwoStepAdminPage({
   // Administration page the recovery sign-in can open.
   const passwordReset = usePasswordReset({
     run: proof.run,
+    ready: proof.ready,
     proofOpen: proof.asking,
     toast,
     nowMs: Date.now,
@@ -208,12 +207,12 @@ export function TwoStepAdminPage({
     setDraft({ ...draft, ...patch });
   };
 
-  const save = async () => {
+  const save = async (next: TwoStepSettings = draft) => {
     setBusy(true);
     setActionError(null);
     try {
       const result = await proof.run("change the two-step verification requirement", () =>
-        admin.saveTwoStep(draft),
+        admin.saveTwoStep(next),
       );
       if (result?.kind === "ok") {
         setSaved(result.admin);
@@ -233,9 +232,7 @@ export function TwoStepAdminPage({
   const startReset = async (person: TwoStepPerson) => {
     setActionError(null);
     try {
-      const ok = await proof.run(`reset two-step verification for ${person.name}`, () =>
-        Promise.resolve(true),
-      );
+      const ok = await proof.ready(`reset two-step verification for ${person.name}`);
       if (!ok) return;
       // The dialog names the keys the reset removes (D20), on the recovery sign-in too
       // (it may read another person's keys since 2026-12-05).
@@ -259,6 +256,25 @@ export function TwoStepAdminPage({
           <Icon name="alert" size="sm" />
           {actionError}
         </p>
+      )}
+      {saved.madeOptionalByUpdate && (
+        <div className="mc-state two-step-update" role="status">
+          <Icon name="alert" />
+          <p>
+            <strong>Two-Step Verification Is Now Optional.</strong> The update changed it from
+            Administrators Only. Anyone who uses it keeps it.
+          </p>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={() => {
+              void save({ ...settingsOf(saved), policy: "administrators_only" });
+            }}
+          >
+            Require It For Administrators
+          </button>
+        </div>
       )}
       <div className="page-sections">
         <section className="set-card" aria-labelledby="ad-req-h">
@@ -332,21 +348,9 @@ export function TwoStepAdminPage({
                   Recommended. Mailbox passwords are often saved in phones and other mail apps.
                 </p>
               </div>
-              <div className="check">
-                <input
-                  type="checkbox"
-                  id="ad-a-sso"
-                  checked={draft.askAfterSingleSignOn}
-                  aria-describedby="ad-a-sso-h"
-                  onChange={(e) => {
-                    change({ askAfterSingleSignOn: e.target.checked });
-                  }}
-                />
-                <label htmlFor="ad-a-sso">Single Sign-On</label>
-                <p className="help" id="ad-a-sso-h">
-                  Leave off if your identity provider already asks for a second step.
-                </p>
-              </div>
+              <p className="help">
+                Never after single sign-on: your sign-in provider asks for its own second step.
+              </p>
             </fieldset>
             <fieldset>
               <legend className="sub-head">Browsers</legend>
@@ -574,7 +578,7 @@ function StatusCell({ person: p, settings }: { person: TwoStepPerson; settings: 
         <span className="sub">{resetLine ?? "Required, not set up yet"}</span>
       </>
     );
-  if (p.signsInWith === "single_sign_on" && !settings.askAfterSingleSignOn)
+  if (p.signsInWith === "single_sign_on")
     return (
       <>
         <span className="tag">Not Asked</span>

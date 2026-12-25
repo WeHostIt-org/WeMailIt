@@ -136,6 +136,7 @@ export class FakeSharedMailboxes {
     if (rest === "") {
       const refused = this.host.gate(caller);
       if (refused) return refused;
+      if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
       const address = String(input.address).trim().toLowerCase();
       if (!/^[^@\s]+@[^@\s]+$/.test(address))
         return invalid("address", "invalid", "Enter the address of a mailbox on your Mailcow.");
@@ -164,7 +165,6 @@ export class FakeSharedMailboxes {
       );
       return this.list();
     }
-    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
     const [, address = "", what] = rest.split("/").map(decodeURIComponent);
     const i = this.shared.findIndex((s) => s.address === address);
     const box = this.shared[i];
@@ -177,6 +177,8 @@ export class FakeSharedMailboxes {
     if (what !== "people") return err(404, "not_found", "No such API endpoint");
     const off = known(idList(input.remove)).map((p) => p.email);
     const on = known(idList(input.add)).map((p) => p.email);
+    if (on.length > 0 && !caller.proofOk)
+      return err(403, "confirm_required", "Confirm it is you first.");
     for (const p of off) this.end(p, address);
     box.people = [...new Set([...box.people.filter((p) => !off.includes(p)), ...on])];
     return this.list();

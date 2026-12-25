@@ -193,7 +193,8 @@ rest of WeMailIt works without it.
    in First Time Setup), paste the key and press **Test Connection**. The test reads
    Mailcow's version and domains and finds out what the key may do; it changes nothing.
 3. With a read-write key you may turn on **Let WeMailIt Change Things In Mailcow**.
-   Saving a new key, and turning changes on, ask **Confirm It Is You** every time.
+   Saving a new key, and turning changes on, ask **Confirm It Is You** when you signed in
+   more than 8 hours ago (see [Confirm It Is You](sign-in.md#confirm-it-is-you)).
 
 WeMailIt keeps the key encrypted and never shows or sends it back. It talks to Mailcow
 only over HTTPS with a certificate that verifies, and never follows a redirect. If
@@ -223,12 +224,13 @@ Mailboxes** returns to the list as you left it.
 - **Nothing is ever deleted from WeMailIt.** Mailboxes, domains, aliases, app passwords
   and mail are deleted only in Mailcow's own admin page. Use **Turn Off** instead: the
   mail is kept.
-- The first change in a session asks **Confirm It Is You**. Every change and every
+- Everyday changes do not ask **Confirm It Is You**. Reset Password, making an app password
+  (or turning one on) and Link To Me do, when you signed in more than 8 hours ago. Every change and every
   failed attempt is listed under **Changes** and in the audit log (`mailcow.*`), never
   with a password or key. A recovery sign-in can look but change only two things:
   **Reset Password** and **Withdraw Link**, only for the mailbox of a WeMailIt person
   who is not an administrator (an administrator can always recover another person's
-  account), with a fresh Confirm It Is You every time and never for your own mailbox
+  account), after Confirm It Is You and never for your own mailbox
   or a mail account linked to you. See [Recovery Sign-In](sign-in.md#recovery-sign-in).
 - **Block Sign-In** stops new sign-ins (mail keeps arriving). Mailcow applies it within
   about 5 minutes; an app already signed in may keep working until then.
@@ -278,8 +280,8 @@ mail. The app password is stored encrypted, like every mailbox password; nobody 
 you included.
 
 - **Who.** Administrators only, for themselves, with a read-write key and changes allowed,
-  never from a recovery sign-in. Every link asks **Confirm It Is You** again: one
-  confirmation links one mailbox.
+  never from a recovery sign-in. It asks **Confirm It Is You** when you signed in more than
+  8 hours ago; one confirmation is enough for several mailboxes. Unlinking never asks.
 - **A person's mailbox.** When the mailbox belongs to a WeMailIt person, you must tick
   **I am allowed to open this mailbox**. That person sees your name and the date under
   Settings → Mail Accounts for as long as you have access.
@@ -325,8 +327,9 @@ There is no limit on how many mailboxes a person is given: these do not count ag
 `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` when they are added.
 
 - **Share A Mailbox** takes the address of a mailbox on your Mailcow and the people who may
-  open it. It needs the Mailcow connection with a read-write key and changes allowed. Every
-  change asks **Confirm It Is You**, is written to the audit log, and is refused from a
+  open it. It needs the Mailcow connection with a read-write key and changes allowed. Giving
+  somebody the mailbox asks **Confirm It Is You** when you signed in more than 8 hours ago;
+  taking people off or stopping sharing does not. Every change is written to the audit log, and is refused from a
   recovery sign-in. Administrators pick themselves too if they want the mailbox.
 - **Only mailboxes that are nobody's own.** A person's WeMailIt address, or a mailbox
   somebody linked with its password, is refused. To open one of those, use

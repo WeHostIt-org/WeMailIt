@@ -199,7 +199,7 @@ describe("account security", () => {
 });
 
 describe("administration: two-step verification", () => {
-  it("saves the requirement after confirming it is you", async () => {
+  it("saves a stricter requirement without asking", async () => {
     const fake = await openPage("Administration", {
       twoStep: { policy: "administrators_only", enabledFor: [ADMIN] },
     });
@@ -221,7 +221,6 @@ describe("administration: two-step verification", () => {
     expect(row && within(row).getByText("Set Up At Next Sign-In")).toBeInTheDocument();
 
     click("Save Changes");
-    await confirmWithCode(fake);
     expect(await screen.findByText(/^Saved\. People who now need/)).toBeInTheDocument();
     expect(fake.sent("/admin/two-step").at(-1)).toMatchObject({ policy: "everyone" });
     await waitFor(() => {

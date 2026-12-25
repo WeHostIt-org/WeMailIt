@@ -61,8 +61,12 @@ pub const PENDING_SET_UP_SECONDS: i64 = 15 * 60;
 /// How long an unconfirmed authenticator secret started from Account Security
 /// stays usable.
 pub const ACCOUNT_SET_UP_SECONDS: i64 = 15 * 60;
-/// How long a "Confirm It Is You" proof lasts.
-pub const CONFIRM_SECONDS: i64 = 5 * 60;
+/// How long a "Confirm It Is You" proof lasts, and how long signing in counts
+/// as one: a working day.
+pub const CONFIRM_SECONDS: i64 = 8 * 3600;
+/// How long a code typed into "Confirm It Is You" lets the person change their
+/// own authenticator app and recovery codes.
+pub const CODE_CONFIRM_SECONDS: i64 = 5 * 60;
 /// How long a browser stays trusted.
 pub const TRUSTED_BROWSER_SECONDS: i64 = 30 * 24 * 3600;
 
@@ -360,13 +364,12 @@ impl FirstStep {
 
 /// Whether the second step is asked after this first step at all (for people
 /// who have two-step verification on, or must set it up). Always after a
-/// WeMailIt password; after Mailbox Login and single sign-on as the administrator
-/// chose.
+/// WeMailIt password; after Mailbox Login as the administrator chose. Never after single sign-on: the provider asks its own second step.
 pub fn asks_after(settings: &TwoStepSettings, first: FirstStep) -> bool {
     match first {
         FirstStep::Local | FirstStep::Recovery => true,
         FirstStep::Mailbox => settings.ask_after_mailbox_login,
-        FirstStep::SingleSignOn => settings.ask_after_single_sign_on,
+        FirstStep::SingleSignOn => false,
     }
 }
 
@@ -389,6 +392,36 @@ pub fn required_by_policy(
         }
         (TwoStepPolicy::Everyone, _) => Some(RequiredFor::Everyone),
     }
+}
+
+/// Until when a sign-in done at `now` counts as "Confirm It Is You" (0: it does
+/// not). It counts when it proved at least what the dialog would ask
+/// (`confirm_kind` in [`crate::api::account`]): not a recovery sign-in, not a
+/// code skipped on a trusted browser or after Mailbox Login, and not a mailbox
+/// password of someone who also has a WeMailIt password. A single sign-on
+/// counts from when the provider says the person signed in there
+/// (`provider_auth_at`), so an old session at the provider does not count.
+#[allow(clippy::match_same_arms)] // one line for each way to sign in
+pub fn sign_in_confirms_until(
+    first: FirstStep,
+    second: store::SecondStep,
+    two_step_enabled: bool,
+    has_password: bool,
+    provider_auth_at: Option<i64>,
+    now: i64,
+) -> i64 {
+    use store::SecondStep as S;
+    let from = match (first, second) {
+        (FirstStep::Recovery, _) | (_, S::TrustedBrowser) => None,
+        (_, S::Code | S::RecoveryCode | S::Passkey | S::SecurityKey) => Some(now),
+        (FirstStep::SingleSignOn, S::None) => provider_auth_at.map(|at| at.min(now)),
+        (_, S::None) if two_step_enabled => None,
+        (FirstStep::Local, S::None) => Some(now),
+        (FirstStep::Mailbox, S::None) => (!has_password).then_some(now),
+    };
+    from.map(|at| at + CONFIRM_SECONDS)
+        .filter(|until| *until > now)
+        .unwrap_or(0)
 }
 
 /// How a person normally signs in: with a WeMailIt password if they have one,
@@ -769,7 +802,6 @@ mod tests {
 
     const DEFAULTS: TwoStepSettings = TwoStepSettings {
         ask_after_mailbox_login: true,
-        ask_after_single_sign_on: false,
         allow_trusted_browsers: true,
     };
 
@@ -806,14 +838,6 @@ mod tests {
         assert_eq!(
             plan(Everyone, &DEFAULTS, &person, SingleSignOn, false),
             none
-        );
-        let sso_too = TwoStepSettings {
-            ask_after_single_sign_on: true,
-            ..DEFAULTS
-        };
-        assert_eq!(
-            plan(Everyone, &sso_too, &person, SingleSignOn, false),
-            Plan::SetUp(RequiredFor::Everyone)
         );
         let no_mailbox = TwoStepSettings {
             ask_after_mailbox_login: false,
@@ -857,6 +881,36 @@ mod tests {
             ..DEFAULTS
         };
         assert_eq!(plan(p, &off, &on, Local, true), Plan::Code);
+    }
+
+    #[test]
+    fn signing_in_confirms_only_as_much_as_it_proved() {
+        use store::SecondStep as S;
+        use FirstStep::{Local, Mailbox, Recovery, SingleSignOn};
+        let now = 1_000_000;
+        let full = now + CONFIRM_SECONDS;
+        let c = |first, second, on, pw, at| sign_in_confirms_until(first, second, on, pw, at, now);
+        assert_eq!(c(Local, S::None, false, true, None), full);
+        assert_eq!(c(Local, S::Code, true, true, None), full);
+        assert_eq!(c(Local, S::Passkey, true, true, None), full);
+        assert_eq!(c(Local, S::TrustedBrowser, true, true, None), 0);
+        assert_eq!(c(Recovery, S::None, false, true, None), 0);
+        assert_eq!(c(Recovery, S::Code, true, true, None), 0);
+        assert_eq!(c(Mailbox, S::None, false, false, None), full);
+        assert_eq!(c(Mailbox, S::None, false, true, None), 0);
+        assert_eq!(c(Mailbox, S::None, true, false, None), 0);
+        // Single sign-on: from the sign-in at the provider, never from ours.
+        assert_eq!(c(SingleSignOn, S::None, true, false, None), 0);
+        assert_eq!(
+            c(SingleSignOn, S::None, false, false, Some(now - 60)),
+            full - 60
+        );
+        assert_eq!(
+            c(SingleSignOn, S::None, false, false, Some(now + 999)),
+            full
+        );
+        let old = now - CONFIRM_SECONDS;
+        assert_eq!(c(SingleSignOn, S::None, false, false, Some(old)), 0);
     }
 
     #[test]

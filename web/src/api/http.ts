@@ -53,6 +53,7 @@ import {
   type DetectResult,
   type LookupResult,
   type MailDetection,
+  type ConfirmAtProviderResult,
   type ConfirmResult,
   type PendingCodeResult,
   type PendingResult,
@@ -1486,9 +1487,12 @@ class HttpAccountClient implements AccountClient {
     this.http = http;
   }
 
-  /** 403 `confirm_required`: a fresh "Confirm It Is You" is needed first. */
-  private needsProof(reply: Reply): boolean {
-    return reply.status === 403 && errorCode(reply.body) === "confirm_required";
+  /** 403 `confirm_required` or `confirm_code_required`: "Confirm It Is You" is needed first. */
+  private needsProof(reply: Reply): { kind: "confirmRequired"; code?: boolean } | null {
+    if (reply.status !== 403) return null;
+    const code = errorCode(reply.body);
+    if (code === "confirm_required") return { kind: "confirmRequired" };
+    return code === "confirm_code_required" ? { kind: "confirmRequired", code: true } : null;
   }
 
   /** GET /account/security → 200 `AccountSecurityResponse`. */
@@ -1519,10 +1523,21 @@ class HttpAccountClient implements AccountClient {
     throw accountFailure(reply, "Confirming it is you");
   }
 
+  /** POST /account/confirm/provider {} → 200 { url }; 429; 409 and 502 with a message. */
+  async confirmAtProvider(): Promise<ConfirmAtProviderResult> {
+    const reply = await this.http.request("POST", "/account/confirm/provider", "session", {});
+    if (reply.status === 200 && isObject(reply.body) && typeof reply.body.url === "string")
+      return { kind: "ok", url: reply.body.url };
+    const problem = codeProblem(reply);
+    if (problem?.kind === "throttled") return problem;
+    throw accountFailure(reply, "Confirming it is you");
+  }
+
   /** POST /account/two-step/setup {} → 200 `TwoStepSetupResponse` [needs proof]. */
   async startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>> {
     const reply = await this.http.request("POST", "/account/two-step/setup", "session", {});
-    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const wanted = this.needsProof(reply);
+    if (wanted) return wanted;
     const setup = reply.status === 200 ? parseSetup(reply.body) : null;
     if (!setup) throw accountFailure(reply, "Starting the set-up");
     return { kind: "ok", setup };
@@ -1552,7 +1567,8 @@ class HttpAccountClient implements AccountClient {
       "session",
       {},
     );
-    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const wanted = this.needsProof(reply);
+    if (wanted) return wanted;
     const codes =
       reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
     if (!codes) throw accountFailure(reply, "Making new recovery codes");
@@ -1571,7 +1587,8 @@ class HttpAccountClient implements AccountClient {
       alsoRemovePasskeys ? { alsoRemovePasskeys: true } : {},
     );
     if (reply.status === 204) return { kind: "ok" };
-    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const wanted = this.needsProof(reply);
+    if (wanted) return wanted;
     if (reply.status === 403 && errorCode(reply.body) === "two_step_required")
       return { kind: "required" };
     throw accountFailure(reply, "Turning off two-step verification");
@@ -1599,27 +1616,21 @@ class HttpAccountClient implements AccountClient {
    * DELETE /account/sessions/{id} → 204; 409 for the current session [needs proof in a
    * Mailbox Login session of someone with a WeMailIt password].
    */
-  async signOutSession(id: string): Promise<ProofResult<object>> {
+  async signOutSession(id: string): Promise<void> {
     const reply = await this.http.request(
       "DELETE",
       `/account/sessions/${encodeURIComponent(id)}`,
       "session",
     );
-    if (reply.status === 204) return { kind: "ok" };
-    if (this.needsProof(reply)) return { kind: "confirmRequired" };
-    throw accountFailure(reply, "Signing out that session");
+    if (reply.status !== 204) throw accountFailure(reply, "Signing out that session");
   }
 
-  /**
-   * DELETE /account/sessions → 200 { signedOut } (every session but this one) [proof: as
-   * `signOutSession`].
-   */
-  async signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>> {
+  /** DELETE /account/sessions → 200 { signedOut } (every session but this one). */
+  async signOutOtherSessions(): Promise<number> {
     const reply = await this.http.request("DELETE", "/account/sessions", "session");
-    if (this.needsProof(reply)) return { kind: "confirmRequired" };
     if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.signedOut !== "number")
       throw accountFailure(reply, "Signing out the other sessions");
-    return { kind: "ok", signedOut: reply.body.signedOut };
+    return reply.body.signedOut;
   }
 }
 
@@ -1675,7 +1686,6 @@ class HttpAdminClient implements AdminClient {
     const body: TwoStepSettings = {
       policy: settings.policy,
       askAfterMailboxLogin: settings.askAfterMailboxLogin,
-      askAfterSingleSignOn: settings.askAfterSingleSignOn,
       allowTrustedBrowsers: settings.allowTrustedBrowsers,
     };
     const reply = await this.http.request("PUT", "/admin/two-step", "session", body);

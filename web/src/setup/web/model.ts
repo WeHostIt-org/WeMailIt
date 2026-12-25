@@ -217,7 +217,7 @@ export function initialWebState(): WebSetupState {
     setupCode: "",
     codeVerified: false,
     language: "en-US",
-    admin: { name: "", email: "", password: "", confirm: "", twoStep: true },
+    admin: { name: "", email: "", password: "", confirm: "", twoStep: false },
     mail: {
       kind: "mailcow",
       skipped: false,
@@ -247,7 +247,7 @@ export function initialWebState(): WebSetupState {
       expanded: true,
       selfRegistration: false,
       selfRegDomains: "",
-      twoStep: "administrators_only",
+      twoStep: "optional",
     },
     mailbox: {
       on: true,

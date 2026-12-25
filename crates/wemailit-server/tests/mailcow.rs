@@ -200,7 +200,6 @@ async fn status_needs_an_administrator_and_shows_no_key() {
         st["connection"]["adminPage"],
         format!("{}/admin", fake.address())
     );
-    assert_eq!(st["sessionConfirmed"], true);
     let all = c.log.join("\n");
     assert!(!all.contains(RW_KEY) && !all.contains(API_KEY));
     assert_nothing_deleted(&fake);
@@ -277,6 +276,7 @@ async fn saving_needs_proof_and_the_key_is_kept_only_encrypted() {
     let s = ready(&fake).await;
     let mut c = admin(&s).await;
     fake.clear_seen();
+    s.signed_in_long_ago();
     let r = c
         .put(
             &format!("{BASE}/connection"),
@@ -289,8 +289,8 @@ async fn saving_needs_proof_and_the_key_is_kept_only_encrypted() {
     );
     assert!(fake.seen().is_empty(), "nothing is sent before the proof");
     connect(&mut c, &fake, RW_KEY, false).await;
-    // Turning changes on needs a fresh proof every time.
-    s.clock.advance(600);
+    // Turning changes on needs a proof too.
+    s.signed_in_long_ago();
     let r = c
         .put(
             &format!("{BASE}/changes-allowed"),
@@ -307,7 +307,7 @@ async fn saving_needs_proof_and_the_key_is_kept_only_encrypted() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     // Turning it off needs none.
-    s.clock.advance(600);
+    s.signed_in_long_ago();
     let r = c
         .put(
             &format!("{BASE}/changes-allowed"),
@@ -356,7 +356,6 @@ async fn every_change_passes_the_gate_in_order() {
     // A read-write key with changes off.
     connect(&mut c, &fake, RW_KEY, false).await;
     every_change_refused(&mut c, &fake, StatusCode::CONFLICT, "mailcow_changes_off").await;
-    // Changes on, but another session of the administrator has not confirmed.
     c.confirm_password(ADMIN_PASSWORD).await;
     let r = c
         .put(
@@ -365,8 +364,6 @@ async fn every_change_passes_the_gate_in_order() {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let mut other = admin(&s).await;
-    every_change_refused(&mut other, &fake, StatusCode::FORBIDDEN, "confirm_required").await;
     // The recovery sign-in changes nothing, except Reset Password for another
     // person ("admins can recover everything", 2026-12-05; see
     // `the_recovery_sign_in_can_make_a_reset_link_for_another_person`).
@@ -400,45 +397,43 @@ async fn every_change_passes_the_gate_in_order() {
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(rec.get(BASE).await.json()["recoverySession"], true);
 
-    // The first change of a session with a fresh proof confirms it for the
-    // session; later changes need none.
-    other.confirm_password(ADMIN_PASSWORD).await;
+    // Everyday changes never ask Confirm It Is You; what opens somebody else's
+    // mail does.
+    let mut other = admin(&s).await;
+    s.signed_in_long_ago();
+    let lee = format!("{BASE}/mailboxes/lee.chen@example.com");
+    for state in ["sign_in_blocked", "allowed"] {
+        let r = other
+            .post(&format!("{lee}/state"), &json!({ "state": state }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    fake.clear_seen();
     let r = other
         .post(
-            &format!("{BASE}/mailboxes/lee.chen@example.com/state"),
-            &json!({ "state": "sign_in_blocked" }),
+            &format!("{lee}/password-link"),
+            &json!({ "blockSignIn": true }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    s.clock.advance(3600);
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
     let r = other
         .post(
-            &format!("{BASE}/mailboxes/lee.chen@example.com/state"),
-            &json!({ "state": "allowed" }),
+            &format!("{lee}/app-passwords"),
+            &json!({ "name": "Phone", "protocols": ["imap"] }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let changes = other.get(&format!("{BASE}/changes")).await.json();
-    let actions: Vec<&str> = changes["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["action"].as_str().unwrap())
-        .collect();
-    assert!(actions.contains(&"mailcow.confirmed"), "{actions:?}");
-    // Turning changes off makes every session confirm again.
-    c.put(
-        &format!("{BASE}/changes-allowed"),
-        &json!({ "allowed": false }),
-    )
-    .await;
-    c.confirm_password(ADMIN_PASSWORD).await;
-    c.put(
-        &format!("{BASE}/changes-allowed"),
-        &json!({ "allowed": true }),
-    )
-    .await;
-    every_change_refused(&mut other, &fake, StatusCode::FORBIDDEN, "confirm_required").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    assert!(no_change_sent(&fake), "{:?}", fake.seen());
     assert_nothing_deleted(&fake);
 }
 
@@ -952,9 +947,8 @@ async fn the_recovery_sign_in_can_make_a_reset_link_for_another_person() {
         let d: Value = serde_json::from_str(details).unwrap();
         assert_eq!(d["fromRecoverySignIn"], true, "{d}");
     }
-    // The session's Mailcow confirmation is not enough from the recovery
-    // sign-in: once the proof is old, it is asked again.
-    s.clock.advance(600);
+    // Once the proof is old, it is asked again.
+    s.signed_in_long_ago();
     let r = rec.post(&lee, &json!({ "blockSignIn": false })).await;
     assert_eq!(
         (r.status, r.code().as_str()),
@@ -2478,53 +2472,21 @@ async fn people_block_in_mailcow_in_each_state() {
     assert_nothing_deleted(&fake);
 }
 
-/// People's Mailcow changes pass Administration · Mailcow's gate: Confirm It
-/// Is You for Mailcow in this session, even without two-step verification.
+/// Taking somebody's access away, and giving it back, never asks Confirm It Is
+/// You, however long ago the administrator signed in.
 #[tokio::test]
-async fn people_mailcow_changes_need_the_mailcow_confirmation() {
+async fn people_mailcow_changes_ask_no_confirmation() {
     let fake = FakeMailcow::start().await;
     let s = ready(&fake).await;
     s.add_user(LEE, USER_PASSWORD).await;
     let mut c = admin(&s).await;
     connect(&mut c, &fake, RW_KEY, true).await;
-    // Another session of the same administrator, not confirmed.
-    let mut other = admin(&s).await;
-    fake.clear_seen();
-    for r in [
-        people_block(&mut other, LEE, false).await,
-        people_mailcow(&mut other, LEE, "block").await,
-    ] {
-        assert_eq!(
-            (r.status, r.code().as_str()),
-            (StatusCode::FORBIDDEN, "confirm_required"),
-            "{}",
-            r.body
-        );
-    }
-    assert!(fake.seen().is_empty());
-    let v = other.get("/api/v1/admin/people").await.json();
-    assert_eq!(
-        people_row(&v, LEE)["status"],
-        "active",
-        "nothing was blocked"
-    );
-    // With WeMailIt sign-in too: WeMailIt sign-in is blocked; the Mailcow half
-    // waits for the confirmation.
-    let v = people_block(&mut other, LEE, true).await.json();
-    assert_eq!(v["outcome"]["signedInBlocked"], true, "{v}");
-    assert_eq!(v["outcome"]["mailcow"], "failed");
-    assert_eq!(v["outcome"]["mailcowFailure"], "confirm_required");
-    assert!(no_change_sent(&fake), "{:?}", fake.seen());
-    assert_eq!(fake.active(LEE), 1);
-    // Confirmed once: the change goes through, and the session is remembered.
-    let before = audit_count(&s, "mailcow.confirmed");
-    other.confirm_password(ADMIN_PASSWORD).await;
-    let r = people_block(&mut other, LEE, true).await;
+    s.signed_in_long_ago();
+    let r = people_block(&mut c, LEE, true).await;
+    assert_eq!(r.json()["outcome"]["signedInBlocked"], true, "{}", r.body);
     assert_eq!(r.json()["outcome"]["mailcow"], "done", "{}", r.body);
-    assert_eq!(audit_count(&s, "mailcow.confirmed"), before + 1);
-    let r = people_mailcow(&mut other, LEE, "allow").await;
+    let r = people_mailcow(&mut c, LEE, "allow").await;
     assert_eq!(r.json()["outcome"]["mailcow"], "done", "{}", r.body);
-    assert_eq!(audit_count(&s, "mailcow.confirmed"), before + 1);
 }
 
 /// Block Person withdraws the mailbox's open Reset Password links in its own

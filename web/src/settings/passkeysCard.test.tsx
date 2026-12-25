@@ -304,9 +304,10 @@ describe("view 3 on the page", () => {
     );
   });
 
-  it("waits for the first second step when single sign-on has two-step off", async () => {
+  it("waits for the first second step when the provider cannot confirm it is you", async () => {
     const { region } = await renderPage({ singleSignOn: { allowAdministrators: true } }, (f) => {
       f.sessionsFromSingleSignOn();
+      f.ssoConfirms = false;
     });
     expect(within(region()).getByRole("button", { name: "Add A Second-Step Key" })).toBeDisabled();
     expect(region()).toHaveTextContent(/second step/);
@@ -323,8 +324,6 @@ describe("view 4: adding a key", () => {
   it("confirms first, names the key, and the first key turns two-step on with codes", async () => {
     const { fake } = await renderPage();
     click("Add A Passkey");
-    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    expect(confirm).toHaveTextContent("each key you add needs its own confirmation");
     await confirmWithPassword();
     const add = await screen.findByRole("dialog", { name: "Add A Passkey" });
     // View 8: at phone width this dialog is a sheet at the bottom (passkeys.css).
@@ -375,7 +374,7 @@ describe("view 4: adding a key", () => {
     expect(fake.sent("/account/confirm")).toHaveLength(1);
   });
 
-  it("asks for a new proof on Try Again after a cancel (D29)", async () => {
+  it("asks no second proof on Try Again after a cancel", async () => {
     const { fake } = await renderPage();
     click("Add A Passkey");
     await confirmWithPassword();
@@ -383,12 +382,11 @@ describe("view 4: adding a key", () => {
     authenticator.next.push("cancel");
     fireEvent.click(within(add).getByRole("button", { name: "Continue" }));
     fireEvent.click(await within(add).findByRole("button", { name: "Try Again" }));
-    await confirmWithPassword();
     expect(await screen.findByRole("dialog", { name: "Save Your Recovery Codes" })).toBeVisible();
-    expect(fake.sent("/account/confirm")).toHaveLength(2);
+    expect(fake.sent("/account/confirm")).toHaveLength(1);
   });
 
-  it("asks again for the next key (one proof per key, D29)", async () => {
+  it("asks once, also for the next key", async () => {
     const { toast } = await renderPage({}, (f) => {
       seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
     });
@@ -408,7 +406,7 @@ describe("view 4: adding a key", () => {
       expect(toast).toHaveBeenCalledWith("YubiKey 5C Added.");
     });
     click("Add A Passkey");
-    expect(await screen.findByRole("dialog", { name: "Confirm It Is You" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Add A Passkey" })).toBeInTheDocument();
   });
 
   it("says nothing was added when the window is cancelled or the key is already there", async () => {

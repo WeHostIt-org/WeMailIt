@@ -16,12 +16,10 @@ import type {
   MailboxLinkResult,
   OwnSsoMailbox,
 } from "../api/peopleTypes.ts";
-import type { ConfirmKind } from "../api/types.ts";
 import { UnlinkFromMeDialog } from "../admin/mailcow/LinkToMe.tsx";
 import { firstName, linkedWhen, modeOf } from "../admin/mailcow/text.ts";
 import { failureMessage } from "../admin/ssoText.ts";
 import { ErrorLine } from "../twostep/parts.tsx";
-import { ConfirmDialog } from "../twostep/proof.tsx";
 import { formatDay } from "../twostep/text.ts";
 import { useProof } from "../twostep/useProof.tsx";
 import type { useToast } from "../twostep/useToast.tsx";
@@ -318,27 +316,20 @@ function LinkForm({
   /** A refusal or an unknown outcome: the page reads its state again. */
   onFailed: () => void;
 }) {
-  const { people, account } = useClients();
+  const { people } = useClients();
   const id = useId();
   const [email, setEmail] = useState(state.address);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problems, setProblems] = useState<Problems>({});
-  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
 
-  const link = async (afterProof: boolean) => {
+  const link = async () => {
     setBusy(true);
     setProblems({});
     try {
       const result = await people.linkMailbox(email.trim(), password);
-      if (result.kind === "confirmRequired" && !afterProof) {
-        // Confirm It Is You first; the password typed stays for the retry.
-        const security = await account.security();
-        setConfirmKind(security.confirm.kind);
-        return;
-      }
       setPassword("");
       if (result.kind === "ok") {
         onLinked(result.shownAgain);
@@ -366,7 +357,7 @@ function LinkForm({
       passwordRef.current?.focus();
       return;
     }
-    await link(false);
+    await link();
   };
 
   if (!state.mailServer)
@@ -505,21 +496,6 @@ function LinkForm({
           </div>
         </form>
       )}
-      {confirmKind && (
-        <ConfirmDialog
-          account={account}
-          kind={confirmKind}
-          action="link your mailbox"
-          onCancel={() => {
-            setConfirmKind(null);
-            setPassword("");
-          }}
-          onConfirmed={() => {
-            setConfirmKind(null);
-            void link(true);
-          }}
-        />
-      )}
     </section>
   );
 }
@@ -607,25 +583,19 @@ function UnlinkMailboxDialog({
   onCancel: () => void;
   onDone: () => void;
 }) {
-  const { people, account } = useClients();
+  const { people } = useClients();
   const id = useId();
   const titleId = `${id}-title`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
 
-  const go = async (afterProof = false) => {
+  const go = async () => {
     setBusy(true);
     setError(null);
     try {
       const result = await people.unlinkMailbox(mailbox.accountId);
       if (result.kind === "ok") {
         onDone();
-        return;
-      }
-      if (result.kind === "confirmRequired" && !afterProof) {
-        const security = await account.security();
-        setConfirmKind(security.confirm.kind);
         return;
       }
       setError(
@@ -641,20 +611,6 @@ function UnlinkMailboxDialog({
       setBusy(false);
     }
   };
-
-  if (confirmKind)
-    return (
-      <ConfirmDialog
-        account={account}
-        kind={confirmKind}
-        action={`unlink ${mailbox.email}`}
-        onCancel={onCancel}
-        onConfirmed={() => {
-          setConfirmKind(null);
-          void go(true);
-        }}
-      />
-    );
 
   return (
     <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel} wide>

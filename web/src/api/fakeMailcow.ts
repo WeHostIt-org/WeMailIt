@@ -118,8 +118,6 @@ export interface FakeMailcowHost {
   people(): MailcowPerson[];
   /** The mailboxes people linked with their password: the person's address and the mailbox. */
   linkedMailboxes(): { owner: string; email: string }[];
-  /** Uses up the session's Confirm It Is You (Link To Me). */
-  useUpProof(sessionId: string): void;
   /** Adds a person with role User and no password; returns why not, or null. */
   addPerson(name: string, email: string): string | null;
 }
@@ -214,7 +212,6 @@ export class FakeMailcow {
    * and lifts it when used; an administrator's own block is never in here.
    */
   private readonly linkBlocks = new Map<string, boolean>();
-  private readonly confirmed = new Set<string>();
   private refusals: number[] = [];
   private nextId = 100;
   private nextLink = 1;
@@ -395,7 +392,6 @@ export class FakeMailcow {
         : null,
       suggestedAddress: this.suggestedAddress,
       setupKeyAvailable: this.suggestedAddress !== null && this.setupKey !== "",
-      sessionConfirmed: this.confirmed.has(caller.sessionId),
       recoverySession: caller.recovery,
       pausedForSeconds: this.paused(),
     };
@@ -545,7 +541,6 @@ export class FakeMailcow {
             result: "done",
           });
           this.connection = null;
-          this.confirmed.clear();
           for (const l of this.links.values()) l.used = true;
           this.linkBlocks.clear();
         }
@@ -626,9 +621,10 @@ export class FakeMailcow {
               address,
               "You cannot reset your own mailbox password from the recovery sign-in.",
             ) ??
-            this.gateChecks(caller) ??
+            this.gateChecks() ??
             this.passwordLink(caller, box, body)
           );
+        if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
         return this.change(caller, () => this.passwordLink(caller, box, body));
       }
       // Only takes power away and never contacts Mailcow: no change switch or Confirm It Is You
@@ -702,11 +698,11 @@ export class FakeMailcow {
    */
   gate(caller: MailcowCaller): Answer | null {
     if (caller.recovery) return this.recoveryRefused();
-    return this.gateChecks(caller);
+    return this.gateChecks();
   }
 
   /** The gate without the recovery refusal (Reset Password from the recovery sign-in). */
-  private gateChecks(caller: MailcowCaller): Answer | null {
+  private gateChecks(): Answer | null {
     const c = this.connection;
     if (!c) return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
     if (c.keyRefused) return this.keyRefusedAnswer(c.keyRefused.reason);
@@ -722,22 +718,12 @@ export class FakeMailcow {
         "mailcow_changes_off",
         "Changes are switched off. Turn on Let WeMailIt Change Things In Mailcow under Connection.",
       );
-    if (!this.confirmed.has(caller.sessionId)) {
-      if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
-      this.confirmed.add(caller.sessionId);
-      this.record(caller.email, "mailcow.confirmed", { target: c.address, result: "done" });
-    }
     return null;
   }
 
   // ------------------------------------------------------------ what People sees
   // As the server's adapter (`mailcow/people.rs`): People reads this pretend Mailcow
   // and changes sign-in through it, so both pages agree.
-
-  /** Tests: the session counts as confirmed for Mailcow (Confirm It Is You done). */
-  confirmSession(sessionId: string): void {
-    this.confirmed.add(sessionId);
-  }
 
   /** Tests: People's Mailcow status is "not answering" (as when a read is cut off). */
   peopleNotAnswering = false;
@@ -1029,7 +1015,6 @@ export class FakeMailcow {
       );
     const address = b.address as string;
     const before = this.connection;
-    if (newKey) this.confirmed.clear();
     this.connection = {
       address,
       key: key.key,
@@ -1041,14 +1026,12 @@ export class FakeMailcow {
       lastContactAt: this.now,
       mailcowVersion: "2026-10",
     };
-    if (!changes) this.confirmed.clear();
     this.done(caller, "mailcow.connection.saved", address, {
       keyAccess: access,
       keyReplaced: newKey,
     });
     if (changes && !(before?.changesAllowed === true && before.address === address))
       this.done(caller, "mailcow.changes.allowed", address);
-    if (changes) this.confirmed.add(caller.sessionId);
     return ok(this.status(caller));
   }
 
@@ -1070,8 +1053,6 @@ export class FakeMailcow {
     }
     if (c.changesAllowed !== body.allowed) {
       c.changesAllowed = body.allowed;
-      if (body.allowed) this.confirmed.add(caller.sessionId);
-      else this.confirmed.clear();
       this.done(
         caller,
         body.allowed ? "mailcow.changes.allowed" : "mailcow.changes.turned_off",
@@ -1172,8 +1153,6 @@ export class FakeMailcow {
       );
     if (now.state === "linked")
       return err(409, "conflict", "This mailbox is already linked to you.");
-    // One confirmation, one link.
-    this.host.useUpProof(caller.sessionId);
     const people = this.host.people();
     const administrator = people.find((p) => p.email === caller.email)?.name ?? caller.email;
     const details = {
@@ -1227,7 +1206,6 @@ export class FakeMailcow {
   }
 
   private unlinkFromMe(caller: MailcowCaller, address: string): Answer {
-    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
     const i = this.administratorLinks.findIndex(
       (l) => l.owner === caller.email && l.mailbox === address,
     );
@@ -1694,6 +1672,7 @@ export class FakeMailcow {
     const protocols = [...new Set(body.protocols as AppProtocol[])];
     if (protocols.length === 0)
       return invalid("protocols", "required", "Tick at least one protocol.");
+    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
     const sent = this.send(caller, "mailcow.app_password.created", box.address, () => {
       const list = this.appPasswords.get(box.address) ?? [];
       list.push({
@@ -1723,6 +1702,8 @@ export class FakeMailcow {
     const p = box ? (this.appPasswords.get(box.address) ?? []).find((x) => x.id === id) : undefined;
     if (!box || !p) return err(404, "not_found", "Mailcow does not have that app password.");
     if (p.active === body.active) return ok({ result: "already", linksWithdrawn: 0 });
+    if (body.active && !caller.proofOk)
+      return err(403, "confirm_required", "Confirm it is you first.");
     const action = body.active
       ? "mailcow.app_password.turned_on"
       : "mailcow.app_password.turned_off";

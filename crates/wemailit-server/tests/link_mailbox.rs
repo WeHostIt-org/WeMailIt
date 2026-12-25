@@ -45,8 +45,7 @@ fn count(s: &TestServer, sql: &'static str) -> i64 {
         .sql(move |c| c.query_row(sql, [], |r| r.get(0)).unwrap())
 }
 
-/// Ada as a WeMailIt person with a password, signed in with it and confirmed
-/// (Confirm It Is You lasts 5 minutes of the test clock).
+/// Ada as a WeMailIt person with a password, signed in with it and confirmed.
 async fn ada(s: &TestServer) -> Client<'_> {
     let mut c = ada_unconfirmed(s).await;
     c.confirm_password(USER_PASSWORD).await;
@@ -192,35 +191,20 @@ async fn a_person_links_their_mailbox_unlinks_it_and_links_it_again() {
         .any(|w| w == ADA_PASSWORD.as_bytes()));
 }
 
-/// Security review L1 and L2: linking and unlinking need a fresh Confirm It
-/// Is You; nothing is checked or changed without it.
+/// Linking (the mail server checks the mailbox password) and unlinking (it only
+/// takes access away) never ask Confirm It Is You.
 #[tokio::test]
-async fn linking_and_unlinking_need_a_fresh_confirmation() {
+async fn linking_and_unlinking_ask_no_confirmation() {
     let (_fake, s) = mailfake::start().await;
     let mut c = ada_unconfirmed(&s).await;
-    let r = link(&mut c, ADA, ADA_PASSWORD).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "confirm_required")
-    );
-    assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
-    c.confirm_password(USER_PASSWORD).await;
+    s.signed_in_long_ago();
     let r = link(&mut c, ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let id = r.json()["mailbox"]["accountId"]
         .as_str()
         .unwrap()
         .to_owned();
-    // Five minutes later the confirmation is over.
-    s.clock.advance(301);
-    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "confirm_required")
-    );
-    assert_eq!(mail_accounts(&mut c).await.len(), 1);
     assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 1);
-    c.confirm_password(USER_PASSWORD).await;
     let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
 }

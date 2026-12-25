@@ -204,10 +204,8 @@ navigation) links the person's own mailbox at the administrator's Mail Server
 - Only a session signed in with the **WeMailIt password** links or replaces a password
   (`403` otherwise). A Mailbox Login, single sign-on or recovery session cannot, so a
   mailbox password or a provider alone never adds a mailbox to an account.
-- Linking needs a fresh **"Confirm It Is You"** (`403 confirm_required`, nothing is
-  checked or saved; the page asks and then sends the same request again), as does
-  Unlink. Replace Password does not: the mail server checking the new password is the
-  proof, and it changes nothing else.
+- Linking, Replace Password and Unlink do not ask "Confirm It Is You": the mail server
+  checking the mailbox password is the proof, and unlinking only takes access away.
 - Only one link, unlink or replace runs at a time per person (`409`: "being changed in
   another window"); what is already linked is read after that is settled.
 - The Mail Server's IMAP server checks the password **first**; nothing is looked up or
@@ -247,7 +245,7 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   even the undo failed, it says the mailbox may be linked and to reload the page. A
   retry is never refused as "already linked" because of the failed attempt.
 - **Unlink** (`POST /api/v1/account/mailbox/{accountId}/unlink`, any normal session of
-  the person, after a fresh "Confirm It Is You") removes the stored passwords, then
+  the person) removes the stored passwords, then
   the link. It reaches only a mailbox the session itself opens at the Mail Server: a
   Mailbox Login session checked by another server, or a single sign-on session, cannot
   unlink the person's other accounts (`404`, as for an id that does not exist). If
@@ -260,10 +258,7 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   the account and its cached mail are hidden, not deleted, and shown again when the
   same address at the same IMAP host is linked again ("shown again"), also after the
   administrator changed the Mail Server's ports or SMTP side (the kept account is moved
-  to the new settings, never replaced). A single sign-on session has no "Confirm It Is
-  You" without two-step verification (see [Confirm It Is You](#confirm-it-is-you)), so
-  from such a session Unlink cannot be confirmed; the person unlinks from another
-  session.
+  to the new settings, never replaced).
 - **Mailbox Login links an unlinked mailbox again.** Signing in with the mailbox
   password is the same proof Link Mailbox asks for, so a Mailbox Login sign-in shows
   the kept account again, with the new password, and marks it linked. This is
@@ -432,11 +427,11 @@ its issuer and its client id. **Never by email address.**
 **Administrators.** Single sign-on makes someone an administrator only through the
 provider's [Administrators Group](#administrators-group). An identity linked to any
 other administrator is refused unless **Allow Administrators** is on
-(`singleSignOn.allowAdministrators`, off by default). Turning it on needs a fresh
+(`singleSignOn.allowAdministrators`, off by default). Turning it on asks
 "Confirm It Is You"; turning it off ends administrators' single sign-on sessions.
 
-**Second step.** After the provider, two-step verification applies as set in **Ask
-after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
+**Second step.** WeMailIt never asks for its own code after single sign-on: the provider
+decides how people prove who they are, two-step verification included.
 
 **Mail.** A single sign-on session opens mail once the person's mailbox is connected (see
 [Mail For Single Sign-On People](#mail-for-single-sign-on-people)) or they have linked one
@@ -595,7 +590,7 @@ the administrator recovery sign-in, and they can manage every mailbox in Mailcow
 
 Everyone who has the role through the group loses it at once when the provider is
 removed, its issuer or client id changes, or the group setting changes. Those still
-entitled get it back when they sign in again. Changing the setting needs a fresh
+entitled get it back when they sign in again. Changing the setting asks
 "Confirm It Is You". The audit log records `sso.administrator_given` and
 `sso.administrator_taken`.
 
@@ -635,8 +630,8 @@ entitled get it back when they sign in again. Changing the setting needs a fresh
 - **"Confirm It Is You"** (`403 confirm_required` otherwise; nothing is saved) is needed
   to change a provider's **issuer** (a trailing `/` alone does not count), **client
   id**, **email claim**, **require verified email** or **who gets in**, to turn its
-  **private network** setting on, to turn **Allow Administrators** on, to change the
-  two-step policy, to **add** or **remove** a provider, to turn **Mailbox Login** on, and
+  **private network** setting on, to turn **Allow Administrators** on, to make the
+  two-step policy looser, to **add** or **remove** a provider, to turn **Mailbox Login** on, and
   to change the server that checks Mailbox Login passwords (another custom IMAP server,
   or switching between that and the Mail Server; while Mailbox Login uses the Mail
   Server, `PUT /api/v1/admin/settings/mail-server` asks for it too when the change gives
@@ -758,7 +753,7 @@ turn on another method first). Recorded as `sso.provider_removed`.
 
 ### Removing a Link
 
-**Remove Link** on a linked person's row asks "Confirm It Is You", then shows a dialog
+**Remove Link** on a linked person's row shows a dialog
 with their address, when they were linked and their last sign-in
 (`POST .../providers/{providerId}/people/{userId}/remove-link`). It removes that one
 link and keeps it in the link history, so the person shows **Not Linked** and can be
@@ -843,8 +838,8 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
 
 ### Adding People
 
-For a provider set to "Only People An Administrator Has Added", **Add Person** asks
-"Confirm It Is You", then a name and an email address
+For a provider set to "Only People An Administrator Has Added", **Add Person** asks for
+a name and an email address
 (`POST .../providers/{providerId}/invitations`). Not from the recovery sign-in.
 
 - Nobody is created now. The next time someone signs in through that provider with
@@ -863,8 +858,9 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 - The address must be plain ASCII, valid, not anyone's address already (use Allow
   Re-Link for a person whose link was removed) and not already added; the dialog shows
   the server's message under the field.
-- When a second step is asked after single sign-on, setting up two-step verification
-  needs a person, so the provider sign-in creates a **provisional person** and link
+- A sign-in that was waiting for a second step while the server was updated to the
+  version that no longer asks for one still finishes as before. Setting up two-step verification
+  needs a person, so that provider sign-in created a **provisional person** and link
   that **claim** the invitation. A provisional person is not a person yet: it is not
   listed on the administration pages, does not count as linked, and nobody can sign in
   to it any other way (no password, no Mailbox Login, no other provider account, no
@@ -1039,7 +1035,7 @@ Verification** (next to **Reset Two-Step**). API: `POST
 /api/v1/admin/people/{userId}/password-link` with `stopCurrentPassword` (default
 `true`) and an optional `reason`.
 
-- It needs a fresh "Confirm It Is You" (5 minutes).
+- It asks "Confirm It Is You".
 - Only for people **with a WeMailIt password who are not blocked**. People who sign in
   with their mailbox password or single sign-on have no WeMailIt password to reset.
   Never for your own account (change it in Account Security); another administrator is
@@ -1083,7 +1079,7 @@ Verification** (next to **Reset Two-Step**). API: `POST
   the password are never recorded or logged.
 
 It works from the [recovery sign-in](#recovery-sign-in) too, but there only for people
-who are not administrators, and Withdraw Link then needs a fresh "Confirm It Is You"
+who are not administrators, and Withdraw Link then asks "Confirm It Is You"
 (the button is greyed with "Not from the recovery sign-in." for an administrator). A
 normal session may make a link for another administrator. If the only administrator
 forgot their own password, run on the server (it works on the database while the
@@ -1258,9 +1254,9 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
 - **It can recover another person's account.** An administrator can always do this.
-  From a recovery session these eight actions work for **another person**, each with a
-  fresh "Confirm It Is You" (asked every time, even where a normal session would not
-  ask), never on yourself (`409 conflict`), and each recorded in the audit log with
+  From a recovery session these eight actions work for **another person**, each after
+  "Confirm It Is You" (also where a normal session would not
+  ask; the recovery sign-in itself does not count as one), never on yourself (`409 conflict`), and each recorded in the audit log with
   `fromRecoverySignIn: true`. The server checks again, inside the change, that you are
   still an administrator.
   - [Reset Two-Step](#resetting-someones-two-step-verification) of their two-step
@@ -1273,7 +1269,7 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
     used;
   - **Withdraw Link** of such a person's password link
     (`POST /admin/people/{userId}/password-link/withdraw`, audit
-    `account.password_link_withdrawn`), on the same terms: a fresh "Confirm It Is You"
+    `account.password_link_withdrawn`), on the same terms: "Confirm It Is You"
     and never for an administrator;
   - **Remove** one of their passkeys or security keys on Administration → People
     (`POST /admin/people/{userId}/passkeys/{keyId}/remove`, audit
@@ -1315,8 +1311,8 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   Is You" on a recovery session asks for the same WeMailIt password that opened the
   session, so **the administrator's password alone is enough to recover other
   people**. With a second step, it takes the password and two separate second-step
-  answers (one to sign in, one to confirm). One "Confirm It Is You" lasts **5 minutes**,
-  for as many actions as are done in that time. And note that **Reset Password makes a
+  answers (one to sign in, one to confirm). One "Confirm It Is You" lasts for the rest
+  of the recovery session (1 hour at most), for as many actions as are done in that time. And note that **Reset Password makes a
   link that sets a new mailbox password**: whoever holds the link can then sign in to
   that mailbox and read its mail. So the recovery sign-in is no longer only a way back
   in for the administrator; it is a way to recover everyone. Turn two-step verification
@@ -1338,17 +1334,24 @@ In the web client, **Administration** (menu under your initials) has a
 
 | Setting | Default | Meaning |
 |---|---|---|
-| **Require Two-Step Verification** | Administrators Only | Who must set it up: `administrators_only`, `everyone`, or `optional` (anyone may turn it on). Also in the sign-in settings as `localAccounts.twoStepPolicy`. |
+| **Require Two-Step Verification** | Optional | Who must set it up: `administrators_only`, `everyone`, or `optional` (anyone may turn it on). Also in the sign-in settings as `localAccounts.twoStepPolicy`. |
 | Ask after Mailbox Login | On | Ask for the code after a mailbox password. Off: Mail Account sign-ins skip the second step, and the policy does not apply to them. |
-| Ask after single sign-on | Off | Ask for the code after single sign-on (the identity provider usually asks its own). |
 | Trust This Browser For 30 Days | Allowed | Lets people skip the code in one browser for 30 days. Turning it off forgets every trusted browser at once. |
 
-The second step is always asked after a WeMailIt password and on the recovery sign-in.
+People with two-step verification are always asked after a WeMailIt password and on the
+recovery sign-in, and **never after single sign-on**: the identity provider asks its own.
 A stricter policy takes effect at each person's **next sign-in**: they must set it up
 before they get a session (there is no grace period). Sessions already open are not
-ended. Changing the policy or these settings needs a fresh "Confirm It Is You" and is
-recorded in the audit log (`settings.two_step.updated`, with the policy before and
-after). People cannot turn it off while the policy requires it for them.
+ended. Making the policy or these settings looser asks "Confirm It Is You"; making them stricter
+does not. Changes are recorded in the audit log (`settings.two_step.updated`, with the
+policy before and after). People cannot turn it off while the policy requires it for them.
+
+**Servers set up before this was optional.** Administrators Only used to be the default. On
+a server where nobody saved these settings after First Time Setup, the update changes
+Administrators Only to Optional. The page then shows **Two-Step Verification Is Now
+Optional** with **Require It For Administrators**, until somebody saves the settings, and
+the audit log has `settings.two_step.updated` made by the update. A rule somebody saved
+stays as it is, and nobody's own two-step verification is turned off.
 
 The page lists everyone with how they sign in, whether it is on, whether it is
 required, and the last reset.
@@ -1360,7 +1363,7 @@ reset them, including another administrator, but not themselves. **Reset Two-Ste
 /api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
 deletes their authenticator secret, recovery codes and trusted browsers, and signs
 them out everywhere. If the policy requires it, they set it up again at their next
-sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
+sign-in. It asks "Confirm It Is You" and is recorded in the audit log
 (`two_step.reset`: who, whom, the reason, and `fromRecoverySignIn`).
 
 An administrator can always recover another person's account, so Reset Two-Step also works
@@ -1417,29 +1420,66 @@ used" codes count as wrong. Locks are recorded in the audit log (`two_step.locke
 
 ### Confirm It Is You
 
-Setting up or replacing the app, new recovery codes, turning it off, the
-administrator's two-step settings, policy and resets, and linking or unlinking your
-own mailbox and unlinking a single sign-on provider need a proof made in the same
-session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
-confirm_required`. What confirms depends on the person and the session:
+Some changes ask "Confirm It Is You" (`403 confirm_required`) unless you signed in or
+confirmed **in the last 8 hours** in this browser. One confirmation is enough for all of
+them. It belongs to the session, so another browser asks for its own.
+
+**What asks:**
+
+- opening somebody else's mail or account: Link To Me, giving people a shared mailbox,
+  connecting someone's mailbox, making an app password or turning one on, resetting a
+  password or two-step verification, allowing a re-link;
+- how you sign in: turning on two-step verification, adding or removing a passkey or
+  security key, unlinking a single sign-on provider;
+- who can sign in at all: sign-in providers and their groups, the mail server, the Mailcow
+  connection and allowing changes there, making the two-step rules looser.
+
+**What does not ask:** everyday Mailcow work (mailboxes, aliases, storage, access by
+protocol, blocking and allowing sign-in, quarantine, queue), taking access away (Block
+Person, unlinking, stopping sharing, turning off an app password, withdrawing a password
+link, removing someone's key or link, signing out browsers), linking your own mailbox,
+unblocking someone, adding a person for single sign-on, and making a rule stricter. From
+the [recovery sign-in](#recovery-sign-in) more of these ask.
+
+**Your own authenticator app.** Replacing it, turning two-step verification off and making
+new recovery codes ask for a code from the app, or a recovery code, typed within the last
+**5 minutes** (`403 confirm_code_required`). Nothing else counts there, so a computer left
+signed in cannot take the app away from you.
+
+**When signing in counts.** Signing in counts for 8 hours, except:
+
+- when the code was skipped because the browser is trusted;
+- on the recovery sign-in;
+- on a Mail Account sign-in of someone who also has a WeMailIt password (the mailbox
+  password alone does not stand for them);
+- after single sign-on, the 8 hours start when the provider says you signed in **there**. If
+  you signed in at the provider this morning, that time counts, not when you opened
+  WeMailIt. A provider that does not say when (Google) does not count.
+
+After that, what confirms depends on the session (`POST /api/v1/account/confirm`, or
+`POST /api/v1/account/confirm/provider`):
 
 | | Confirms with |
 |---|---|
-| Two-step verification on (any session) | A code from the app, or a recovery code (used up). Never the password alone. |
+| Single sign-on session | Signing in again at the provider; with two-step verification on, a code too |
+| Two-step verification on (any other session) | A code from the app, or a recovery code (used up). Never the password alone. |
 | Off; WeMailIt or recovery session | The WeMailIt password |
 | Off; Mail Account session of someone who also has a WeMailIt password | The WeMailIt password |
 | Off; Mail Account session, no WeMailIt password | The mailbox password (checked by the mail server that checked it at sign-in) |
-| Off; single sign-on session | Cannot confirm (`409 conflict`) |
+| Off; signed in with Google | A passkey or security key; without one it cannot confirm (`409 conflict`) |
 
-The web client's dialog takes the 6-digit code, a recovery code (it says how many are
-left), or one of the person's passkeys or security keys. Linking a single sign-on provider does not use this proof: its request
+One of your passkeys or security keys confirms too, where you have one.
+
+**At the provider.** The dialog opens the provider in a small window (a new tab on a
+phone). The page behind stays as it is and carries on by itself when you are done. It
+counts only when the same person signed in, at the same provider, in the same browser, and
+**after** the dialog was opened: WeMailIt checks the time the provider reports
+(`auth_time`). If the provider let you through without asking, sign out there and try
+again. Whoever is no longer in the group that may use WeMailIt cannot confirm.
+
+Linking a single sign-on provider does not use this confirmation: its request
 carries the WeMailIt password, and the code when two-step verification is on (see
 [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself)).
-
-A Mail Account session of someone who also has a WeMailIt password proves only the
-mailbox password, so signing out other sessions from it (Account Security) also needs
-a fresh proof with the WeMailIt password (or the code, when two-step verification is
-on). Other sessions sign out without one.
 
 ### Password Changes And Mailbox Passwords
 
@@ -1521,10 +1561,9 @@ recovery sign-in (`/recovery`) accepts a key as the second step too.
 
 ### Adding, Removing And Replacing
 
-- **Confirm It Is You first, for each key.** Adding a key adds a way into the account,
-  so every key needs its own confirmation: the code from the app, one of the person's
-  other keys, a recovery code (the dialog says how many are left), or the password when
-  two-step verification is off.
+- **Confirm It Is You first.** Adding a key adds a way into the account, so it asks unless
+  you signed in or confirmed within the last 8 hours (see
+  [Confirm It Is You](#confirm-it-is-you)).
 - **The first key** of someone without two-step verification turns it on: they save
   ten new recovery codes, and their other sessions are signed out.
 - **Remove** ends every session the key signed in, or where it was the second step. If
@@ -1563,7 +1602,7 @@ WeMailIt requires that check for every key.
   reset), and asks for a tick before turning it off.
 - A notice when WeMailIt's address changed and some keys were made for the old one, and
   a notice when there is no https address.
-- Changes ask Confirm It Is You and are recorded in the audit log. Passkeys that sign in
+- Turning a switch on asks Confirm It Is You; every change is recorded in the audit log. Passkeys that sign in
   belong to the WeMailIt password: turning **Local Accounts** off on Single Sign-On stops
   them too and ends their sessions.
 - The recovery sign-in can read this card but not change it. From it, these are refused
@@ -1573,8 +1612,8 @@ WeMailIt requires that check for every key.
   there.
 - **Reset** of another person's two-step verification, reading another person's keys
   and **Remove** of one of them are allowed from the recovery sign-in: an administrator
-  can always recover another person's account. They still need an administrator, Reset
-  and Remove a fresh Confirm It Is You, and they never work on yourself (`409
+  can always recover another person's account. They still need an administrator and, from
+  the recovery sign-in, Confirm It Is You, and they never work on yourself (`409
   conflict`). The audit entry has `fromRecoverySignIn`. On People, the recovery sign-in
   does not offer Remove on your own keys.
 - What the recovery sign-in can still do: change your password (no review is offered;
@@ -1586,7 +1625,7 @@ WeMailIt requires that check for every key.
 person's panel lists their keys, including removed ones with when, by whom and why (in
 plain words when the person removed or replaced it, or it went with a password change, a
 reset or turning two-step verification off).
-**Remove** (per key, after Confirm It Is You, with an optional reason of up to 200
+**Remove** (per key, with an optional reason of up to 200
 characters) ends every session where the key was the first or second step. A blank
 reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
 also removes all of the person's passkeys and security keys and lists them first; so
@@ -1617,15 +1656,16 @@ The single sign-on people and re-link permissions are under
 `/api/v1/admin/single-sign-on` (administrators only): `GET` lists each provider
 (never its client secret, and no subjects) with its people; `POST
 .../providers/{providerId}/people/{userId}/allow-relink` and `POST
-.../providers/{providerId}/allow-relink-all` need a fresh "Confirm It Is You" (the
+.../providers/{providerId}/allow-relink-all` need "Confirm It Is You" (the
 second skips people it cannot apply to and answers how many were allowed and left
 out); `POST .../people/{userId}/cancel-relink` needs none. One provider is changed with
 `PUT .../providers/{providerId}` (checked first, without saving, with `POST
 .../providers/{providerId}/check`) and removed with `POST .../providers/{providerId}/remove`;
 `POST .../people/{userId}/remove-link` removes one link; `POST
 .../providers/{providerId}/invitations` adds a person and `POST
-.../invitations/{invitationId}/cancel` cancels that (no proof). All of them need a fresh
-"Confirm It Is You" except the check and the cancellations, as described in
+.../invitations/{invitationId}/cancel` cancels that. Changing who can get in and
+removing a provider need "Confirm It Is You"; the check, the cancellations, removing a
+link and adding a person do not, as described in
 [Change Provider](#change-provider), [Removing a Link](#removing-a-link) and
 [Adding People](#adding-people). The web client shows them on the
 [Single Sign-On page](#the-single-sign-on-page).
@@ -1866,8 +1906,8 @@ read-only.
   someone new in advance works for providers set to "Only People An Administrator Has
   Added" (see [Adding People](#adding-people)).
 - Using the administrator group from the provider (the setting is stored only).
-- "Confirm It Is You" by signing in with the provider again: a single sign-on session
-  without two-step verification cannot confirm yet.
+- "Confirm It Is You" by signing in with Google again: Google does not say when somebody
+  signed in. People who use Google confirm with a passkey or a code.
 - Adding mail accounts yourself other than your own mailbox at the Mail Server (see
   [Linking Your Own Mailbox](#linking-your-own-mailbox)).
 - Passkeys and security keys in the desktop app. They work in the web client (see

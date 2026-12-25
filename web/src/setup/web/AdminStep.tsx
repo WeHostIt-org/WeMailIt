@@ -132,8 +132,8 @@ export function AdminStep({ state, update, errors }: StepProps) {
             />
             <label htmlFor="admin-totp">Set Up Two-Step Verification At First Sign-In</label>
             <p className="help" id="admin-totp-help">
-              Asks for a code from an authenticator app after the password. Strongly recommended for
-              the administrator. You set it up when you first open WeMailIt.
+              Asks for a code from an authenticator app after the password. You set it up when you
+              first open WeMailIt, or later in Account Security.
             </p>
           </div>
         </div>

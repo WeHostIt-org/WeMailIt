@@ -20,7 +20,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Confirm it is you, for the sensitive changes of the next 5 minutes in this\nsession.",
+        "summary": "Confirm it is you, for the sensitive changes of the next 8 hours in this\nsession. A code also allows changing the authenticator app and the recovery\ncodes for 5 minutes.",
         "operationId": "confirm",
         "requestBody": {
           "content": {
@@ -34,7 +34,7 @@
         },
         "responses": {
           "200": {
-            "description": "Confirmed for 5 minutes in this session",
+            "description": "Confirmed for 8 hours in this session",
             "content": {
               "application/json": {
                 "schema": {
@@ -64,7 +64,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: this session cannot confirm (single sign-on without two-step verification, or the mail server that checked the mailbox password is no longer the one that checks them)",
+            "description": "`conflict`: this session cannot confirm (single sign-on without two-step verification: use `POST /account/confirm/provider`; or the mail server that checked the mailbox password is no longer the one that checks them)",
             "content": {
               "application/json": {
                 "schema": {
@@ -276,6 +276,94 @@
         ]
       }
     },
+    "/account/confirm/provider": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Confirm it is you by signing in again at the single sign-on provider of this\nsession.",
+        "description": "Open `url` in a window of its own (this answer carries the flow cookie). The\nprovider is told to ask for a new sign-in; the window comes back to\n`/confirmed?result=confirmed`, `other_person`, `not_new` or `failed`. Only a\nsign-in newer than this request, by the same person at the same provider, in\nthe browser of this session counts; then this session is confirmed for 8\nhours.",
+        "operationId": "confirm_with_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where to sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmProviderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: this session was not signed in with a provider that can confirm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`internal`: the provider could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/devices": {
       "get": {
         "tags": [
@@ -385,7 +473,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `confirm_required`; `csrf_rejected`",
+            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -597,7 +685,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`",
+            "description": "`forbidden`: a recovery session; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -765,7 +853,7 @@
           "account"
         ],
         "summary": "Start adding a key (D29).",
-        "description": "Needs a fresh \"Confirm It Is You\", and **uses it up**: one proof, one key.\nWhat the key may do follows this session (D10 to D12). With `replaces`, the\nold key is removed when the new one is added (D15).",
+        "description": "Needs a fresh \"Confirm It Is You\". What the key may do follows this session (D10 to D12). With `replaces`, the\nold key is removed when the new one is added (D15).",
         "operationId": "register_begin",
         "requestBody": {
           "content": {
@@ -1266,7 +1354,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")",
+            "description": "`csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -1317,7 +1405,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")",
+            "description": "`csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2176,7 +2264,7 @@
           "account"
         ],
         "summary": "Turn two-step verification off.",
-        "description": "Deletes the app's secret, the recovery codes and every trusted browser, and\nclears the stored \"on\" fact. Second-step-only keys are removed (marked,\nkept) and the sessions where one of them was a step end; passkeys that sign\nin stay unless `alsoRemovePasskeys` (passkeys.html, D32). No other session\nends. Refused when the policy requires it for this person.",
+        "description": "Deletes the app's secret, the recovery codes and every trusted browser, and\nclears the stored \"on\" fact. Second-step-only keys are removed (marked,\nkept) and the sessions where one of them was a step end; passkeys that sign\nin stay unless `alsoRemovePasskeys` (passkeys.html, D32). No other session\nends. Refused when the policy requires it for this person. With an\nauthenticator app it needs a code typed within the last 5 minutes (`403\nconfirm_code_required`).",
         "operationId": "disable",
         "requestBody": {
           "content": {
@@ -2203,7 +2291,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, `confirm_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in",
+            "description": "`csrf_rejected`, `confirm_required`, `confirm_code_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -2236,7 +2324,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Make new recovery codes. The old ones stop working.",
+        "summary": "Make new recovery codes. The old ones stop working. With an authenticator app\nit needs a code typed within the last 5 minutes (`403 confirm_code_required`).",
         "operationId": "new_recovery_codes",
         "requestBody": {
           "content": {
@@ -2270,7 +2358,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected` or `confirm_required`",
+            "description": "`csrf_rejected`, `confirm_required` or `confirm_code_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2303,7 +2391,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Start setting up an authenticator app: turning two-step verification on, or\nreplacing the app.",
+        "summary": "Start setting up an authenticator app: turning two-step verification on, or\nreplacing the app. Replacing it needs a code or recovery code typed into\n\"Confirm It Is You\" within the last 5 minutes (`403 confirm_code_required`).",
         "description": "Returns a new secret; it changes nothing until it is confirmed with a code\n(`POST /account/two-step/setup/confirm`) within 15 minutes, in this session.",
         "operationId": "start_setup",
         "requestBody": {
@@ -2338,7 +2426,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected` or `confirm_required`",
+            "description": "`csrf_rejected`, `confirm_required` or `confirm_code_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2982,7 +3070,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3111,7 +3199,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3250,7 +3338,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3456,7 +3544,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Saves the connection after testing it again (three requests). A new key\n(from `apiKey` or First Time Setup) and turning changes on need a fresh\nConfirm It Is You (`403 confirm_required`); that proof also counts as this\nsession's confirmation for Mailcow changes. A read-only key cannot have\nchanges on. Replacing the key makes every session confirm again.",
+        "summary": "Saves the connection after testing it again (three requests). A new key\n(from `apiKey` or First Time Setup) and turning changes on need a fresh\nConfirm It Is You (`403 confirm_required`). A read-only key cannot have\nchanges on.",
         "operationId": "put_connection",
         "requestBody": {
           "content": {
@@ -3941,7 +4029,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4069,7 +4157,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4543,7 +4631,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Link To Me: opens a mailbox in the signed-in administrator's own WeMailIt\nthrough an app password WeMailIt makes in Mailcow. The app password is never\nshown. Every link needs its own \"Confirm It Is You\". See the module docs.",
+        "summary": "Link To Me: opens a mailbox in the signed-in administrator's own WeMailIt\nthrough an app password WeMailIt makes in Mailcow. The app password is never\nshown. Needs \"Confirm It Is You\". See the module docs.",
         "operationId": "link_to_me",
         "parameters": [
           {
@@ -4598,7 +4686,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required` (for every link)",
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4954,7 +5042,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5092,7 +5180,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5210,7 +5298,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5471,7 +5559,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5674,7 +5762,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6164,7 +6252,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password,\nwithdraws the open Reset Password links of their mailbox, and makes every\nlinked desktop app lock at its next check-in. The person is kept with all\ntheir data; nothing is deleted in Mailcow. With `blockMailcow`, sign-in to\nthe mailbox is then blocked in Mailcow too (`active: 2`: mail still\narrives; it is not instant, open sessions and about five minutes of cached\nsign-in remain). Mailcow never stops the WeMailIt block: when the Mailcow\nhalf cannot be sent (Confirm It Is You for Mailcow needed, Mailcow does not\nallow changes, another Mailcow change of the person runs), WeMailIt sign-in\nis still blocked and `outcome` says the Mailcow half failed and why. Refused\nfor yourself, and for a person already blocked when only WeMailIt sign-in\nis asked. Needs a fresh \"Confirm It Is You\" when you have two-step\nverification on. Recorded as `person.blocked` when WeMailIt sign-in is\nblocked now, otherwise (only the Mailcow block asked, or the person was\nalready blocked) as `person.mailcow_block_asked`; the Mailcow outcome then\nas `person.mailcow_blocked`, `person.mailcow_block_failed`, or\n`person.mailcow_block_unknown` when Mailcow did not answer in time\n(outcome `unknown`: it may have done it). The request waits for Mailcow at\nmost 20 seconds by default; a change still running then answers `running`\nand its outcome is recorded when Mailcow answers.",
+        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password,\nwithdraws the open Reset Password links of their mailbox, and makes every\nlinked desktop app lock at its next check-in. The person is kept with all\ntheir data; nothing is deleted in Mailcow. With `blockMailcow`, sign-in to\nthe mailbox is then blocked in Mailcow too (`active: 2`: mail still\narrives; it is not instant, open sessions and about five minutes of cached\nsign-in remain). Mailcow never stops the WeMailIt block: when the Mailcow\nhalf cannot be sent (Mailcow does not allow\nchanges, another Mailcow change of the person runs), WeMailIt sign-in\nis still blocked and `outcome` says the Mailcow half failed and why. Refused\nfor yourself, and for a person already blocked when only WeMailIt sign-in\nis asked. Recorded as `person.blocked` when WeMailIt sign-in is\nblocked now, otherwise (only the Mailcow block asked, or the person was\nalready blocked) as `person.mailcow_block_asked`; the Mailcow outcome then\nas `person.mailcow_blocked`, `person.mailcow_block_failed`, or\n`person.mailcow_block_unknown` when Mailcow did not answer in time\n(outcome `unknown`: it may have done it). The request waits for Mailcow at\nmost 20 seconds by default; a change still running then answers `running`\nand its outcome is recorded when Mailcow answers.",
         "operationId": "block",
         "parameters": [
           {
@@ -6209,7 +6297,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required` (two-step verification on; or, when only the Mailcow block is asked, Confirm It Is You for Mailcow)",
+            "description": "`forbidden` (also from the recovery sign-in) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6476,7 +6564,7 @@
           "admin"
         ],
         "summary": "Remove one of a person's keys (Remove For A Person).",
-        "description": "Needs a fresh \"Confirm It Is You\" and a reason. The key is marked removed\nand kept; every session and pending sign-in where it was a step ends. Unlike\nthe person's own Remove, never refused: this is the way out when it was\ntheir last second step and no recovery codes are left (D15).\n\nWorks from the recovery sign-in too (an administrator can always recover\nanother person's account), but there never on your own keys (409); the\naudit entry has `fromRecoverySignIn`.",
+        "description": "Needs a reason, and from the recovery sign-in a \"Confirm It Is You\". The key\nis marked removed and kept; every session and pending sign-in where it was a step ends. Unlike\nthe person's own Remove, never refused: this is the way out when it was\ntheir last second step and no recovery codes are left (D15).\n\nWorks from the recovery sign-in too (an administrator can always recover\nanother person's account), but there never on your own keys (409); the\naudit entry has `fromRecoverySignIn`.",
         "operationId": "admin_remove",
         "parameters": [
           {
@@ -6831,7 +6919,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Unblock: the person can sign in to WeMailIt again by every method they had.\nTheir linked desktop apps open after they sign in again in the app; the\nstored mail password is not restored; sign-in to the mailbox stays blocked\nin Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.unblocked`. Works from the recovery sign-in too (an administrator\ncan always recover another person's account): there it always needs a\nfresh \"Confirm It Is You\", never works on yourself, and the audit entry has\n`fromRecoverySignIn: true`.",
+        "summary": "Unblock: the person can sign in to WeMailIt again by every method they had.\nTheir linked desktop apps open after they sign in again in the app; the\nstored mail password is not restored; sign-in to the mailbox stays blocked\nin Mailcow (Allow Sign-In In Mailcow Again does that). Recorded as\n`person.unblocked`. Works from the recovery sign-in too (an administrator\ncan always recover another person's account): there it always needs a\nfresh \"Confirm It Is You\", never works on yourself, and the audit entry has\n`fromRecoverySignIn: true`.",
         "operationId": "unblock",
         "parameters": [
           {
@@ -7633,7 +7721,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7988,7 +8076,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim, marked verified (`email_verified: true`) unless the provider's \"require\nverified email\" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
+        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim, marked verified (`email_verified: true`) unless the provider's \"require\nverified email\" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Refused from the recovery sign-in. Recorded as `sso.person_added`.",
         "operationId": "add_person",
         "parameters": [
           {
@@ -8043,7 +8131,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -8529,7 +8617,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -8582,7 +8670,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Remove one person's link to a provider. They are kept (with their mail,\ncontacts and settings) and show as not linked, so they can be allowed to\nre-link later; their single sign-on sessions and pending sign-ins through\nthis provider end now. Needs a fresh \"Confirm It Is You\". Recorded as\n`sso.link_removed`.",
+        "summary": "Remove one person's link to a provider. They are kept (with their mail,\ncontacts and settings) and show as not linked, so they can be allowed to\nre-link later; their single sign-on sessions and pending sign-ins through\nthis provider end now. Recorded as `sso.link_removed`.",
         "operationId": "remove_link",
         "parameters": [
           {
@@ -8626,7 +8714,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -8901,7 +8989,7 @@
           "admin"
         ],
         "summary": "Change the two-step verification settings.",
-        "description": "Needs a fresh \"Confirm It Is You\". A stricter policy applies from each\nperson's next sign-in. Turning trusted browsers off forgets every trusted\nbrowser of everyone at once.",
+        "description": "Loosening them (fewer people who must use it, not asking after Mailbox\nLogin, trusted browsers on) needs \"Confirm It Is You\"; making them stricter\ndoes not. A stricter policy applies from each\nperson's next sign-in. Turning trusted browsers off forgets every trusted\nbrowser of everyone at once.",
         "operationId": "put_two_step",
         "requestBody": {
           "content": {
@@ -9365,7 +9453,7 @@
           "auth"
         ],
         "summary": "Change the signed-in person's password.",
-        "description": "Signs out every session of this person, including other browsers, ends their\npending sign-ins, forgets their trusted browsers, and returns a new session\n(new cookie and CSRF token) for this one. The new session keeps how this one\nwas signed in (method and second step); it has no \"Confirm It Is You\" proof.\nWrong current passwords count towards the same per-person lock as \"Confirm It\nIs You\" with a password.",
+        "description": "Signs out every session of this person, including other browsers, ends their\npending sign-ins, forgets their trusted browsers, and returns a new session\n(new cookie and CSRF token) for this one. The new session keeps how this one\nwas signed in (method and second step) and how long it is confirmed.\nWrong current passwords count towards the same per-person lock as \"Confirm It\nIs You\" with a password.",
         "operationId": "change_password",
         "requestBody": {
           "content": {
@@ -30408,8 +30496,22 @@
           "password",
           "code",
           "mailbox_password",
+          "provider",
           "unavailable"
         ]
+      },
+      "ConfirmProviderResponse": {
+        "type": "object",
+        "description": "Where to sign in again.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The provider's address, to open in a window of its own."
+          }
+        }
       },
       "ConfirmRequest": {
         "type": "object",
@@ -30445,7 +30547,7 @@
           "confirmedUntil": {
             "type": "integer",
             "format": "int64",
-            "description": "Unix seconds; 5 minutes from now."
+            "description": "Unix seconds; 8 hours from now."
           }
         }
       },
@@ -30470,9 +30572,22 @@
         "description": "\"Confirm It Is You\" in this session.",
         "required": [
           "kind",
+          "codeOffered",
           "passkeyOffered"
         ],
         "properties": {
+          "codeConfirmedUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Until when a typed code lasts for changing the authenticator app and\nrecovery codes, `null` when there is none."
+          },
+          "codeOffered": {
+            "type": "boolean",
+            "description": "A code from the authenticator app, or a recovery code, confirms too:\ntwo-step verification is on."
+          },
           "confirmedUntil": {
             "type": [
               "integer",
@@ -30488,6 +30603,13 @@
           "passkeyOffered": {
             "type": "boolean",
             "description": "A passkey or security key can confirm too (`POST\n/account/confirm/passkey/begin`): the person has a usable key and the\nadministrator allows keys as the second step (passkeys.html, D14)."
+          },
+          "providerName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The button name of the provider to sign in at again (`kind` is\n`provider`)."
           }
         }
       },
@@ -32829,6 +32951,7 @@
           "invalid_code",
           "code_already_used",
           "confirm_required",
+          "confirm_code_required",
           "wrong_step",
           "two_step_required",
           "partial_mail_access",
@@ -36479,7 +36602,7 @@
           },
           "twoStepPolicy": {
             "$ref": "#/components/schemas/TwoStepPolicy",
-            "description": "Who must use two-step verification. Default `administrators_only`."
+            "description": "Who must use two-step verification. Default `optional`."
           }
         },
         "additionalProperties": false
@@ -37724,7 +37847,6 @@
         "description": "Mailcow control's state, read without contacting Mailcow.",
         "required": [
           "setupKeyAvailable",
-          "sessionConfirmed",
           "recoverySession"
         ],
         "properties": {
@@ -37750,10 +37872,6 @@
           "recoverySession": {
             "type": "boolean",
             "description": "This is the recovery sign-in: Mailcow control is read-only."
-          },
-          "sessionConfirmed": {
-            "type": "boolean",
-            "description": "This session already confirmed it is the administrator for Mailcow\nchanges."
           },
           "setupKeyAvailable": {
             "type": "boolean",
@@ -47213,8 +47331,8 @@
         "required": [
           "policy",
           "askAfterMailboxLogin",
-          "askAfterSingleSignOn",
           "allowTrustedBrowsers",
+          "madeOptionalByUpdate",
           "people"
         ],
         "properties": {
@@ -47226,9 +47344,9 @@
             "type": "boolean",
             "description": "Ask for the second step after Mailbox Login. Default on."
           },
-          "askAfterSingleSignOn": {
+          "madeOptionalByUpdate": {
             "type": "boolean",
-            "description": "Ask for the second step after single sign-on. Default off (the identity\nprovider usually asks its own)."
+            "description": "The update to fewer confirmations changed the policy from Administrators\nOnly to Optional, and nobody has saved these settings since."
           },
           "people": {
             "type": "array",
@@ -47335,7 +47453,6 @@
         "required": [
           "policy",
           "askAfterMailboxLogin",
-          "askAfterSingleSignOn",
           "allowTrustedBrowsers"
         ],
         "properties": {
@@ -47346,10 +47463,6 @@
           "askAfterMailboxLogin": {
             "type": "boolean",
             "description": "Ask for the second step after Mailbox Login."
-          },
-          "askAfterSingleSignOn": {
-            "type": "boolean",
-            "description": "Ask for the second step after single sign-on."
           },
           "policy": {
             "$ref": "#/components/schemas/TwoStepPolicy",

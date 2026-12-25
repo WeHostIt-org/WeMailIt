@@ -891,7 +891,7 @@ a WeMailIt password. Write down the browser and device for each.
 
 ### M28: Add A Passkey And Sign In With It
 
-1. **Settings → Sign-In Methods**, **Add A Passkey**. Confirm It Is You, give it a name,
+1. **Settings → Sign-In Methods**, **Add A Passkey**. Confirm It Is You if asked, give it a name,
    **Continue**, and let the browser save it (this computer, your phone or a password
    manager).
 2. Sign out. On the sign-in page press **Sign In With A Passkey** without typing an
@@ -934,7 +934,7 @@ a WeMailIt password. Write down the browser and device for each.
 
 ### M31: A Removed Key Is Refused
 
-1. As A, remove the passkey from M28 on Sign-In Methods (Confirm It Is You). Leave it on
+1. As A, remove the passkey from M28 on Sign-In Methods. Leave it on
    the phone or in the password manager.
 2. Sign out, press **Sign In With A Passkey**, and pick the removed passkey.
 3. As an administrator: remove a key for another person on **Administration → People**

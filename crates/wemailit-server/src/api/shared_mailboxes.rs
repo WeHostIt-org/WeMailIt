@@ -4,7 +4,8 @@
 //!
 //! # Administrators: `/admin/shared-mailboxes`
 //!
-//! - Every change needs a fresh Confirm It Is You, is refused from the recovery
+//! - Giving people a mailbox needs a fresh Confirm It Is You; taking it away
+//!   does not. Every change is refused from the recovery
 //!   sign-in, and is written with its audit entry in one transaction, only
 //!   while the actor is still an administrator.
 //! - Only a mailbox that is **nobody's own** is shared (D4): not a person's
@@ -448,7 +449,7 @@ pub async fn share_mailbox(
     ClientIp(ip): ClientIp,
     ApiJson(input): ApiJson<ShareMailboxInput>,
 ) -> ApiResult<Json<SharedMailboxesResponse>> {
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     super::account::require_proof(&current, state.clock().now())?;
     let Ok(mailbox) = shared_param(&input.address) else {
         return Err(field(
@@ -562,7 +563,10 @@ pub async fn change_people(
     refuse_from_recovery(&current, "shared mailboxes")?;
     let mailbox = shared_param(&address)?;
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
+    // Only opening the mailbox to somebody needs a proof, not taking it away.
+    if !input.add.is_empty() {
+        super::account::require_proof(&current, now)?;
+    }
     if input.add.len() > MAX_PEOPLE || input.remove.len() > MAX_PEOPLE {
         return Err(too_many());
     }
@@ -649,7 +653,7 @@ pub async fn change_people(
     responses(
         (status = 200, description = "No longer shared", body = SharedMailboxesResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: the mailbox is not shared", body = ApiError),
     )
 )]
@@ -662,7 +666,6 @@ pub async fn stop_sharing(
     refuse_from_recovery(&current, "shared mailboxes")?;
     let mailbox = shared_param(&address)?;
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
     let who = actor(&current, ip);
     let changed = state
         .db()

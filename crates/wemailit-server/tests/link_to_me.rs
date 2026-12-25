@@ -157,7 +157,8 @@ async fn done(c: &mut Client<'_>, mailbox: &str, r: &Res) {
 }
 
 async fn unlink(c: &mut Client<'_>, mailbox: &str) -> Res {
-    c.confirm_password(ADMIN_PASSWORD).await;
+    // It only takes access away: never asked.
+    c.server.signed_in_long_ago();
     c.post(
         &format!("{BASE}/mailboxes/{mailbox}/unlink-from-me"),
         &json!({}),
@@ -256,18 +257,22 @@ async fn linking_makes_an_app_password_nobody_sees_and_opens_the_mailbox() {
 }
 
 #[tokio::test]
-async fn every_link_needs_its_own_confirmation() {
+async fn links_need_a_confirmation_of_the_last_8_hours() {
     let rig = Rig::start().await;
     let mut a = rig.admin().await;
+    rig.s.signed_in_long_ago();
     let r = link_unconfirmed(&mut a, SHARED, false).await;
     assert_eq!(r.code(), "confirm_required", "{}", r.body);
     assert_eq!(rig.asked(), 0);
     linked(&mut a, SHARED, false).await;
-    // The confirmation was used up, although Mailcow changes are confirmed for
-    // the session.
+    // One confirmation is enough for several mailboxes: this one is refused for
+    // want of the tick, not of a confirmation.
     let r = link_unconfirmed(&mut a, "priya.nair@example.com", false).await;
-    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    assert_ne!(r.code(), "confirm_required", "{}", r.body);
     assert_eq!(rig.asked(), 1);
+    rig.s.signed_in_long_ago();
+    let r = link_unconfirmed(&mut a, "priya.nair@example.com", true).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
 }
 
 #[tokio::test]
@@ -414,11 +419,6 @@ async fn unlink_hides_the_mailbox_and_turns_the_app_password_off() {
     let rig = Rig::start().await;
     let mut a = rig.admin().await;
     linked(&mut a, SHARED, false).await;
-    // Unlink needs a confirmation too (the link used up the last one).
-    let path = format!("{BASE}/mailboxes/{SHARED}/unlink-from-me");
-    let r = a.post(&path, &json!({})).await;
-    assert_eq!(r.code(), "confirm_required", "{}", r.body);
-
     let r = unlink(&mut a, SHARED).await;
     assert_eq!(
         r.json(),
