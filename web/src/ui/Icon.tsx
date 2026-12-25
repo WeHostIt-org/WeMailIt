@@ -564,7 +564,7 @@ export function Icon({ name, size = "md", className, label }: IconProps) {
     return (
       <img
         className={classes}
-        src="/icons/favicon.svg"
+        src="/icons/icon-64.png"
         alt={label ?? ""}
         {...(label ? {} : { "aria-hidden": true })}
       />

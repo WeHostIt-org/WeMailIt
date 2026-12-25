@@ -5,13 +5,13 @@ import { Icon } from "../ui/Icon.tsx";
 /** `alert`: only part of it was done (the toast shows the alert icon, not the tick). */
 export type ToastTone = "ok" | "alert";
 
-/** A short message at the bottom of the page; it goes away after 8 seconds. */
 /** A button in the toast ("Open Mail"). */
 export interface ToastAction {
   label: string;
   run: () => void;
 }
 
+/** A short message at the bottom of the page; it goes away after 8 seconds. */
 export function useToast(): {
   show: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   toast: ReactNode;
@@ -39,15 +39,22 @@ export function useToast(): {
   }, []);
 
   const toast = (
-    <div className="toast page-toast" role="status" aria-live="polite" hidden={message === null}>
+    <div
+      className={["toast", "page-toast", "msg-toast", message?.tone === "alert" ? "warn" : ""]
+        .filter(Boolean)
+        .join(" ")}
+      role="status"
+      aria-live="polite"
+      hidden={message === null}
+    >
       {message !== null && (
         <>
           <Icon name={message.tone === "alert" ? "alert" : "checkCircle"} />
-          <span>{message.text}</span>
+          <span className="msg-toast-text">{message.text}</span>
           {message.action && (
             <button
               type="button"
-              className="btn btn-secondary"
+              className="btn btn-secondary msg-toast-act"
               onClick={() => {
                 const run = message.action?.run;
                 setMessage(null);
@@ -59,7 +66,7 @@ export function useToast(): {
           )}
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn msg-toast-close"
             aria-label="Dismiss"
             onClick={() => {
               setMessage(null);
