@@ -537,6 +537,7 @@ pub(super) async fn add_mailbox(
         .engine()
         .for_owner(owner)
         .restricted_to_imap(&checked.imap.fingerprint());
+    let handle = super::shared_mailboxes::make_room(state, user.id, handle).await;
     let secret = Secret::new(password.expose().to_owned());
     let task_state = state.clone();
     let public_id = user.public_id.clone();
@@ -633,6 +634,9 @@ pub(super) async fn add_mailbox(
                 .await;
             if let Err(e) = linked {
                 tracing::warn!(error = %e, "could not record the mailbox as linked");
+                // Never the mailbox's own password under a link that says it
+                // is something else (code review L3).
+                forget_password(&handle, account).await;
             }
             // A background sync running now started with the old password:
             // ended (a Sync that joined it runs itself, with the new one).

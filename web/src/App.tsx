@@ -4,6 +4,7 @@ import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
 import { GeneralPage } from "./admin/GeneralPage.tsx";
 import { MailcowPage } from "./admin/mailcow/MailcowPage.tsx";
+import { SharedMailboxesPage } from "./admin/SharedMailboxesPage.tsx";
 import { DevicesPage } from "./admin/DevicesPage.tsx";
 import { LinkDevicePage } from "./admin/LinkDevicePage.tsx";
 import { LINK_DEVICE_PATH, linkRequestInAddress } from "./admin/peopleText.ts";
@@ -635,6 +636,12 @@ export function App({
                 }}
                 onMailChanged={mailChanged}
               />
+            ) : page === "admin" && user.administrator && adminPage === "shared-mailboxes" ? (
+              <SharedMailboxesPage
+                toast={showToast}
+                recovery={user.recovery}
+                onMailChanged={mailChanged}
+              />
             ) : page === "admin" && user.administrator && adminPage === "general" ? (
               <GeneralPage toast={showToast} />
             ) : page === "admin" && user.administrator ? (
@@ -646,7 +653,13 @@ export function App({
                 recovery={user.recovery}
               />
             ) : ownPage === "mail-accounts" ? (
-              <MailAccountsPage toast={showToast} onMailChanged={mailChanged} />
+              <MailAccountsPage
+                toast={showToast}
+                onMailChanged={mailChanged}
+                onOpenMail={() => {
+                  setPage("mail");
+                }}
+              />
             ) : ownPage === "sign-in-methods" ? (
               <SignInMethodsPage
                 toast={showToast}

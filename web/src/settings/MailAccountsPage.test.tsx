@@ -275,6 +275,53 @@ describe("settings: mail accounts", () => {
     expect(fake.linksState.mailboxes).toHaveLength(0);
   });
 
+  it("adds a shared mailbox with one press, connects it again and unlinks it", async () => {
+    const shared = "info@example.test";
+    const fake = await openMailAccounts();
+    const other = () => screen.getByRole("region", { name: "Other Mailboxes" });
+    // Nothing was given to you: the button is off and the card says whom to ask.
+    expect(await screen.findByText(/No shared mailbox has been given to you\./)).toBeVisible();
+    expect(within(other()).getByRole("button", { name: "Add Another Mailbox" })).toBeDisabled();
+
+    fake.sharedMailboxes.share(shared, [FAKE_ADMIN.email, FAKE_USER.email]);
+    fake.sharedMailboxes.link(FAKE_USER.email, shared);
+    fake.sharedMailboxes.addFails = true;
+    const nav = screen.getByRole("navigation", { name: "Your Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Account Security" }));
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    await screen.findByText("Shared mailboxes an administrator has given you.");
+    fireEvent.click(within(other()).getByRole("button", { name: "Add Another Mailbox" }));
+    const dialog = screen.getByRole("dialog", { name: "Add Another Mailbox" });
+    expect(within(dialog).getByText(`Also used by ${FAKE_USER.name}.`)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: `Add ${shared}` }));
+    expect(await within(dialog).findByText("The Mailbox Was Not Added.")).toBeVisible();
+    fake.sharedMailboxes.addFails = false;
+    fireEvent.click(await within(dialog).findByRole("button", { name: `Add ${shared}` }));
+    expect(await screen.findByText("Mailbox Added. Its mail starts syncing.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open Mail" })).toBeVisible();
+    expect(await within(other()).findByText("Linked")).toBeVisible();
+    expect(within(other()).getByText(/you all see and change the same mail\./)).toBeVisible();
+
+    // Unlink is for you alone.
+    fireEvent.click(within(other()).getByRole("button", { name: `Unlink ${shared}` }));
+    const unlink = screen.getByRole("dialog", { name: `Unlink ${shared}?` });
+    expect(within(unlink).getByText(`${FAKE_USER.name} keeps it.`)).toBeVisible();
+    fireEvent.click(within(unlink).getByRole("button", { name: "Unlink Mailbox" }));
+    expect(await screen.findByText(`${shared} Unlinked.`)).toBeVisible();
+    expect(fake.sharedMailboxes.links.map((l) => l.owner)).toEqual([FAKE_USER.email]);
+
+    // A link the mail server no longer accepts.
+    fake.sharedMailboxes.link(FAKE_ADMIN.email, shared);
+    for (const l of fake.sharedMailboxes.links) l.connected = false;
+    fireEvent.click(within(nav).getByRole("button", { name: "Account Security" }));
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    expect(await screen.findByText("Not Connected")).toBeVisible();
+    fireEvent.click(within(other()).getByRole("button", { name: "Connect Again" }));
+    await waitFor(() => {
+      expect(within(other()).getByText("Linked")).toBeVisible();
+    });
+  });
+
   it("shows a mailbox connected through single sign-on, disconnects and connects it", async () => {
     const fake = new FakeServer({ start: "signedIn", singleSignOn: { allowAdministrators: true } });
     await fake.auth.getSession();

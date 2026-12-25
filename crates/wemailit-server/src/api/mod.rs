@@ -78,6 +78,7 @@ pub mod password_links;
 pub mod people;
 pub mod send;
 pub mod setup;
+pub mod shared_mailboxes;
 pub mod signatures;
 pub mod sso_admin;
 pub mod sso_mail;
@@ -870,6 +871,31 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             link_to_me::unlink_from_me,
         )
+        // Shared mailboxes (see `shared_mailboxes`).
+        .add(
+            Method::GET,
+            "/admin/shared-mailboxes",
+            Administrator,
+            shared_mailboxes::get_shared_mailboxes,
+        )
+        .add(
+            Method::POST,
+            "/admin/shared-mailboxes",
+            Administrator,
+            shared_mailboxes::share_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/admin/shared-mailboxes/{address}/people",
+            Administrator,
+            shared_mailboxes::change_people,
+        )
+        .add(
+            Method::POST,
+            "/admin/shared-mailboxes/{address}/stop",
+            Administrator,
+            shared_mailboxes::stop_sharing,
+        )
         .add(
             Method::GET,
             "/admin/mailcow/aliases",
@@ -1112,6 +1138,24 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/account/mailbox/{accountId}/unlink",
             SignedIn,
             links::unlink_mailbox,
+        )
+        .add(
+            Method::GET,
+            "/account/shared-mailboxes",
+            SignedIn,
+            shared_mailboxes::own_shared_mailboxes,
+        )
+        .add(
+            Method::POST,
+            "/account/shared-mailboxes/{address}/add",
+            SignedIn,
+            shared_mailboxes::add_shared_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/account/shared-mailboxes/{address}/unlink",
+            SignedIn,
+            shared_mailboxes::unlink_shared_mailbox,
         )
         .add(
             Method::GET,
@@ -2230,6 +2274,13 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mailcow::set_app_password_state,
         link_to_me::link_to_me,
         link_to_me::unlink_from_me,
+        shared_mailboxes::get_shared_mailboxes,
+        shared_mailboxes::share_mailbox,
+        shared_mailboxes::change_people,
+        shared_mailboxes::stop_sharing,
+        shared_mailboxes::own_shared_mailboxes,
+        shared_mailboxes::add_shared_mailbox,
+        shared_mailboxes::unlink_shared_mailbox,
         mailcow::release_quarantine,
         mailcow::retry_queue,
         mailcow::check_link,

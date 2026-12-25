@@ -41,6 +41,8 @@ pub enum LinkedBy {
     Administrator,
     /// Because of the person's single sign-on account: their own.
     SingleSignOn,
+    /// A shared mailbox an administrator picked the person for: nobody's own.
+    Shared,
 }
 
 impl LinkedBy {
@@ -50,6 +52,7 @@ impl LinkedBy {
             Self::Password => "password",
             Self::Administrator => "administrator",
             Self::SingleSignOn => "single_sign_on",
+            Self::Shared => "shared",
         }
     }
 
@@ -63,6 +66,7 @@ impl LinkedBy {
             "password" => Self::Password,
             "administrator" => Self::Administrator,
             "single_sign_on" => Self::SingleSignOn,
+            "shared" => Self::Shared,
             other => anyhow::bail!("unknown kind of mailbox link {other:?}"),
         })
     }
@@ -71,6 +75,13 @@ impl LinkedBy {
     /// off there when the link ends.
     pub fn through_app_password(self) -> bool {
         self != Self::Password
+    }
+
+    /// The person's own mailbox: the one Mailbox Login signs them in with. What
+    /// the mail server says about somebody else's or a shared one is nothing
+    /// about them.
+    pub fn is_own(self) -> bool {
+        matches!(self, Self::Password | Self::SingleSignOn)
     }
 }
 
@@ -83,6 +94,8 @@ impl LinkedBy {
 /// - `single_sign_on`: its person is not blocked, the mailbox is connected, and
 ///   the provider account it was connected for is still theirs
 ///   (single-sign-on-mail.html, D6 and D12).
+/// - `shared`: its person is not blocked and still picked for the mailbox
+///   (add-another-mailbox.html, D6).
 const MAY_BE_SHOWN: &str = "(CASE l.linked_by
     WHEN 'password' THEN TRUE
     WHEN 'administrator' THEN EXISTS (
@@ -94,6 +107,10 @@ const MAY_BE_SHOWN: &str = "(CASE l.linked_by
           JOIN sso_identities i ON i.user_id = u.id AND i.provider_id = m.provider_id
                AND i.issuer = m.issuer AND i.client_id = m.client_id AND i.subject = m.subject
          WHERE u.id = l.user_id AND NOT u.disabled AND lower(m.mailbox) = lower(l.email))
+    WHEN 'shared' THEN EXISTS (
+        SELECT 1 FROM users u
+          JOIN shared_mailbox_people s ON s.user_id = u.id AND s.mailbox = lower(l.email)
+         WHERE u.id = l.user_id AND NOT u.disabled)
     ELSE FALSE END)";
 
 /// One row of `mail_account_links`.
@@ -479,8 +496,8 @@ pub fn end_links_not_allowed(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<
     Ok(ended)
 }
 
-/// The engine accounts of `owner` whose last link was Link To Me (linked or
-/// ended): somebody else's mailbox.
+/// The engine accounts of `owner` whose last link was Link To Me or to a shared
+/// mailbox (linked or ended): not the person's own mailbox.
 ///
 /// # Errors
 ///
@@ -488,7 +505,7 @@ pub fn end_links_not_allowed(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<
 pub fn administrator_accounts(conn: &Conn, owner: &str) -> Result<Vec<i64>> {
     Ok(conn.query_map(
         "SELECT account_id FROM mail_account_links
-          WHERE owner = ?1 AND linked_by = 'administrator' ORDER BY account_id",
+          WHERE owner = ?1 AND linked_by IN ('administrator', 'shared') ORDER BY account_id",
         params![owner],
         |r| r.get(0),
     )?)
@@ -631,7 +648,7 @@ fn app_password_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<Result<Ma
 /// # Errors
 ///
 /// Database errors.
-#[allow(clippy::too_many_arguments)] // the columns of the row
+#[allow(clippy::too_many_arguments)] // one column each
 pub fn insert_app_password(
     conn: &Conn,
     user_id: i64,

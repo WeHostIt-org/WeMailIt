@@ -21,6 +21,7 @@ import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { FakeSignatures } from "./fakeSignatures.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
+import { FakeSharedMailboxes } from "./fakeSharedMailboxes.ts";
 import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
 import { FakeSsoMail } from "./fakeSsoMail.ts";
@@ -1078,6 +1079,8 @@ export class FakeServer implements ApiClients {
   readonly mailcow: MailcowClient;
   /** The pretend Mailcow behind Administration · Mailcow (tests set its troubles). */
   readonly mailcowServer: FakeMailcow;
+  /** Shared mailboxes: who may open them, and who added them. */
+  readonly sharedMailboxes: FakeSharedMailboxes;
   readonly people: PeopleClient;
   readonly passkeys: PasskeysClient;
   /** Passkeys and security keys: the keys and the switches (tests change it directly). */
@@ -1954,6 +1957,21 @@ export class FakeServer implements ApiClients {
         return null;
       },
     });
+    const fakeMailcow = this.mailcowServer;
+    this.sharedMailboxes = new FakeSharedMailboxes({
+      now: () => this.now,
+      people: () =>
+        this.accounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+        })),
+      linkedMailboxes: () => this.linksState.mailboxes.filter((m) => !m.hidden),
+      gate: (c) => fakeMailcow.gate(c),
+      mailboxExists: (address) =>
+        (fakeMailcow.peopleMailboxes() ?? []).some((m) => m.address === address),
+    });
     const mc = options.mailcow ?? "notSetUp";
     if (mc !== "notSetUp") {
       const key = mc === "readOnly" ? "ro-saved-key" : "rw-saved-key";
@@ -2394,6 +2412,10 @@ export class FakeServer implements ApiClients {
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
           );
+        if (path === "/account/shared-mailboxes" || path.startsWith("/account/shared-mailboxes/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.sharedMailboxes.accountRoute(method, path, this.mailcowCaller(session)),
+          );
         if (
           path === "/account/mailbox" ||
           path.startsWith("/account/mailbox/") ||
@@ -2435,6 +2457,10 @@ export class FakeServer implements ApiClients {
         if (path === "/admin/mailcow" || path.startsWith("/admin/mailcow/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.mailcowServer.adminRoute(method, path, this.mailcowCaller(session), body),
+          );
+        if (path === "/admin/shared-mailboxes" || path.startsWith("/admin/shared-mailboxes/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.sharedMailboxes.adminRoute(method, path, this.mailcowCaller(session), body),
           );
         if (path.startsWith("/mailbox-password/"))
           return this.mailcowServer.publicRoute(method, path, body);
