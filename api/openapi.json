@@ -1658,7 +1658,7 @@
         },
         "responses": {
           "200": {
-            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|failed`",
+            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|unverified|taken|administrator|removed|not_added|no_access|failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7142,7 +7142,7 @@
           "admin"
         ],
         "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
-        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on `mailAccess: automatic`, \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`). Recorded as `sso.provider_changed` (never the secret).",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, the administrators group,\n\"require verified email\", who gets in, or turning on `mailAccess: automatic`, \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`,\n`adminGroup`, `usersGroup`). Recorded as `sso.provider_changed` (never the secret).",
         "operationId": "change_provider",
         "parameters": [
           {
@@ -37780,7 +37780,8 @@
         "description": "What happens when someone signs in through SSO for the first time.",
         "enum": [
           "create_automatically",
-          "administrator_added_only"
+          "administrator_added_only",
+          "group_members"
         ]
       },
       "NewSavedSearchRequest": {
@@ -40005,7 +40006,7 @@
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
-            "description": "Who gets in."
+            "description": "Who gets in. With `group_members` sign-ins through the provider last one\nday at most, also those already open."
           },
           "privateNetwork": {
             "type": "boolean",
@@ -40029,6 +40030,13 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Provider preset (only changes the help in the form)."
+          },
+          "usersGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members can sign in; required with\n`newPeople` `group_members`, ignored otherwise. An empty string removes\nit; omit or `null` to keep the stored one."
           },
           "version": {
             "type": [
@@ -44840,6 +44848,13 @@
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Provider preset."
           },
+          "usersGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Users group: with `newPeople` `group_members` (then required), whoever the\nprovider says is in it can sign in with it. Compared exactly, like the\nadministrators group; other choices ignore it. For an existing provider,\nomit or `null` keeps the stored one and an empty string removes it.\nChanging it there needs a fresh \"Confirm It Is You\"."
+          },
           "version": {
             "type": [
               "string",
@@ -44904,6 +44919,14 @@
           "emailClaim": {
             "type": "string",
             "description": "The claim that holds the person's email address."
+          },
+          "groupsMissingAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `group_members`: when the last sign-in came without a list of groups\nand was refused; `null` once a sign-in has one."
           },
           "id": {
             "type": "string",
@@ -44976,6 +44999,13 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Preset."
+          },
+          "usersGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group at the provider whose members can sign in when `newPeople` is\n`group_members`; `null` when none is set."
           },
           "version": {
             "type": "string",
@@ -45085,6 +45115,13 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Preset."
+          },
+          "usersGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Users group: who can sign in when `newPeople` is `group_members`."
           }
         }
       },

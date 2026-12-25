@@ -376,7 +376,9 @@ authentication, or in the form when the provider lists only `client_secret_post`
    the provider is stored except the link described below.
 4. The browser goes to `/` signed in (or to the second step, see below). Anything that
    goes wrong sends it to `/?sso=failed`, and the sign-in page says "Single sign-on did
-   not work". The reason is never shown to the browser; it is in the audit log.
+   not work". The reason is never shown to the browser; it is in the audit log. The one
+   exception is "You Do Not Have Access Yet" (`/?sso=no_access`), where
+   [groups decide who gets in](#groups-decide-who-gets-in).
 
 ### Who Gets Signed In
 
@@ -419,6 +421,8 @@ its issuer and its client id. **Never by email address.**
   People already linked sign in as usual; anyone else is let in only if an
   administrator added them first on the Single Sign-On page (see
   [Adding People](#adding-people)); otherwise the sign-in is refused (`not_added`).
+- **"Only People In A Group".** The provider's groups decide at every sign-in, for new
+  and existing people (see [Groups Decide Who Gets In](#groups-decide-who-gets-in)).
 - A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
   cannot take over the person either.
 
@@ -435,6 +439,45 @@ after single sign-on** (off by default; see [Two-Step Verification](#two-step-ve
 [Mail For Single Sign-On People](#mail-for-single-sign-on-people)) or they have linked one
 with its password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
 otherwise every mail route answers `403`.
+
+### Groups Decide Who Gets In
+
+Choose **Only People In A Group** under Who Gets In on the
+[Change Provider](#change-provider) form, and enter the **Users Group**: the group's name
+at your provider, exactly, including capital letters. Then, at every sign-in through it:
+
+- **In the users group:** they can use WeMailIt as a user. A new person gets an account
+  at their first sign-in, under the same address rules as above.
+- **In the [Administrators Group](#administrators-group):** they can use WeMailIt as an
+  administrator. They do not need to be in the users group too.
+- **In neither:** the sign-in is refused (`not_in_group`), and the sign-in page says "You
+  Do Not Have Access Yet" (`/?sso=no_access`). Nobody is created. Somebody who already has
+  an account keeps it and its mail, but every other session through this provider ends,
+  and so does a role the administrators group gave. Back in a group, they are the same
+  person again.
+- **No list of groups** in the ID token (no `groups` claim, or one that is neither a list
+  nor a name): refused too (`groups_missing`). The provider's card says "Sends No Groups"
+  until a sign-in has a list.
+
+**In Authentik** nothing needs changing except the groups: its default `profile` mapping
+sends the names of a person's groups. Its default `email` mapping says no address is
+verified, so new people can sign up only while **Require A Verified Email Address** is off.
+
+**When someone leaves the group.** Providers do not tell WeMailIt, so a sign-in through
+such a provider lasts **1 day** at most instead of 7. Turning the choice on signs nobody
+out, but shortens open sessions to a day too, and somebody waiting at the second step may
+still finish it. Changing the users group signs nobody out either: people only in the old
+group keep an open session up to a day. To end access at once, use Block in People.
+
+**What the groups do not decide:** sign-ins with a WeMailIt password or its passkeys (so
+the administrator from First Time Setup always gets in), desktop apps already linked, and
+sign-ins through another provider. Block stops all of them.
+
+Linking your own account in Settings → Sign-In Methods needs one of the groups too
+(`why=no_access`). Changing the choice or the users group needs a fresh "Confirm It Is
+You". An administrator through the administrators group cannot change the choice to or
+from this one, the users group, or the issuer or client ID while groups decide. First
+Time Setup does not offer this choice.
 
 ### Mail For Single Sign-On People
 
@@ -517,8 +560,8 @@ token (the `groups` claim) at every sign-in through it:
   second step from WeMailIt. Turn it on, or ask for one at the provider. Their other
   sessions and trusted browsers end. **Allow Administrators** is not needed for them.
 - **No longer in the group:** they are an ordinary person again **at their next sign-in**
-  through the provider. Until then an open session keeps the role (at most 7 days, or 12
-  hours unused). Somebody whose account at the provider is deleted has no next sign-in,
+  through the provider. Until then an open session keeps the role (at most 7 days, 1 day
+  where groups decide who gets in, or 12 hours unused). Somebody whose account at the provider is deleted has no next sign-in,
   so they stay listed as an administrator. To take the role away at once, use Remove Link
   on the Single Sign-On page or Block in People.
 - The name must match exactly, including capital letters. If the provider sends no
@@ -540,8 +583,8 @@ Who is left alone:
 An administrator through a group cannot block an administrator who is not, reset their
 two-step verification, remove their keys or link, allow them to re-link, lock or unlink
 their desktop apps, or make or withdraw a password link for them (`409`). They also
-cannot set or change an administrators group, or the issuer or client ID of a provider
-that has one, so they cannot keep the role through a provider of their own; they can
+cannot set or change a users group or an administrators group, or the issuer or client ID
+of a provider that has an administrators group, so they cannot keep the role through a provider of their own; they can
 clear a group or remove a provider. So whoever runs the provider cannot take over the
 administrator WeMailIt was set up with. In every other way they are full administrators.
 For example, they can turn Local Accounts off, and that administrator then signs in with
@@ -646,7 +689,7 @@ The form has the provider's settings as stored: Provider Type (it only changes t
 help on the page, except Google, which uses its fixed issuer), Button Name, Client ID,
 Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; it
 never changes, also when the button name does), Scopes, This Provider Is On A Private
-Network, Email Claim, Administrators Group, Who Gets In, Require A Verified Email
+Network, Email Claim, Who Gets In, Users Group, Administrators Group, Require A Verified Email
 Address and Allow Administrators To Sign In With Single Sign-On (a server setting, the
 same for every provider), and Connect Mailboxes (see
 [Mail For Single Sign-On People](#mail-for-single-sign-on-people)). Nothing changes until
@@ -749,7 +792,7 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   sign-on are still on, the provider's `email` equals the person's WeMailIt address, and the identity is not linked to,
   or was removed from, anyone else. Anything else links nothing and returns to
   `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
-  (`mismatch`, `unverified`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
+  (`mismatch`, `unverified`, `taken`, `administrator`, `removed`, `not_added`, `no_access`, `failed`), never the
   provider's address. A return in another browser or after the session ended is
   recorded too (`sso.self_link_refused`, reason `session_changed`). So a
   provider account can never take over another WeMailIt account, and a WeMailIt account
@@ -1058,7 +1101,7 @@ Signing in sets a session cookie (`__Host-wemailit_session`; `HttpOnly`, `Secure
 
 | | Ends after no activity for | Ends at the latest after |
 |---|---|---|
-| Normal session | 12 hours | 7 days |
+| Normal session | 12 hours | 7 days (1 day through a provider whose groups decide who gets in) |
 | Recovery session | 15 minutes | 1 hour |
 
 Each person can have at most 20 sessions; signing in again beyond that ends the

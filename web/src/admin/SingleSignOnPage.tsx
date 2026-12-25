@@ -839,6 +839,20 @@ function ProviderCard({
       >
         <TestResult test={test} issuer={p.issuer} />
       </div>
+      {p.groupsMissingAt !== null && (
+        <div className="set-body">
+          <div className="callout warn">
+            <Icon name="alert" size="sm" />
+            <div>
+              <p>
+                <strong>{p.buttonName} Sends No Groups.</strong> The last sign-in had no list of
+                groups, so it was refused. In your provider, let WeMailIt read the
+                &ldquo;profile&rdquo; scope and add groups to it, then sign in again.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
       {(p.redirectUri === null || !p.clientSecretSet) && (
         <div className="set-body">
           <div className="callout warn">
@@ -914,12 +928,46 @@ function ProviderCard({
                 Create Automatically
                 <span className="faint">Anyone {p.buttonName} lets in gets an account.</span>
               </>
+            ) : p.newPeople === "group_members" ? (
+              <>
+                Only People In A Group
+                <span className="faint">
+                  Checked at every sign-in, which lasts one day at most.
+                </span>
+              </>
             ) : (
               <>
                 Administrator Added Only
                 <span className="faint">
                   Only people you add, or who are already linked, can sign in.
                 </span>
+              </>
+            )}
+          </dd>
+        </div>
+        {p.newPeople === "group_members" && (
+          <div className="kv-row">
+            <dt>Users Group</dt>
+            <dd>
+              <span className="mono">{p.usersGroup}</span>
+              <span className="faint">People in this group can use WeMailIt.</span>
+            </dd>
+          </div>
+        )}
+        <div className="kv-row">
+          <dt>Administrators Group</dt>
+          <dd>
+            {p.adminGroup ? (
+              <>
+                <span className="mono">{p.adminGroup}</span>
+                <span className="faint">
+                  People in this group are administrators, except those with a WeMailIt password.
+                </span>
+              </>
+            ) : (
+              <>
+                Not Set
+                <span className="faint">{p.buttonName} makes nobody an administrator.</span>
               </>
             )}
           </dd>
@@ -938,24 +986,6 @@ function ProviderCard({
         <div className="kv-row">
           <dt>Private Network</dt>
           <dd>{p.privateNetwork ? "On" : "Off"}</dd>
-        </div>
-        <div className="kv-row">
-          <dt>Administrators Group</dt>
-          <dd>
-            {p.adminGroup ? (
-              <>
-                <span className="mono">{p.adminGroup}</span>
-                <span className="faint">
-                  People in this group are administrators, except those with a WeMailIt password.
-                </span>
-              </>
-            ) : (
-              <>
-                Not Set
-                <span className="faint">{p.buttonName} makes nobody an administrator.</span>
-              </>
-            )}
-          </dd>
         </div>
         <div className="kv-row">
           <dt>Allow Administrators</dt>

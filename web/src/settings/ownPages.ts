@@ -15,12 +15,21 @@ export const OWN_PAGE_TITLES: Record<OwnSettingsPage, string> = {
 /** How the provider's sign-in ended, read from the address the server sent back to. */
 export interface SsoReturn {
   outcome: "linked" | "link_failed";
-  why: "mismatch" | "unverified" | "taken" | "administrator" | "removed" | "not_added" | "failed";
+  why:
+    | "mismatch"
+    | "unverified"
+    | "taken"
+    | "administrator"
+    | "removed"
+    | "not_added"
+    | "no_access"
+    | "failed";
 }
 
 const KNOWN_WHY: readonly SsoReturn["why"][] = [
   "mismatch",
   "unverified",
+  "no_access",
   "taken",
   "administrator",
   "removed",

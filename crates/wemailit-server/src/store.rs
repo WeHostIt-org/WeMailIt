@@ -2160,6 +2160,8 @@ pub struct StoredProvider {
     pub email_claim: String,
     /// Admin group.
     pub admin_group: Option<String>,
+    /// Users group.
+    pub users_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,
     /// Require verified email.
@@ -2195,7 +2197,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
     let mut stmt = conn.prepare(
         "SELECT public_id, slug, provider_type, button_name, issuer, client_id, scopes,
                 email_claim, admin_group, new_people, require_verified_email, private_network,
-                mail_access, mail_automatic_since
+                mail_access, mail_automatic_since, users_group
          FROM sso_providers ORDER BY position, id",
     )?;
     let rows = stmt
@@ -2215,6 +2217,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                 r.get::<bool>(11)?,
                 r.get::<String>(12)?,
                 r.get::<Option<i64>>(13)?,
+                r.get::<Option<String>>(14)?,
             ))
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
@@ -2235,6 +2238,7 @@ pub fn providers(conn: &Conn) -> Result<Vec<StoredProvider>> {
                     .collect(),
                 email_claim: t.7,
                 admin_group: t.8,
+                users_group: t.14,
                 new_people: enum_from_str(&t.9)?,
                 require_verified_email: t.10,
                 private_network: t.11,
@@ -2254,9 +2258,10 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
     conn.execute(
         "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
              client_id, scopes, email_claim, admin_group, new_people, require_verified_email,
-             private_network, created_at, updated_at, mail_access, mail_automatic_since)
+             private_network, created_at, updated_at, mail_access, mail_automatic_since,
+             users_group)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13, ?15,
-                 CASE WHEN ?15 = 'automatic' THEN ?13::bigint END)
+                 CASE WHEN ?15 = 'automatic' THEN ?13::bigint END, ?16)
          ON CONFLICT (public_id) DO UPDATE SET
              position = excluded.position, provider_type = excluded.provider_type,
              button_name = excluded.button_name, issuer = excluded.issuer,
@@ -2265,6 +2270,7 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
              new_people = excluded.new_people,
              require_verified_email = excluded.require_verified_email,
              private_network = excluded.private_network,
+             users_group = excluded.users_group,
              mail_access = excluded.mail_access,
              mail_automatic_since = CASE
                  WHEN excluded.mail_access <> 'automatic' THEN NULL
@@ -2287,10 +2293,76 @@ pub fn upsert_provider(conn: &Conn, p: &StoredProvider, position: i64, now: i64)
             p.require_verified_email,
             now,
             p.private_network,
-            enum_to_str(&p.mail_access)?
+            enum_to_str(&p.mail_access)?,
+            p.users_group
         ],
     )?;
     Ok(())
+}
+
+/// Whether `method` is single sign-on through a provider whose groups decide who
+/// gets in ([`NewPeoplePolicy::GroupMembers`]).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn groups_decide(conn: &Conn, method: &str) -> Result<bool> {
+    let prefix = session_method_sso("");
+    let Some(provider) = method.strip_prefix(prefix.as_str()) else {
+        return Ok(false);
+    };
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sso_providers WHERE public_id = ?1 AND new_people = ?2",
+            params![provider, enum_to_str(&NewPeoplePolicy::GroupMembers)?],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Ends the sessions of sign-in `method` at `latest` unless they end sooner.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn shorten_method_sessions(conn: &Conn, method: &str, latest: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE sessions SET expires_at = ?2 WHERE method = ?1 AND expires_at > ?2",
+        params![method, latest],
+    )?)
+}
+
+/// Records whether the last sign-in through a provider whose groups decide had no
+/// list of groups (`missing_at`), for the notice on its card.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn set_groups_missing(conn: &Conn, provider_id: &str, missing_at: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE sso_providers SET groups_missing_at = ?2
+          WHERE public_id = ?1 AND groups_missing_at IS DISTINCT FROM ?2",
+        params![provider_id, missing_at],
+    )?;
+    Ok(())
+}
+
+/// When the last sign-in through a provider had no list of groups (see
+/// [`set_groups_missing`]).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn groups_missing_at(conn: &Conn, provider_id: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT groups_missing_at FROM sso_providers WHERE public_id = ?1",
+            params![provider_id],
+            |r| r.get::<Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Deletes a provider, its client secret and its identity links (they could
