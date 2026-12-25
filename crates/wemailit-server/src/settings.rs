@@ -1183,6 +1183,30 @@ fn provider_scopes(errors: &mut Errors, pf: &str, input: &[String]) -> Vec<Strin
     scopes
 }
 
+/// The administrators group and the users group of a provider, trimmed; the users
+/// group is required while groups decide who gets in.
+fn provider_groups(
+    errors: &mut Errors,
+    pf: &str,
+    p: &SsoProviderInput,
+) -> (Option<String>, Option<String>) {
+    let mut group = |name: Option<&str>, field: &str| {
+        name.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| text(errors, &format!("{pf}.{field}"), s, 256))
+    };
+    let admin_group = group(p.admin_group.as_deref(), "adminGroup");
+    let users_group = group(p.users_group.as_deref(), "usersGroup");
+    if p.new_people == NewPeoplePolicy::GroupMembers && users_group.is_none() {
+        errors.add(
+            format!("{pf}.usersGroup"),
+            "required",
+            "Enter the group's name.",
+        );
+    }
+    (admin_group, users_group)
+}
+
 fn validate_provider(
     errors: &mut Errors,
     pf: &str,
@@ -1268,25 +1292,7 @@ fn validate_provider(
         require_trusted_addresses(errors, pf, p.mail_addresses_trusted);
     }
 
-    let admin_group = p
-        .admin_group
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| text(errors, &format!("{pf}.adminGroup"), s, 256));
-    let users_group = p
-        .users_group
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| text(errors, &format!("{pf}.usersGroup"), s, 256));
-    if p.new_people == NewPeoplePolicy::GroupMembers && users_group.is_none() {
-        errors.add(
-            format!("{pf}.usersGroup"),
-            "required",
-            "Enter the group's name.",
-        );
-    }
+    let (admin_group, users_group) = provider_groups(errors, pf, p);
 
     SsoProvider {
         existing_id,
