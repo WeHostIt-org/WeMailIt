@@ -2482,7 +2482,7 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-admin`     | Signed in with it on and required: Turn Off is disabled; Administration lists people                |
 | `sample`             | The desktop app with its sample mail, past First Time Setup: every pane of the mail window is filled |
 | `mailbox` | Signed in with Mailbox Login: mail (press Sync), contacts and calendars with example data |
-| `mailcow`, `mailcow-view-only` | Signed in as the administrator with Mailcow connected, changes allowed or not |
+| `mailcow`, `mailcow-view-only` | Signed in as the administrator with Mailcow connected, changes allowed or not, and two shared mailboxes |
 | `search-busy`        | Signed in; every search answers `429 mail_busy` (the search error state)                            |
 | `actions-refused`    | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
 | `actions-partial`    | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |

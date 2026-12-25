@@ -33,14 +33,20 @@
   border-top: var(--border-width) solid var(--color-divider);
 }
 
-/* Directly in a card (not a dialog), rows and notes line up with the card's head. */
+/* Directly in a card (not a dialog), rows and notes line up with the card's head: icons
+   under its icon, words under its title. */
 .set-card > .ma-row {
   padding-inline: var(--space-7);
 }
 
+.set-card > .ma-row > .icon:first-child {
+  margin-inline: calc((var(--avatar-md) - var(--icon-md)) / 2);
+}
+
 .set-card > .help {
   margin: var(--space-0);
-  padding: var(--space-6) var(--space-7);
+  padding: var(--space-6) var(--space-7) var(--space-6)
+    calc(var(--space-7) + var(--avatar-md) + var(--space-6));
   border-top: var(--border-width) solid var(--color-divider);
 }
 
@@ -86,4 +92,15 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-4);
+}
+
+/* A phone's cards have no icon column (twostep.css). */
+@media (max-width: 600px) {
+  .set-card > .ma-row > .icon:first-child {
+    display: none;
+  }
+
+  .set-card > .help {
+    padding-left: var(--space-7);
+  }
 }

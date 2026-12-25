@@ -7,6 +7,7 @@ import type { AppProps } from "../App.tsx";
 import {
   FAKE_ADMIN,
   FAKE_MAILBOX,
+  FAKE_USER,
   FakeServer,
   type FakeActionTrouble,
   type FakeOptions,
@@ -121,6 +122,12 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   // Calendar round three: the inbox carries the example invitations.
   clients.calendar.withInvitations = true;
   if (search?.failing) clients.failingSearch = true;
+  // Shared mailboxes: one the administrator opened already, one still to add.
+  if (mailcow) {
+    clients.sharedMailboxes.share("info@example.test", [FAKE_ADMIN.email, FAKE_USER.email]);
+    clients.sharedMailboxes.share("support@example.test", [FAKE_ADMIN.email]);
+    clients.sharedMailboxes.link(FAKE_ADMIN.email, "info@example.test");
+  }
   // Signed in with Mailbox Login: mail, contacts and calendars with something in them.
   if (mode === "mailbox")
     void clients.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
