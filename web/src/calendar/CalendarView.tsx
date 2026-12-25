@@ -2219,7 +2219,10 @@ export function CalendarView({
 
   const inDrawer = !!folderSlot;
   const pane = (
-    <nav className={inDrawer ? "cal-pane in-drawer" : "cal-pane"} aria-label="Calendars And Dates">
+    <nav
+      className={inDrawer ? "cal-pane on-dark in-drawer" : "cal-pane side-pane on-dark"}
+      aria-label="Calendars And Dates"
+    >
       {anyCalendars && (
         <MiniMonth
           month={miniMonth}

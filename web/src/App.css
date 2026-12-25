@@ -1,101 +1,157 @@
 /*
- * App shell: module rail, top bar, status bar and module placeholders.
- * Values come from styles/tokens.css only. Follows design/mockups/main-window.html.
+ * App shell: the side column (brand, New Message, modules), top bar, status bar and module
+ * placeholders. Values come from styles/tokens.css and the theme only. Follows
+ * design/mockups/redesign-directions.html, Night Field.
  */
 
 .app {
   display: grid;
   height: 100vh;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-columns: var(--folders-w) minmax(0, 1fr);
   grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
   grid-template-areas:
-    "rail top"
-    "rail main"
-    "status status";
+    ". top"
+    "main main"
+    ". status";
 }
 
-/* ---------- Module rail ---------- */
+/* The night field: the sign-in page's points, still, behind everything (the page's own
+   background, --field-bg, is under them). */
+.field {
+  --signin-net-line: var(--field-line);
+  --signin-net-dot: var(--field-dot);
+
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-field);
+  width: 100%;
+  height: 100%;
+  opacity: var(--field-opacity);
+  pointer-events: none;
+}
+
+/* The side column's ground, the window's full height, over the field. */
+.app:not([data-layout="two"], [data-layout="phone"])::after,
+.settings-shell--side::after {
+  content: "";
+  position: absolute;
+  z-index: var(--z-field);
+  top: var(--space-0);
+  bottom: var(--space-0);
+  left: var(--space-0);
+  width: var(--folders-w);
+  background: var(--color-side-bg);
+}
+
+/* What stands on the side column is dark in both brightnesses (the theme's .on-dark). */
+.on-dark {
+  color: var(--color-text);
+}
+
+/* A pane that stands under the rail in the side column. */
+.app[data-layout="desktop"] .side-pane {
+  /* The modules' main area starts under the top bar; the rail reaches further down. */
+  margin-top: calc(var(--side-head-h) - var(--topbar-h));
+  padding: var(--space-0) var(--side-gap) var(--space-8);
+  border: var(--space-0);
+  background: none;
+}
+
+/* ---------- The rail: brand, New Message and the modules ---------- */
 .rail {
-  grid-area: rail;
-  background: var(--color-rail-bg);
-  border-right: var(--border-width) solid var(--color-rail-border);
+  grid-column: 1;
+  grid-row: 1;
+  z-index: var(--z-sticky);
+  align-self: start;
+  height: var(--side-head-h);
   display: flex;
   flex-direction: column;
+  gap: var(--side-gap);
+  padding: var(--side-gap);
+}
+
+.side-brand {
+  display: flex;
   align-items: center;
-  padding: var(--space-4) var(--space-0);
-  gap: var(--space-2);
+  flex: none;
+  gap: var(--space-5);
+  height: var(--side-brand-h);
+  padding: var(--space-0) var(--space-2);
+  font-family: var(--font-pixel);
+  font-size: var(--side-brand-size);
+  font-weight: var(--font-weight-regular);
+  font-synthesis: none;
+  white-space: nowrap;
 }
 
-.rail-logo {
-  width: var(--rail-btn);
-  height: var(--rail-btn);
-  display: grid;
-  place-items: center;
-  color: var(--color-rail-brand);
-  margin-bottom: var(--space-4);
+.side-brand .icon {
+  width: var(--side-logo);
+  height: var(--side-logo);
 }
 
-.rail-logo .icon {
-  width: var(--avatar-sm);
-  height: var(--avatar-sm);
+.side-brand__mail {
+  color: var(--color-brand-mail);
+}
+
+.side-brand__it {
+  color: var(--color-brand-it);
+}
+
+.rail .new-msg {
+  flex: none;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  height: var(--side-btn-h);
+  padding: var(--space-0) var(--space-7);
 }
 
 .rail ul {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  justify-content: space-between;
 }
 
-.rail-spacer {
-  flex: 1;
+/* Six modules fit the column at each of its widths. */
+.rail li {
+  flex: 0 1 var(--rail-btn);
+  min-width: var(--space-0);
 }
 
 .rail-btn {
   position: relative;
-  width: var(--rail-btn);
+  width: 100%;
   height: var(--rail-btn);
   display: grid;
   place-items: center;
-  border-radius: var(--radius-md);
-  color: var(--color-rail-icon);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
   transition:
     background var(--transition-fast),
     color var(--transition-fast);
 }
 
+.rail-btn .icon {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
 .rail-btn:hover {
-  background: var(--color-rail-hover-bg);
-  color: var(--color-rail-icon-hover);
+  background: var(--color-side-hover);
+  color: var(--color-text);
 }
 
 .rail-btn[aria-current="page"] {
-  background: var(--color-rail-active-bg);
-  color: var(--color-rail-icon-active);
-}
-
-.rail-btn[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  left: calc(-1 * var(--space-4));
-  top: var(--space-4);
-  bottom: var(--space-4);
-  width: var(--stripe-width);
-  border-radius: var(--radius-pill);
-  background: var(--color-rail-indicator);
+  background: var(--color-side-module);
+  color: var(--color-accent-text);
 }
 
 .rail-badge {
   position: absolute;
   top: var(--space-2);
   right: var(--space-2);
-  min-width: var(--dot-size);
+  width: var(--dot-size);
   height: var(--dot-size);
   border-radius: var(--radius-pill);
-  background: var(--color-rail-indicator);
-}
-
-.rail-btn:focus-visible {
-  outline-color: var(--color-rail-indicator);
+  background: var(--color-action);
 }
 
 /* ---------- Top bar ---------- */
@@ -104,14 +160,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-6);
-  padding: var(--space-0) var(--space-6);
-  background: var(--color-bg-chrome);
-  border-bottom: var(--border-width) solid var(--color-border);
-}
-
-.topbar .new-msg {
-  min-width: calc(var(--folders-w) - var(--space-9));
-  justify-content: center;
+  padding: var(--space-0) var(--space-8);
 }
 
 .topbar .send-receive {
@@ -134,7 +183,7 @@
   gap: var(--space-4);
   height: var(--control-h);
   padding: var(--space-0) var(--space-5);
-  background: var(--color-surface-raised);
+  background: var(--color-field-control);
   border: var(--border-width) solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   color: var(--color-text-faint);
@@ -379,9 +428,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-0) var(--space-6);
-  background: var(--color-bg-chrome);
-  border-top: var(--border-width) solid var(--color-border);
+  padding: var(--space-0) var(--space-8);
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
   white-space: nowrap;
@@ -450,6 +497,28 @@
   overflow-y: auto;
   padding: var(--space-10) var(--space-9);
   color: var(--color-text-muted);
+}
+
+/* Calendar and Contacts: the field and the side column show behind their panes. */
+.app[data-layout="desktop"] :is(.contacts, .calendar) {
+  background: none;
+}
+
+.app[data-layout="desktop"] :is(.contacts, .calendar):not(:has(> .side-pane)) {
+  padding-left: var(--folders-w);
+}
+
+.app[data-layout="desktop"] :is(.c-book, .cal-row):hover {
+  background: var(--color-side-hover);
+}
+
+.app[data-layout="desktop"] .c-book[aria-current="true"] {
+  background: var(--color-side-current);
+  box-shadow: none;
+}
+
+.app[data-layout="desktop"] .workspace-message {
+  margin-left: var(--folders-w);
 }
 
 .module-empty {

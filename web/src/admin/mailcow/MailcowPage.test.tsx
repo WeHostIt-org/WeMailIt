@@ -49,8 +49,15 @@ function mailcowAnswers(fake: FakeServer): string {
   );
 }
 
+/** An open mailbox stands in the list's place: back to the list. */
+function backToList() {
+  const back = screen.queryByRole("button", { name: "Back To Mailboxes" });
+  if (back) fireEvent.click(back);
+}
+
 async function openMailbox(name: string) {
   openTab("Mailboxes");
+  backToList();
   const list = await screen.findByRole("list", { name: "Mailboxes" });
   const words = name.replace(/[()]/g, "\\$&");
   fireEvent.click(within(list).getByRole("button", { name: new RegExp(words) }));
@@ -200,6 +207,7 @@ describe("administration: mailcow, connected", () => {
     const block = screen.getByRole("button", { name: "Block Sign-In" });
     expect(block).toBeDisabled();
     expect(block).toHaveAccessibleDescription(/Changes are switched off/);
+    backToList();
     expect(screen.getByRole("button", { name: "Add Mailbox" })).toBeDisabled();
   });
 
@@ -1024,7 +1032,9 @@ describe("administration: mailcow, code review", () => {
     });
     await openMailbox("Lee Chen");
     expect(screen.getAllByText(/No Limit/).length).toBeGreaterThan(0);
+    backToList();
     expect(screen.getByText(/2 more mailboxes in Mailcow are not shown/)).toBeVisible();
+    await openMailbox("Lee Chen");
     const withdraw = screen.getByRole("button", { name: "Withdraw Link" });
     expect(withdraw).toBeDisabled();
     expect(withdraw).toHaveAccessibleDescription(/recovery sign-in/);
@@ -1073,11 +1083,13 @@ describe("administration: mailcow, Link To Me", () => {
     expect(app).toMatchObject({ active: true, protocols: ["imap", "smtp", "dav", "sieve"] });
 
     // The filter shows it alone.
+    backToList();
     fireEvent.click(screen.getByRole("button", { name: "Linked To You" }));
     expect(
       within(screen.getByRole("list", { name: "Mailboxes" })).getAllByRole("button"),
     ).toHaveLength(1);
 
+    await openMailbox("Info (Shared)");
     fireEvent.click(within(access()).getByRole("button", { name: "Unlink" }));
     const unlink = await screen.findByRole("dialog", {
       name: "Unlink info@example.test From You?",

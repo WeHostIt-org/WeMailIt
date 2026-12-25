@@ -423,16 +423,75 @@ body:has(.settings-shell) {
   display: grid;
   grid-template-rows: var(--topbar-h) minmax(0, 1fr);
   height: 100vh;
-  background: var(--color-bg-app);
+}
+
+/* A wide window: brand, Back To Mail and the navigation in the side column. */
+.settings-shell--side {
+  grid-template-columns: var(--folders-w) minmax(0, 1fr);
+}
+
+.settings-shell--side > :is(.settings-bar, .settings-page) {
+  grid-column: 2;
+}
+
+.settings-shell--side .admin-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-side {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--side-gap);
+  min-height: var(--space-0);
+  overflow-y: auto;
+  padding: var(--side-gap);
+}
+
+.settings-side > .btn {
+  flex: none;
+  justify-content: flex-start;
+}
+
+.settings-side .admin-nav {
+  position: static;
+}
+
+.settings-side .admin-nav .sub-head {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-normal);
+  text-transform: none;
+  color: var(--color-text-muted);
+}
+
+.settings-side .admin-nav .menu-item {
+  height: auto;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-md);
+}
+
+.settings-side .admin-nav .menu-item:hover {
+  background: var(--color-side-hover);
+}
+
+.settings-side .admin-nav .menu-item[aria-current="page"] {
+  background: var(--color-side-current);
+  box-shadow: none;
+  color: var(--color-text);
+}
+
+.settings-side .admin-nav .menu-item[aria-current="page"] svg.icon {
+  color: var(--color-text);
 }
 
 .settings-bar {
   display: flex;
   align-items: center;
   gap: var(--space-6);
-  padding: var(--space-0) var(--space-6);
-  background: var(--color-bg-chrome);
-  border-bottom: var(--border-width) solid var(--color-border);
+  padding: var(--space-0) var(--space-10);
 }
 
 .settings-sep {
@@ -454,7 +513,7 @@ body:has(.settings-shell) {
 .settings-page {
   overflow-y: auto;
   min-height: 0;
-  padding: var(--space-9) var(--space-10) var(--space-10);
+  padding: var(--space-4) var(--space-10) var(--space-10);
 }
 
 .page-inner {
@@ -479,8 +538,10 @@ body:has(.settings-shell) {
 
 .page-title {
   margin: var(--space-0);
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-headline);
+  font-weight: var(--font-weight-light);
+  line-height: var(--line-height-headline);
+  letter-spacing: var(--letter-spacing-headline);
 }
 
 .page-title:focus {
@@ -511,7 +572,7 @@ body:has(.settings-shell) {
 
 .set-card {
   background: var(--color-surface);
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid transparent;
   border-radius: var(--radius-lg);
   min-width: 0;
 }

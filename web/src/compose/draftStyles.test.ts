@@ -4,10 +4,11 @@
 import { describe, expect, it } from "vitest";
 
 import mailCss from "../mail/mail.css?raw";
+import themeCss from "../styles/themes/night-field.css?raw";
 import tokensCss from "../styles/tokens.css?raw";
 import composerCss from "./composer.css?raw";
 
-const defined = new Set([...tokensCss.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+const defined = new Set([...(tokensCss + themeCss).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
 
 /** The declarations of `selector` (its first rule). */
 function rule(css: string, selector: string): string {

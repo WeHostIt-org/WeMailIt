@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>WeMailIt · Redesign Directions Mockup</title>
+<meta name="claude:search" content="Seven clickable design directions for the WeMailIt email client: Night Field, Magenta Post, Pixel Depot, Letter Room, Route Lines, Sorting Room and Graphite Workspace. Compare them side by side, then open one to see its mail window and its Mailcow administration page in dark and light.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&family=Figtree:wght@400..700&family=Lexend:wght@300..700&family=Newsreader:opsz,wght@6..72,400..700&family=Overpass:wght@400..900&family=Pixelify+Sans:wght@400..700&family=Press+Start+2P&family=Red+Hat+Text:wght@400..700&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:#1b1d20;color:#eef0f2;font:15px/1.5 Figtree,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+/* mockup frame */
+.mock{flex:none;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;padding:9px 16px;background:#1b1d20;border-bottom:1px solid #363a40}
+.mock .g{display:flex;gap:2px;flex-wrap:wrap}
+.mock button{border:0;background:none;color:#c5cad0;padding:7px 11px;border-radius:7px;cursor:pointer;font-size:14px;font-weight:500;white-space:nowrap}
+.mock button:hover{background:#2b2f34;color:#fff}
+.mock button[aria-pressed=true]{background:#f3f4f5;color:#15171a;font-weight:600}
+.mock .sp{flex:1}
+#stage{flex:1;position:relative;overflow:hidden}
+#stage.actual{overflow:auto}
+#fit{position:absolute;left:0;top:0;transform-origin:0 0}
+/* compare */
+#cmp{height:100%;overflow:auto;padding:30px clamp(16px,3vw,48px) 60px}
+#cmp>h1{font-size:34px;line-height:1.12;letter-spacing:-.02em;margin:0 0 8px;text-wrap:balance}
+#cmp>p{margin:0 0 30px;max-width:68ch;color:#c5cad0}
+.cg{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,520px),1fr));gap:44px 34px}
+.cc>h2{font-size:23px;margin:16px 0 0;letter-spacing:-.01em;color:#fff}
+.cc>p{margin:5px 0;color:#d5d9dd;max-width:64ch}.cc>.fr{color:#a9b0b8;margin-top:1px}.cc>p b{color:#fff;font-weight:600}
+.th{display:block;width:100%;padding:0;border:0;border-radius:10px;overflow:hidden;position:relative;cursor:pointer;aspect-ratio:1440/900;background:#000;outline:1px solid #43484f}
+.th:hover{outline:2px solid #fff}.th>div{position:absolute;left:0;top:0;transform-origin:0 0;width:1440px;height:900px;pointer-events:none}
+:focus-visible{outline:2px solid var(--foc,#fff);outline-offset:2px}
+
+/* shared app parts */
+.app{--k6:var(--mut);position:relative;isolation:isolate;display:grid;width:100%;height:100%;overflow:hidden;text-align:left;background:var(--bg);color:var(--ink);font:14px/1.45 var(--ui);--foc:var(--accT);scrollbar-color:var(--ctl) transparent;scrollbar-width:thin;caret-color:var(--accT)}
+.app ::selection{background:var(--acc);color:var(--onacc)}
+.app[data-t=light]{--k1:#00697b;--k2:#1a6536;--k3:#a5007f;--k4:#7a4d00;--k5:#5a3aa0;--good:#176535;--warn:#7a4d00;--bad:#a42d28;color-scheme:light}
+.app[data-t=dark]{--k1:#5fe0f4;--k2:#79dfa0;--k3:#ff93dc;--k4:#ffd07a;--k5:#cdb8ff;--good:#79dfa0;--warn:#ffd07a;--bad:#ff9f9b;color-scheme:dark}
+.app .k1{--c:var(--k1)}.app .k2{--c:var(--k2)}.app .k3{--c:var(--k3)}.app .k4{--c:var(--k4)}.app .k5{--c:var(--k5)}.app .k6{--c:var(--k6)}
+.app button{cursor:pointer}
+.app h1,.app h2,.app h3,.app p,.app ul,.app dl,.app dd{margin:0;padding:0}.app ul{list-style:none}
+.app small{font-size:13px;color:var(--mut)}.app strong{font-weight:600}
+.app code{font:600 .92em "Cascadia Code",Consolas,monospace;background:var(--pan2);padding:2px 6px;border-radius:4px}
+.app time{color:var(--mut);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.ic.s{width:15px;height:15px}
+.flg{color:var(--warn)}.mu{color:var(--mut)}
+.app .sp{flex:1}
+.logo{width:34px;height:34px;flex:none;shape-rendering:crispEdges}
+.br{display:flex;align-items:center;gap:10px}
+.wm{font:400 14px/1.5 "Press Start 2P",monospace;white-space:nowrap}.wm i{font-style:normal;color:var(--w1)}.wm b{font-weight:400;color:var(--w2)}
+.btn{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 13px;border:1px solid var(--ctl);border-radius:var(--r);background:transparent;font-weight:550;white-space:nowrap;transition:background .14s ease-out,transform .1s ease-out}
+.btn:hover{background:var(--hov)}.btn:active{transform:translateY(1px)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--onacc);font-weight:650}.btn.pri:hover{background:var(--accH)}
+.ib{display:inline-grid;place-items:center;width:36px;height:36px;border:0;background:none;border-radius:var(--r);color:var(--mut)}.ib:hover{background:var(--hov);color:var(--ink)}
+.search{display:flex;align-items:center;gap:9px;height:38px;padding:0 11px;border:1px solid var(--ctl);border-radius:var(--r);background:var(--fld);color:var(--mut)}
+.search input{flex:1;border:0;background:none;outline:0;color:var(--ink);width:100%}.search:focus-within{outline:2px solid var(--foc)}
+.app input::placeholder{color:var(--mut);opacity:1}
+kbd{font:12px var(--ui);color:var(--mut);white-space:nowrap}
+.av{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:var(--ra,50%);background:color-mix(in srgb,var(--c) 20%,var(--pan));color:var(--c);font-size:13px;font-weight:650;flex:none}.av.xl{width:68px;height:68px;font-size:22px}
+.tag{display:inline-block;padding:2px 9px;border-radius:var(--rt,6px);background:color-mix(in srgb,var(--c) 16%,var(--pan));color:var(--c);font-size:13px;font-weight:550;white-space:nowrap}
+.chips{display:flex;gap:6px}.chip{height:32px;padding:0 13px;border:1px solid var(--ctl);border-radius:var(--rc,99px);background:none;font-size:13.5px}.chip:hover{background:var(--hov)}.chip.on{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:600}
+.md,.fd{display:flex;align-items:center;gap:10px;border:0;background:none;border-radius:var(--r);text-align:left;white-space:nowrap}
+.fd{width:100%;min-height:31px;padding:4px 10px;color:var(--sideT,var(--ink))}.fd span{flex:1;overflow:hidden;text-overflow:ellipsis}.fd em{font-style:normal;font-size:13px;font-variant-numeric:tabular-nums;color:var(--sideM,var(--mut))}
+.fd .ic{color:var(--sideM,var(--mut))}.fd:hover{background:var(--sideH,var(--hov))}.fd.on{background:var(--sideS);color:var(--sideST);font-weight:600}.fd.on .ic,.fd.on em{color:inherit}.fd.sub{padding-left:26px}
+.fd em.held{color:var(--sideW,var(--warn));font-weight:600}.dot{width:9px;height:9px;border-radius:50%;background:var(--c);margin:0 5px}
+.fds{overflow:auto;flex:1}.fds h3{font-size:13px;font-weight:600;color:var(--sideM,var(--mut));margin:17px 10px 5px;overflow:hidden;text-overflow:ellipsis}.fds h3:first-child{margin-top:4px}
+.side,.list,.read,.adm,.ctx,.board,.work{display:flex;flex-direction:column;overflow:hidden}
+.wide{width:100%;justify-content:center;height:42px;flex:none}
+.rows,.scroll{overflow:auto;flex:1}
+.row{display:flex;gap:12px;width:100%;border:0;background:none;text-align:left;padding:11px 16px;position:relative}
+.row:hover{background:var(--hov)}.row.on{background:var(--sel)}
+.rw{flex:1;display:block}.r1,.r3{display:flex;align-items:center;gap:7px}.r1 strong{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.r1 em{font-style:normal;font-size:12.5px;color:var(--mut);border:1px solid var(--line);border-radius:9px;padding:0 6px;line-height:17px}.r1 time{margin-left:auto}
+.r2{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}.r3{color:var(--mut);font-size:13.5px}.r3>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.un strong,.row.un .r2{font-weight:680}.row.un time{color:var(--un);font-weight:650}
+.rows h2{font-size:13px;font-weight:600;color:var(--mut);padding:16px 16px 6px}
+.tools{display:flex;align-items:center;gap:6px;flex:none}
+.psub{display:flex;align-items:center;gap:10px;color:var(--mut)}
+.msg{display:grid;grid-template-columns:auto 1fr auto;gap:2px 13px;align-items:center}.mh strong{display:block;line-height:1.3}.to,.line{color:var(--mut);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mb{grid-column:2/4;font-size:var(--rs,15.5px);line-height:1.62;max-width:70ch;padding-top:9px}.app .mb p{margin:0 0 12px;text-wrap:pretty}
+.files{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}.file{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 8px;border:1px solid var(--ctl);border-radius:var(--r);background:none;text-align:left;font:13.5px/1.3 var(--ui)}.file:hover{background:var(--hov)}.file b{display:grid;place-items:center;width:38px;height:38px;border-radius:calc(var(--r)*.7);background:var(--pan2);font-size:12px;font-weight:700}.file small{display:block}
+.reply{display:flex;align-items:center;gap:4px;flex:none;border:1px solid var(--ctl);border-radius:var(--r);background:var(--fld);padding:5px 5px 5px 15px}.reply input{flex:1;border:0;background:none;outline:0;height:36px}.reply:focus-within{outline:2px solid var(--foc)}
+.who{text-align:center;display:grid;justify-items:center;gap:2px}.who strong{font-size:17px;margin-top:8px}.who>span:not(.av){color:var(--mut)}.wb{display:flex;gap:4px;margin-top:6px}
+.ctx h3{font-size:14px;font-weight:600;margin:24px 0 8px}.ag li{display:grid;grid-template-columns:42px 1fr;gap:12px;padding:7px 0;align-items:center}.ag .d{font-size:13px;color:var(--mut);line-height:1.15}.ag .d b{display:block;font-size:20px;color:var(--ink);font-weight:600}.ag strong,.ag small{display:block;line-height:1.35}
+.rc li{display:flex;justify-content:space-between;gap:10px;padding:5px 0}
+.st{display:inline-flex;align-items:center;gap:7px;font-weight:550;white-space:nowrap;vertical-align:middle}.st.good{color:var(--good)}.st.warn{color:var(--warn)}.st.bad{color:var(--bad)}.st.mut{color:var(--mut)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);flex:none}.tabs button{border:0;background:none;padding:10px 0 11px;color:var(--mut);white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}.tabs button:hover{color:var(--ink)}.tabs [aria-selected=true]{color:var(--accT);border-color:var(--accT);font-weight:600}.tabs em{font-style:normal;font-size:12.5px;margin-left:7px;padding:1px 7px;border-radius:9px;background:var(--pan2);color:var(--ink)}
+.adm header{display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap}.ast{display:flex;gap:16px;align-items:center;padding-bottom:5px}
+.atools{display:flex;gap:9px;align-items:center;flex:none}.atools .search{width:260px;height:36px}.atools select{height:36px;padding:0 10px;border:1px solid var(--ctl);border-radius:var(--r);background:var(--fld)}
+.tw{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}thead th{text-align:left;font-weight:500;color:var(--mut);font-size:13px;padding:9px 14px;white-space:nowrap}
+tbody th{text-align:left;font-weight:600}tbody td,tbody th{padding:0 14px;height:48px;border-top:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}tbody th small{font-weight:400}tbody tr:hover{background:var(--hov)}tbody tr.on{background:var(--sel)}td.act{width:1%;padding:0 6px}
+.mbx{display:flex;align-items:center;gap:11px}
+.mt{display:inline-block;vertical-align:middle;width:96px;height:7px;border-radius:9px;background:var(--trk);margin-right:10px;overflow:hidden}.mt i{display:block;height:100%;background:var(--accT);border-radius:9px}.mt.hi i{background:var(--warn)}
+.needs li{display:flex;align-items:center;gap:13px;padding:13px 0}.needs li>.ic{color:var(--warn);width:21px;height:21px}.needs li>span{flex:1}.needs strong,.needs small{display:block}
+.blocks{display:inline-flex;gap:2px;vertical-align:middle;margin-right:10px}.blocks i{width:9px;height:13px;background:var(--trk)}.blocks i.f{background:var(--accT)}.blocks.hi i.f{background:var(--warn)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.th>button{position:absolute;inset:0;border:0;background:none;cursor:pointer}
+
+/* 1 Night Field */
+.sky{--ui:Lexend,"Segoe UI",sans-serif}
+.d-sky{--r:8px;--ui:Lexend,"Segoe UI",sans-serif;font-weight:300;grid-template-columns:236px 392px minmax(0,1fr) 296px;--acc:#00cbea;--accH:#52def2;--onacc:#07181d}
+.d-sky[data-t=dark]{--bg:#12161a;--pan:#1a1f24;--pan2:#272e35;--fld:#12161acc;--ink:#f3f5f7;--mut:#aeb8c3;--line:#2c343b;--ctl:#5e6974;--accT:#2ad6f0;--sel:#1c3a45;--hov:#ffffff0f;--un:#2ad6f0;--trk:#38424b;--w1:#00cbea;--w2:#f331c5;--sky:#c6d0da}
+.d-sky[data-t=light]{--bg:#e6ebef;--pan:#fff;--pan2:#e9eef2;--fld:#ffffffcc;--ink:#172027;--mut:#4d5a66;--line:#d5dce2;--ctl:#83909c;--accT:#00697b;--sel:#fff;--hov:#ffffff8c;--un:#00697b;--trk:#cdd6dd;--w1:#00cbea;--w2:#f331c5;--sky:#65737f}
+.d-sky{background:radial-gradient(ellipse at 38% 30%,color-mix(in srgb,var(--bg) 88%,#8fb0c4),var(--bg) 62%)}
+.d-sky .sky{position:absolute;inset:0;width:100%;height:100%;z-index:-1;stroke:var(--sky);fill:var(--sky);opacity:.28;stroke-width:.7}.d-sky .sky circle{stroke:none}
+.d-sky .side{--mut:#aeb8c3;--ink:#f3f5f7;--hov:#ffffff14;--sideS:#ffffff1c;--sideST:#fff;--sideW:#ffd07a;--ctl:#5e6974;color:#f3f5f7;padding:20px 14px 14px;gap:14px;background:#12161ae0}
+.d-sky[data-t=light] .side{background:#171c21}
+.d-sky .br{padding:0 4px 2px}.d-sky .logo{--bx-o:#000;filter:drop-shadow(0 3px 5px #0006)}
+.d-sky .btn.wide{justify-content:space-between;flex-direction:row-reverse;padding:0 15px;height:44px}
+.d-sky .side .mods{display:flex;justify-content:space-between}.d-sky .side .md{padding:9px;color:#aeb8c3}.d-sky .side .md span{display:none}.d-sky .side .md.on{background:#0f3640;color:#2ad6f0}.d-sky .side .md:hover{color:#fff}
+.d-sky .list{padding-top:26px}.d-sky .list header{padding:0 20px 8px}
+.d-sky .list h1,.d-sky .adm h1{font-size:36px;font-weight:300;line-height:1.14;letter-spacing:-.035em}.d-sky header h1 span{display:block;color:var(--mut)}.d-sky .chips{margin-top:16px}
+.d-sky .rows{padding:0 10px 14px}.d-sky .row{border-radius:12px;padding:11px 12px}.d-sky .rows h2{padding:16px 12px 6px;font-weight:400}.d-sky .row strong{font-weight:400}.d-sky .row.un strong,.d-sky .row.un .r2{font-weight:600}
+.d-sky .read{background:var(--pan);border-radius:20px 20px 0 0;margin-top:14px}
+.d-sky .tools{padding:12px 22px 0}.d-sky .tools .btn{border-color:transparent;padding:0 10px}
+.d-sky .read .scroll{padding:20px 32px 20px}.d-sky .read h1{font-size:29px;font-weight:400;line-height:1.2;letter-spacing:-.025em;margin-bottom:10px;text-wrap:balance}
+.d-sky .msg{padding:22px 0 8px}.d-sky .msg+.msg{border-top:1px solid var(--line)}.d-sky .msg.short{padding-bottom:20px}.d-sky .reply{margin:0 24px 20px}
+.d-sky .ctx{padding:18px 22px;overflow:auto}.d-sky .ctx .top{display:flex;gap:10px;align-items:center}.d-sky .ctx .search{flex:1}.d-sky .ctx kbd{display:none}.d-sky .who{margin-top:26px}
+.cst{width:100%;margin-top:16px;overflow:visible}.cst path{stroke:var(--mut);stroke-width:1.2;fill:none}.cst circle{fill:color-mix(in srgb,var(--c,var(--mut)) 22%,var(--pan));stroke:var(--c,var(--mut));stroke-width:1.5}.cst .you{fill:var(--acc);stroke:var(--acc)}.cst text{text-anchor:middle;font:500 14px var(--ui);fill:var(--ink)}.cst .you~text:nth-of-type(3){fill:#07181d}.cst .nm{font-size:13px;font-weight:300}.cst .gh{fill:var(--mut)}
+.d-sky.v-admin{grid-template-columns:236px minmax(0,1fr)}.d-sky .adm{padding:28px 34px;gap:18px;overflow:auto}.d-sky .adm header{justify-content:space-between;align-items:center}
+.flow{display:flex;align-items:center}.flow div{display:grid;justify-items:center;padding:14px 18px;min-width:138px;border:1px solid var(--ctl);border-radius:11px;background:var(--pan)}.flow .mid{border-color:var(--accT)}.flow b{font-weight:500;margin-top:6px}.flow i{width:38px;height:1px;background:var(--ctl)}
+.d-sky .cols{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:30px;align-items:start}.d-sky .cols>section{background:var(--pan);border-radius:16px;padding:16px 8px 8px}.d-sky .atools{padding:0 8px 10px}.d-sky .atools select[aria-label=Domain]{display:none}.d-sky .cols h2{font-size:21px;font-weight:400;letter-spacing:-.02em;margin-top:12px}.d-sky .needs li{flex-wrap:wrap}.d-sky .needs .btn{margin-left:34px}
+
+/* 2 Magenta Post */
+.d-post{--r:3px;--ra:3px;--rt:3px;--rc:3px;--ui:Archivo,"Segoe UI",sans-serif;grid-template:66px minmax(0,1fr)/226px 452px minmax(0,1fr);--sh:#a8007f}
+.d-post[data-t=light]{--bg:#fff;--pan:#fff;--pan2:#f3e6ef;--fld:#fff;--ink:#1c0716;--mut:#6a4c61;--line:#ead7e4;--ctl:#a98a9f;--acc:#1c0716;--accH:#43143a;--onacc:#fff;--accT:#a8007f;--sel:#ffe3f6;--hov:#fdf1f9;--un:#a8007f;--trk:#ead7e4;--sh:#b00089;--sh2:#8e006e;--new:#00cbea}
+.d-post[data-t=dark]{--bg:#1c0a17;--pan:#1c0a17;--pan2:#3a1a30;--fld:#270f20;--ink:#fff2fb;--mut:#d3afc7;--line:#3d1e33;--ctl:#8d6580;--acc:#ff5fd3;--accH:#ff8ce0;--onacc:#2a0420;--accT:#ff8ce0;--sel:#4a0f3b;--hov:#2e1226;--un:#5fe6fa;--trk:#4d2a41;--sh:#83006a;--sh2:#650052;--new:#00cbea}
+.d-post .bar{grid-column:1/-1;display:flex;align-items:center;gap:18px;padding:0 20px 0 16px;background:var(--sh);color:#fff;--fld:#ffffff1f;--ctl:#ffffff80;--mut:#ffe0f5;--ink:#fff;--foc:#fff}
+.d-post .br{width:206px}.d-post{--w1:#7df0ff;--w2:#fff}.d-post .bar .search{margin-left:auto;width:290px}
+.d-post .mods{display:flex;align-self:stretch}.d-post .md{padding:0 15px;border-radius:0;font-weight:600;color:#fff}.d-post .md .ic{display:none}.d-post .md:hover{background:var(--sh2)}.d-post .md.on{background:var(--bg);color:var(--accT)}
+.d-post[data-t] .bar .md.on{color:light-dark(#a8007f,#ff8ce0)}.d-post .me{background:#fff;color:#83006a}
+.d-post .side{background:var(--sh);color:#fff;padding:8px 12px 14px;gap:14px;--sideT:#fff;--sideM:#ffd9f2;--sideH:var(--sh2);--sideS:#fff;--sideST:#83006a;--sideW:#fff;--foc:#fff}.d-post .side .btn.pri{background:var(--new);border-color:var(--new);color:#07181d;height:46px;font-size:15px}.d-post .side .btn.pri:hover{background:#6be8f9}.d-post .sync{color:#fff;padding:0 10px}
+.d-post h1{font-weight:850;font-stretch:88%;letter-spacing:-.025em;line-height:1.05}
+.d-post .list{border-right:1px solid var(--line)}.d-post .list header{display:flex;align-items:center;justify-content:space-between;padding:18px 16px 14px 20px}.d-post .list h1{font-size:28px;white-space:nowrap}.d-post .list .chip{padding:0 9px;border:0}.d-post .chips{gap:0}.d-post .chip:last-child{display:none}
+.day{display:grid;grid-template-columns:84px minmax(0,1fr);border-top:3px solid var(--ink)}.num{position:sticky;top:0;align-self:start;padding:8px 0 0 20px;font-weight:700;font-size:15px}.num b{display:block;font-size:56px;line-height:.92;font-weight:850;font-stretch:75%;letter-spacing:-.04em;color:var(--accT)}
+.d-post .row{padding:11px 16px 12px 12px}.d-post .row+.row{border-top:1px solid var(--line)}.d-post .row.un::before{content:"";width:10px;height:10px;background:var(--new);position:absolute;left:-7px;top:17px}.d-post .row.un strong{font-weight:800}
+.d-post .read .scroll{padding:30px 40px}.d-post .read h1{font-size:38px;max-width:20ch;text-wrap:balance}
+.ppl{display:flex;align-items:center;gap:13px;margin:20px 0 18px}.ppl span strong,.ppl span small{display:block}.ppl .av{width:44px;height:44px;font-size:16px}.ppl .tag{margin-left:auto}
+.d-post .tools{border-block:1px solid var(--line);padding:7px 0}.d-post .tools .btn{border:0;padding:0 10px}.d-post .msg{padding:20px 0 6px}.d-post .msg+.msg{border-top:1px solid var(--line)}.d-post .msg.short{padding-bottom:18px}.d-post .reply{margin:0 40px 22px;border:2px solid var(--ink)}
+.d-post.v-admin{grid-template-columns:226px minmax(0,1fr)}.d-post .adm{overflow:auto;padding:28px 38px;gap:18px}.d-post .adm h1{font-size:46px}
+.big{display:grid;grid-template-columns:repeat(4,auto);flex:none}.big>div{display:flex;align-items:center;gap:13px;padding:16px 22px;background:var(--pan2);font-weight:700;line-height:1.25}.big b{font-size:60px;font-weight:850;font-stretch:75%;line-height:.9;letter-spacing:-.03em}.app .big small{display:block;font-weight:500}.big .hot{background:var(--sh);color:#fff}.app .big .hot small{color:#ffe0f5}.big .hot+.hot{background:var(--sh2)}
+.d-post tbody th{font-weight:750}.d-post thead th{border-bottom:3px solid var(--ink);color:var(--ink);font-weight:700}.d-post tbody tr:first-child>*{border:0}.d-post .mt,.d-post .mt i{border-radius:0;height:9px}
+
+/* 3 Pixel Depot */
+.d-pixel{--r:0px;--ra:0;--rt:0;--rc:0;--ui:"Red Hat Text","Segoe UI",sans-serif;--px:"Pixelify Sans","Red Hat Text",sans-serif;grid-template-columns:92px 220px 420px minmax(0,1fr);--w1:#00cbea;--w2:#f331c5;--acc:#f331c5;--accH:#ff62d6;--onacc:#1d0017}
+.d-pixel[data-t=dark]{--bg:#16131c;--pan:#211d2a;--pan2:#312b3d;--fld:#16131c;--ink:#f8f4ff;--mut:#b9b0c8;--line:#352f42;--ctl:#6f6684;--accT:#ff7fdd;--sel:#4b1843;--hov:#2a2535;--un:#53e2f6;--trk:#433c52;--deep:#0b090f;--edge:#8d0b70;--sideS:#4b1843;--sideST:#fff}
+.d-pixel[data-t=light]{--bg:#ddd6ea;--pan:#fbf9ff;--pan2:#e8e2f3;--fld:#fff;--ink:#1b1428;--mut:#5c5170;--line:#d8d0e6;--ctl:#8f84a5;--accT:#a5007f;--sel:#ffd3f3;--hov:#efeaf8;--un:#006a7c;--trk:#cbc1dc;--deep:#241b36;--edge:#96107a;--sideS:#fbf9ff;--sideST:#8a006a}
+.d-pixel h1{font-family:var(--px);font-weight:600;letter-spacing:0;line-height:1.08}
+.d-pixel .btn,.d-pixel .chip,.d-pixel .file,.d-pixel .search,.d-pixel .reply,.d-pixel .cnt,.d-pixel .tag,.d-pixel .av,.d-pixel .atools select{clip-path:polygon(0 4px,4px 4px,4px 0,calc(100% - 4px) 0,calc(100% - 4px) 4px,100% 4px,100% calc(100% - 4px),calc(100% - 4px) calc(100% - 4px),calc(100% - 4px) 100%,4px 100%,4px calc(100% - 4px),0 calc(100% - 4px))}
+.d-pixel .btn{border:0;background:var(--pan2);box-shadow:inset 0 -4px 0 color-mix(in srgb,var(--ink) 20%,transparent);padding-bottom:4px;height:40px}.d-pixel .btn:hover{background:var(--trk)}.d-pixel .btn:active{box-shadow:none;padding-bottom:0}
+.d-pixel .btn.pri{background:var(--acc);box-shadow:inset 0 -4px 0 var(--edge)}.d-pixel .btn.pri:hover{background:var(--accH)}.d-pixel .btn.wide{height:48px;font-family:var(--px);font-size:18px;font-weight:600}
+.d-pixel .rail{background:var(--deep);color:#cfc5e0;display:flex;flex-direction:column;align-items:center;padding:16px 0 12px;gap:4px}.d-pixel .rail .logo{width:58px;height:58px;margin-bottom:12px;--bx-o:#000}.d-pixel .md{flex-direction:column;gap:4px;width:76px;padding:9px 0;font-size:13px;color:#cfc5e0}.d-pixel .md .ic{width:22px;height:22px}.d-pixel .md:hover{background:#ffffff14}.d-pixel .md.on{background:#00cbea;color:#07181d;font-weight:650}
+.d-pixel .side{padding:16px 12px;gap:14px;background:var(--bg)}.cap{padding:4px 10px;display:grid;gap:5px}.cap .blocks i{width:16px;height:16px}
+.d-pixel .list{background:var(--bg)}.d-pixel .list header{display:flex;align-items:center;gap:12px;padding:18px 14px 6px 6px}.d-pixel .list h1{font-size:32px}.cnt{font-style:normal;background:#00cbea;color:#07181d;font-weight:700;font-size:13px;padding:3px 10px}
+.d-pixel .rows{padding:0 12px 14px 0}.d-pixel .rows h2{padding:12px 6px 7px;font:500 17px var(--px);color:var(--mut)}
+.d-pixel .row{background:var(--pan);margin-bottom:5px;padding:9px 14px 9px 10px;align-items:center}.d-pixel .row:hover{background:var(--hov)}.d-pixel .row.on{background:var(--sel)}.d-pixel .row:not(.un):not(.on){background:color-mix(in srgb,var(--pan) 55%,var(--bg))}
+.pbox{width:54px;height:54px;flex:none;shape-rendering:crispEdges}.pbox.xl{width:84px;height:84px}
+.pbox.un{--b1:var(--fill);--b2:color-mix(in srgb,var(--fill) 60%,#000);--b3:#fff;--o:#0b090f}.pbox.rd{--b1:transparent;--b2:transparent;--b3:transparent;--o:var(--ctl)}
+.pbox.k1{--fill:#00cbea}.pbox.k2{--fill:#35c46f}.pbox.k3{--fill:#f331c5}.pbox.k4{--fill:#ffab2e}.pbox.k5{--fill:#9a74ff}.pbox.k6{--fill:#a79fb6}
+.d-pixel .read{background:var(--pan)}.d-pixel .topb,.d-route .topb{display:flex;align-items:center;gap:14px;padding:14px 26px;flex:none}.topb .search{flex:1;max-width:360px}.topb .sync{margin-left:auto}
+.d-pixel .read .scroll{padding:8px 30px 20px}.ttl{display:flex;gap:18px;align-items:center;margin-bottom:16px}.d-pixel .read h1{font-size:33px;margin-bottom:8px;text-wrap:balance}.d-pixel .msg{padding:18px 0 6px}.d-pixel .tools+.msg{margin-top:8px}.d-pixel .msg+.msg{border-top:2px dashed var(--line)}.d-pixel .msg.short{padding-bottom:18px}
+.d-pixel .reply,.d-pixel .search{border:0;background:var(--pan2)}.d-pixel .file{border:0;background:var(--pan2)}.d-pixel .file b{background:var(--pan)}.d-pixel .reply{margin:0 28px 20px;padding:6px 6px 6px 16px}
+.d-pixel.v-admin{grid-template-columns:92px 220px minmax(0,1fr)}.d-pixel .adm{background:var(--pan);padding:26px 34px;gap:18px;overflow:auto}.d-pixel .adm h1{font-size:44px}
+.d-pixel .needs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.d-pixel .needs li{background:var(--pan2);padding:14px 16px;flex-wrap:wrap}.d-pixel .needs li .btn{background:var(--pan);margin-left:34px}.d-pixel tbody td,.d-pixel tbody th{height:54px}.d-pixel table .pbox{width:42px;height:42px}
+
+/* 4 Letter Room */
+.d-letter{--r:9px;--ui:Figtree,"Segoe UI",sans-serif;--se:Newsreader,Georgia,serif;--rs:18.5px;grid-template:64px minmax(0,1fr)/64px 366px minmax(0,1fr);--w1:#9fe8cd;--w2:#ffb7cd}
+.d-letter[data-t=light]{--bg:#e8efeb;--pan:#fff;--pan2:#e3ece7;--fld:#fff;--ink:#10261d;--mut:#4c6358;--line:#d6e1db;--ctl:#82998e;--acc:#0f3d2c;--accH:#1a5840;--onacc:#fff;--accT:#0f5a3e;--sel:#fff;--hov:#f3f7f5;--un:#a3254f;--trk:#cfddd5;--sh:#0f3d2c}
+.d-letter[data-t=dark]{--bg:#0f1f18;--pan:#172b22;--pan2:#234034;--fld:#0f1f18;--ink:#edf6f1;--mut:#a8c2b5;--line:#274437;--ctl:#64877a;--acc:#ffb7cd;--accH:#ffd0de;--onacc:#3a0a1c;--accT:#9fe8cd;--sel:#25473a;--hov:#1b3329;--un:#ffb7cd;--trk:#345748;--sh:#0a1711}
+.d-letter .bar{grid-column:1/-1;background:var(--sh);color:#fff;display:flex;align-items:center;gap:16px;padding:0 20px 0 15px;--mut:#c4dcd1;--ink:#fff;--ctl:#5d8573;--fld:#ffffff14;--hov:#ffffff1a;--foc:#ffb7cd}.d-letter .bar .btn.pri{background:#ffb7cd;border-color:#ffb7cd;color:#3a0a1c}.d-letter .bar .btn.pri:hover{background:#ffd0de}
+.pick{display:flex;align-items:center;gap:10px;height:40px;padding:0 13px;border:1px solid var(--ctl);border-radius:var(--r);background:none;font-weight:600;white-space:nowrap}.pick:hover{background:var(--hov)}
+.d-letter .pick{margin-left:10px}.fav{display:flex;gap:2px}.fav button{border:0;background:none;padding:8px 11px;border-radius:8px;color:#e4f1eb;white-space:nowrap}.fav button:hover{background:#ffffff1a}.fav em{font-style:normal;color:#ffb7cd;margin-left:6px;font-weight:650}.d-letter .bar .search{width:230px}.d-letter .bar kbd{display:none}
+.d-letter .rail{background:var(--sh);display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0 14px}.d-letter .rail .md{padding:12px;color:#c4dcd1}.d-letter .rail .md span{display:none}.d-letter .rail .md:hover{background:#ffffff1a}.d-letter .rail .md.on{background:#ffb7cd;color:#3a0a1c}
+.d-letter .list{background:var(--bg)}.d-letter .rows{padding:6px 12px 16px}.d-letter .rows h2{font:500 19px var(--se);color:var(--ink);padding:16px 10px 6px}.d-letter .row{border-radius:11px;padding:10px 12px 11px 24px}.d-letter .row .r2{font:500 17px/1.32 var(--se)}.d-letter .row strong{color:var(--mut)}.d-letter .row.un .r2{font-weight:650}.d-letter .row.un strong{color:var(--ink)}.d-letter .row.un::before{content:"";position:absolute;left:9px;top:17px;width:8px;height:8px;border-radius:50%;background:var(--un)}
+.d-letter .read{background:var(--pan)}.d-letter .page{max-width:980px;margin:0 auto;padding:44px 34px 24px 44px}.d-letter .page h1{font:500 42px/1.1 var(--se);letter-spacing:-.022em;max-width:19ch;margin-bottom:14px;text-wrap:balance}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) 226px;gap:34px;padding-top:30px}.d-letter .pair .mb{font-family:var(--se);line-height:1.56;grid-column:1/4;padding-top:12px}.pair aside{padding-top:56px}.d-letter .files{display:grid;padding:0}.d-letter .file,.note{border:0;padding:6px;font:13.5px/1.35 var(--ui)}.d-letter .file span{overflow:hidden;text-overflow:ellipsis}.note{display:flex;gap:10px;color:var(--accT)}.note strong,.note small{display:block}.note strong{color:var(--ink)}
+.d-letter .foot{display:flex;align-items:center;gap:4px;padding:12px 34px 18px;border-top:1px solid var(--line)}.d-letter .foot .reply{flex:1;margin-right:8px}
+.d-letter.v-admin{grid-template-columns:64px minmax(0,1fr)}.d-letter .adm{background:var(--pan);overflow:auto;padding:36px 48px 30px;gap:18px}.lead{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:52px;align-items:center;flex:none}.d-letter .adm h1{font:500 42px/1.1 var(--se);letter-spacing:-.022em;text-wrap:balance}.d-letter .needs li+li{border-top:1px solid var(--line)}.d-letter .needs li{padding:10px 0}.d-letter tbody th{font:500 17.5px var(--se)}.d-letter tbody th small{font:13px var(--ui)}
+
+/* 5 Route Lines */
+.d-route{--r:6px;--ui:Overpass,"Segoe UI",sans-serif;grid-template-columns:252px 420px minmax(0,1fr);--acc:#ffc629;--accH:#ffd663;--onacc:#1a1500;--w1:#ffc629;--w2:#ff7a6b}
+.d-route[data-t=dark]{--bg:#0a1844;--pan:#102259;--pan2:#1d3378;--fld:#0a1844;--ink:#f6f8ff;--mut:#b4c1ea;--line:#223a82;--ctl:#6076bd;--accT:#ffc629;--sel:#223c8c;--hov:#182d70;--un:#ffc629;--trk:#2c4592;--l1:#ff5c4d;--l2:#33c88a;--l3:#ffc629;--sideS:#f6f8ff;--sideST:#0a1844}
+.d-route[data-t=light]{--bg:#fff;--pan:#fff;--pan2:#e6ebf8;--fld:#fff;--ink:#0a1844;--mut:#4a5880;--line:#d9e0f2;--ctl:#7f8db6;--accT:#1a3fb0;--sel:#e3eaff;--hov:#f2f5fd;--un:#1a3fb0;--trk:#d3dcf2;--l1:#d92c1c;--l2:#0d8a55;--l3:#1a3fb0;--sideS:#0a1844;--sideST:#fff}
+.app .l1{--ln:var(--l1)}.app .l2{--ln:var(--l2)}.app .l3{--ln:var(--l3)}
+.d-route .side{background:#0a1844;--ink:#f6f8ff;--mut:#b4c1ea;--ctl:#6076bd;--sideT:#f6f8ff;--sideM:#b4c1ea;--sideH:#1d3378;--sideS:#f6f8ff;--sideST:#0a1844;--sideW:#ffc629;--l1:#ff5c4d;--l2:#33c88a;--l3:#ffc629;--bs:#0a1844;color:#f6f8ff;padding:18px 14px;gap:16px}.d-route[data-t=dark] .side{border-right:1px solid var(--line)}
+.d-route .ln{margin-top:16px}.d-route .ln h3{color:#0a1844;background:var(--ln);border-radius:20px;padding:4px 12px 2px;margin:0 0 4px;font-weight:700;width:fit-content;max-width:100%}.d-route .ln .fd{position:relative;padding-left:32px}.d-route .ln .fd>.ic{display:none}.d-route .ln .fd::before{content:"";position:absolute;left:12px;top:0;bottom:0;width:5px;background:var(--ln)}.d-route .ln .fd::after{content:"";position:absolute;left:14.5px;top:50%;width:8px;height:3px;background:var(--ln)}.d-route .ln .fd:last-child::before{bottom:50%}.d-route .ln .fd.sub{padding-left:44px}.d-route .ln .fd.sub::after{width:20px}.d-route .ln .fd.on::after{left:6px;width:17px;height:17px;border-radius:50%;background:#0a1844;border:4px solid var(--ln);translate:0 -50%}.d-route .ln .fd.on{border-radius:20px}
+.d-route .list{background:var(--bg);border-right:1px solid var(--line)}.d-route .mods{display:flex;gap:2px;padding:14px 12px 0}.d-route .md{padding:8px 10px;color:var(--mut);font-weight:600}.d-route .md .ic{display:none}.d-route .md:hover{background:var(--hov)}.d-route .md.on{color:var(--ink);box-shadow:inset 0 -3px 0 var(--accT);border-radius:0}
+.d-route h1{font-weight:800;letter-spacing:-.02em;line-height:1.1}.d-route .list header{padding:20px 20px 4px}.d-route .list h1{font-size:33px}.key{display:flex;align-items:center;gap:8px;color:var(--mut);margin-top:6px;font-size:13.5px}.key i{width:22px;height:5px;background:var(--ln)}.key i+i,.key .l2{margin-left:10px}
+.d-route .rows h2{padding:16px 20px 6px 56px;font-weight:700}.d-route .row{padding:10px 18px 10px 56px}.d-route .row::before,.d-route .row::after{content:"";position:absolute;top:0;bottom:0;width:5px}.d-route .row::before{left:18px;background:var(--l1)}.d-route .row::after{left:32px;background:var(--l2)}.d-route .row .stn{position:absolute;z-index:1;top:16px;width:17px;height:17px;border-radius:50%;background:var(--bg);border:4px solid var(--ln)}.d-route .row.l1 .stn{left:12px}.d-route .row.l2 .stn{left:26px}.d-route .row:not(.un) .stn{width:11px;height:11px;border-width:2px;background:var(--bg);top:19px;margin-left:3px}.d-route .row.un .stn{background:var(--ink)}
+.d-route .read{background:var(--pan)}.d-route .topb{padding:14px 34px}.d-route .read .scroll{padding:14px 34px 30px}.d-route .read h1{font-size:34px;margin-bottom:12px;text-wrap:balance}.d-route .tools{margin:16px 0 20px}
+.stop{position:relative;padding:0 0 22px 44px}.stop::before{content:"";position:absolute;left:9px;top:0;bottom:0;width:6px;background:var(--ln)}.stop:first-child::before{top:14px}.stop>.stn{position:absolute;left:1px;top:7px;width:22px;height:22px;border-radius:50%;border:5px solid var(--ln);background:var(--pan)}.stop .av{display:none}.d-route .stop .mb{padding-top:6px}.d-route .msg{grid-template-columns:1fr auto;padding-top:4px}.d-route .msg .mb{grid-column:1/3}
+.stop.here{padding-bottom:26px}.stop.here>.stn{left:-4px;top:11px;width:32px;height:32px;background:var(--acc);border-color:var(--ink)}.stop.next::before,.stop.here::after{content:"";position:absolute;left:9px;top:0;bottom:0;width:6px;background:repeating-linear-gradient(var(--ln) 0 6px,var(--pan) 6px 12px)}.stop.here::after{top:44px}.stop.here::before{bottom:auto;height:20px}.stop.next{padding-bottom:14px}.stop.next:last-child{padding-bottom:0}.stop.next:last-child::before{bottom:auto;height:14px}.stop.next>.stn{width:16px;height:16px;left:4px;top:5px;border-width:3px}.ev{display:flex;gap:12px;align-items:baseline;padding-top:2px}.ev b{width:54px}
+.d-route.v-admin{grid-template-columns:252px minmax(0,1fr)}.d-route .adm{background:var(--pan);padding:0 38px 26px;gap:16px;overflow:auto}.d-route .adm .mods{margin-left:-12px}.d-route .adm h1{font-size:44px}
+.map{width:100%;height:auto;max-height:185px;flex:none}.map path{fill:none;stroke-width:9;stroke-linejoin:round;stroke-linecap:round}.map .p1{stroke:var(--l2)}.map .p2{stroke:var(--l1)}.map .p3{stroke:var(--l3)}.map circle{fill:var(--pan);stroke:var(--ink);stroke-width:5}.map .w{fill:var(--acc)}.map text{font:700 17px var(--ui);fill:var(--ink)}.map .m{text-anchor:middle}.map .e{text-anchor:end}.map .sm{font-size:14.5px;font-weight:500;fill:var(--mut)}
+
+/* 6 Sorting Room */
+.d-sort{--r:5px;--ra:5px;--ui:Barlow,"Segoe UI",sans-serif;--co:"Barlow Condensed","Barlow",sans-serif;font-size:15px;grid-template:64px minmax(0,1fr)/minmax(0,1fr) 560px;--acc:#17181a;--accH:#3a3c40;--onacc:#ffd21f;--w1:#17181a;--w2:#17181a}
+.d-sort[data-t=light]{--bg:#d9dbde;--pan:#fff;--pan2:#eceef0;--fld:#fff;--ink:#17181a;--mut:#565b62;--line:#e0e3e6;--ctl:#8b9198;--accT:#17181a;--sel:#ffe473;--hov:#f3f4f5;--un:#17181a;--trk:#d2d6da;--lane:#eceef0;--sideS:#17181a;--sideST:#ffd21f}
+.d-sort[data-t=dark]{--bg:#17181a;--pan:#25272a;--pan2:#35383c;--fld:#1d1f21;--ink:#f5f5f3;--mut:#b7bbc0;--line:#393c40;--ctl:#74797f;--acc:#ffd21f;--accH:#ffe05e;--onacc:#17181a;--accT:#ffd21f;--sel:#574a10;--hov:#2e3134;--un:#ffd21f;--trk:#484c51;--lane:#1f2123;--sideS:#ffd21f;--sideST:#17181a}
+.d-sort .bar{grid-column:1/-1;background:#ffd21f;color:#17181a;display:flex;align-items:center;gap:16px;padding:0 18px;--ink:#17181a;--mut:#4a4212;--fld:#fff;--ctl:#17181a;--acc:#17181a;--accH:#3a3c40;--onacc:#ffd21f;--foc:#17181a}.d-sort .bar .search{margin-left:auto;width:300px}.d-sort .bar .me{background:#17181a;color:#ffd21f}
+.d-sort .mods{display:flex;gap:2px;margin-left:12px}.d-sort .md{padding:8px 12px;font-weight:600;gap:8px}.d-sort .md .ic{display:none}.d-sort .md:hover{background:#17181a1f}.d-sort .md.on{background:#17181a;color:#ffd21f}
+.d-sort .board{padding:14px 0 0 16px;gap:12px}.d-sort .board header{display:flex;align-items:center;gap:12px;padding-right:16px}.d-sort .pick{background:var(--pan);border:0}.d-sort .board .btn{background:var(--pan);border:0}.d-sort .chip{background:var(--pan);border:0;border-radius:5px;height:40px}.d-sort .chip.on{background:var(--ink)}
+.lanes{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:0 16px 16px 0;overflow:auto}.lane{background:var(--lane);border-radius:7px;overflow:hidden;align-self:stretch;padding-bottom:6px}
+.plate{margin:9px 9px 6px;background:var(--pan);border-radius:4px;padding:8px 14px 7px;display:grid;grid-template-columns:1fr auto;align-items:baseline;box-shadow:0 1px 3px #0003}.plate strong{font:700 25px/1.1 var(--co)}.plate em{font:700 17px var(--co)}.plate small{grid-column:1/3}
+.d-sort .row{padding:8px 23px 9px}.d-sort .row.on{background:var(--sel)}.d-sort .row:hover:not(.on){background:var(--pan)}.d-sort .lane .row+.row{border-top:1px solid var(--line)}.d-sort .r3{display:none}.d-sort .row.un::before{content:"";position:absolute;left:9px;top:15px;width:7px;height:7px;border-radius:50%;background:var(--un)}
+.d-sort .read{background:var(--pan)}.d-sort .tools{padding:14px 26px 0}.d-sort .tools .btn{border:0;padding:0 9px}.d-sort .read .scroll{padding:16px 32px}.d-sort h1{font:700 38px/1.04 var(--co);letter-spacing:-.005em;margin-bottom:12px;text-wrap:balance}.d-sort .msg{padding:18px 0 6px}.d-sort .msg+.msg{border-top:1px solid var(--line)}.d-sort .msg.short{padding-bottom:16px}.d-sort .reply{margin:0 28px 20px}
+.d-sort.v-admin{grid-template-columns:230px minmax(0,1fr)}.d-sort .side{background:var(--lane);padding:14px 12px}.d-sort .adm{background:var(--bg);padding:24px 30px 0;gap:16px;overflow:auto}.d-sort .adm h1{font-size:46px;margin:0}.d-sort .tabs{--line:var(--ctl)}.d-sort .adm .lanes{grid-template-columns:repeat(3,minmax(0,1fr));padding-right:0;overflow:visible}.d-sort .adm .btn:not(.pri){background:var(--pan)}.d-sort .atools{--line:var(--ctl)}
+.cards{display:grid;gap:6px;padding:0 9px}.card{background:var(--pan);border-radius:4px;padding:11px 14px;display:block}.card>small{display:block}.card>.mt+small{display:inline}.ct{display:flex;justify-content:space-between;gap:8px}.card .btn{margin-top:9px;height:33px}.lane>.btn{margin:9px}.d-sort .st{font-size:13.5px}
+
+/* 7 Graphite Workspace */
+.d-graph{--r:7px;--ui:Lexend,"Segoe UI",sans-serif;font-weight:350;grid-template:60px minmax(0,1fr)/244px minmax(0,1fr) 288px;--acc:#00cbea;--accH:#52def2;--onacc:#07181d;--w1:#00cbea;--w2:#f331c5}
+.d-graph[data-t=dark]{--bg:#0f1215;--pan:#171b1f;--pan2:#262d34;--fld:#0f1215;--ink:#f3f5f7;--mut:#b7c1cb;--line:#29313a;--ctl:#69747f;--accT:#00cbea;--sel:#12303a;--hov:#20262c;--un:#00cbea;--trk:#38414a;--sideS:#12303a;--sideST:#2ad6f0}
+.d-graph[data-t=light]{--bg:#f3f5f7;--pan:#fff;--pan2:#e6ebef;--fld:#fff;--ink:#172027;--mut:#53606c;--line:#dde3e8;--ctl:#7d8995;--accT:#00697b;--sel:#dcf2f6;--hov:#eff3f6;--un:#00697b;--trk:#d3dbe1;--sideS:#dcf2f6;--sideST:#005a6a;--w1:#00697b;--w2:#b00089}
+.d-graph .side{grid-row:1/3;background:var(--pan);border-right:1px solid var(--line);padding:19px 14px 12px;gap:18px}.d-graph .logo{width:30px;height:30px}
+.d-graph .bar{grid-column:2/4;display:flex;align-items:center;gap:10px;padding:0 22px;border-bottom:1px solid var(--line)}.d-graph .bar .search{width:340px}.d-graph .sync{margin-right:8px}
+.d-graph .work{padding-top:18px}.hd{display:flex;align-items:center;gap:20px;padding:0 22px}.d-graph h1{font-size:28px;font-weight:600;letter-spacing:-.025em;line-height:1.2}.hd .tools{flex:1;justify-content:flex-end}.hd .tools .sp{flex:0 0 4px}.hd .btn{height:34px;padding:0 11px}.d-graph .work .tabs{padding:0 22px;margin-top:8px}
+.grid{flex:0 0 42%;overflow:auto}.gh,.grid .row{display:grid;grid-template-columns:8px 168px minmax(0,1fr) 116px 124px;gap:14px;align-items:center;padding:0 22px}.gh{position:sticky;top:0;z-index:1;height:34px;background:var(--pan2);font-size:13px;color:var(--mut)}.gh .ic{vertical-align:-3px}.grid .row{height:38px;border-top:1px solid var(--line)}.grid .row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}.grid .r2{color:var(--mut)}.grid .r2 b{font-weight:400;color:var(--ink);margin-right:6px}.grid .row.un strong,.grid .row.un b{font-weight:600}.grid time{display:flex;gap:6px;align-items:center;justify-content:flex-end}.gh>:last-child{text-align:right}.ud{width:8px;height:8px;border-radius:50%}.un .ud{background:var(--un)}.grid .tag{padding:1px 8px}
+.d-graph .read{flex:1;background:var(--pan);border-top:1px solid var(--ctl)}.d-graph .read .scroll{padding:20px 26px}.d-graph .read h1{font-size:22px}.d-graph .msg{padding:16px 0 6px}.d-graph .msg+.msg{border-top:1px solid var(--line)}.d-graph .reply{margin:0 22px 16px}
+.d-graph .ctx{background:var(--pan);border-left:1px solid var(--line);padding:24px 20px;overflow:auto}
+.d-graph.v-admin{grid-template-columns:244px minmax(0,1fr)}.d-graph .adm{padding:24px 30px;gap:16px;overflow:auto}.d-graph .adm h1{font-size:30px}.stats{display:grid;grid-template-columns:repeat(5,1fr);border-block:1px solid var(--line);flex:none}.stats div{padding:13px 20px}.stats div+div{border-left:1px solid var(--line)}.stats div:first-child{padding-left:0}.stats dt{color:var(--mut);font-size:13.5px}.stats dd{font-size:24px;font-weight:600;letter-spacing:-.02em}.app .stats small{font-weight:350;letter-spacing:0}
+.d-graph .cols{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:18px;align-items:start}.d-graph .cols>*{background:var(--pan);border:1px solid var(--line);border-radius:12px;overflow:hidden}.d-graph .cols>aside{padding:18px}.d-graph .cols h2{font-size:17px;font-weight:600;margin-bottom:4px}.d-graph .cols dt{color:var(--mut);font-size:13px;margin-top:12px}.d-graph .cols aside .btn{margin:16px 6px 0 0;padding:0 10px}.d-graph .cols aside .btn+.btn{margin-top:8px}.d-graph .cols aside .mt{display:block;width:100%;margin-top:6px}.d-graph thead{background:var(--pan2)}
+.d-sky .cols tbody th small,.d-graph .cols tbody th small{display:none}.d-sky .cols td .mt,.d-graph .cols td .mt{width:72px}
+.d-sky .needs li>span,.d-pixel .needs li>span{flex:1 1 calc(100% - 40px)}
+.d-sky .cols td,.d-sky .cols th,.d-graph .cols td,.d-graph .cols th{padding-inline:10px}.d-sky .cols td.act,.d-graph .cols td.act{padding:0}.d-sky .cols td .mt,.d-graph .cols td .mt{width:60px;margin-right:8px}
+.d-graph .grid .row.un .r2{font-weight:inherit}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+<symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+<symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+<symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+<symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+<symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+<symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+<symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+<symbol id="i-inboxes" viewBox="0 0 24 24"><path d="M4 11.5 6 5h12l2 6.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 11.5h4.5a3.5 3.5 0 0 0 7 0H20"/><path d="M7 2.5h10"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+<symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+<symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="M12 8.5v4M12 15.5v.1"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+<symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+<symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M14 6h6.5M14 11h4.5M14 16h2.5"/></symbol>
+<symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+<symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+<symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 4h3.5l1.5 4-2 1.5a10 10 0 0 0 6.5 6.5l1.5-2 4 1.5V19a1.5 1.5 0 0 1-1.5 1.5A15.5 15.5 0 0 1 3.5 5.5 1.5 1.5 0 0 1 5 4z"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+<symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-2.9 3-4.4 5.5-4.4s4.6 1.5 5.5 4.4"/><circle cx="16.5" cy="8.5" r="2.6"/><path d="M15.5 13.6c2.3-.2 4.2 1.1 5 3.9"/></symbol>
+<symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+<symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 12h11M11 7.5l4.5 4.5-4.5 4.5"/><path d="M19.5 5v14"/></symbol>
+<symbol id="wmbox" viewBox="0 0 64 64"><path fill="#000000" d="M1 15H2V14H4V13H5V12H7V11H8V10H10V9H11V8H13V7H18V8H25V9H32V10H38V11H45V12H52V13H59V14H61V13H62V14H63V48H62V49H61V50H59V51H58V52H56V53H55V54H54V55H52V56H51V57H43V56H37V55H30V54H23V53H16V52H9V51H2V50H1zM3 17V49H10V50H17V51H24V52H31V53H38V54H44V55H49V23H42V22H36V21H29V20H22V19H15V18H8V17zM5 19H6V20H7V21H9V23H10V24H11V25H12V26H14V27H15V28H16V30H17V31H19V32H20V33H21V34H22V35H23V37H22V36H20V35H19V34H18V33H17V32H16V31H15V30H14V29H13V28H12V27H10V26H9V24H8V23H7V22H5zM6 14V15H10V16H17V17H24V18H31V19H38V20H44V21H50V20H51V19H53V18H54V17H55V16H57V15H51V14H44V13H37V12H31V11H24V10H17V9H14V10H12V11H11V12H9V13H8V14zM25 40H27V41H25zM29 36H31V35H32V34H33V33H35V32H36V31H38V30H40V29H41V28H42V27H45V26H46V25H47V28H45V29H44V30H42V31H40V32H39V33H38V34H35V35H34V36H33V37H32V38H29zM51 23V53H53V52H54V51H55V50H57V49H58V48H60V47H61V16H60V17H59V18H57V19H56V20H55V21H53V22H52V23z"/><path fill="#444143" d="M3 17H8V18H4V48H9V49H3zM6 14H8V13H9V12H11V11H12V10H14V9H17V10H24V11H31V12H37V13H44V14H51V15H57V16H55V17H54V18H53V19H51V20H50V21H44V20H38V19H31V18H24V17H17V16H10V15H6zM9 18H15V19H9zM10 49H16V50H10zM16 19H22V20H16zM17 50H23V51H17zM23 20H29V21H23zM24 51H30V52H24zM30 21H36V22H30zM31 52H37V53H31zM37 22H42V23H37zM38 53H43V54H38zM43 23H49V55H44V54H48V24H43z"/><path fill="#141414" d="M4 18H9V19H5V22H7V23H8V24H9V26H10V27H12V28H13V29H14V30H15V31H16V32H17V33H18V34H19V35H20V36H22V37H23V40H25V41H27V40H29V38H32V37H33V36H34V35H35V34H38V33H39V32H40V31H42V30H44V29H45V28H47V25H43V24H48V54H43V53H37V52H30V51H23V50H16V49H9V48H4zM7 42V45H9V46H16V47H19V44H16V43H9V42zM9 19H16V20H9zM16 20H23V21H16zM23 21H30V22H23zM30 22H37V23H30zM37 23H43V24H37zM40 47V50H43V51H45V48H43V47zM51 23H52V22H53V21H55V20H56V19H57V18H59V17H60V16H61V47H60V48H58V49H57V50H55V51H54V52H53V53H51z"/><path fill="#f331c5" d="M6 19H9V20H16V21H23V22H30V23H37V24H43V25H46V26H45V27H42V28H41V29H40V30H38V31H36V32H35V33H33V34H32V35H31V36H29V34H23V35H22V34H21V33H20V32H19V31H17V30H16V28H15V27H14V26H12V25H11V24H10V23H9V21H7V20H6z"/><path fill="#ffffff" d="M7 42H9V43H16V44H19V47H16V46H9V45H7zM23 34H29V40H23z"/><path fill="#00cbea" d="M40 47H43V48H45V51H43V50H40z"/></symbol>
+<symbol id="pbox" viewBox="0 0 64 64"><path fill="var(--o)" d="M1 15H2V14H4V13H5V12H7V11H8V10H10V9H11V8H13V7H18V8H25V9H32V10H38V11H45V12H52V13H59V14H61V13H62V14H63V48H62V49H61V50H59V51H58V52H56V53H55V54H54V55H52V56H51V57H43V56H37V55H30V54H23V53H16V52H9V51H2V50H1zM3 17V49H10V50H17V51H24V52H31V53H38V54H44V55H49V23H42V22H36V21H29V20H22V19H15V18H8V17zM5 19H6V20H7V21H9V23H10V24H11V25H12V26H14V27H15V28H16V30H17V31H19V32H20V33H21V34H22V35H23V37H22V36H20V35H19V34H18V33H17V32H16V31H15V30H14V29H13V28H12V27H10V26H9V24H8V23H7V22H5zM6 14V15H10V16H17V17H24V18H31V19H38V20H44V21H50V20H51V19H53V18H54V17H55V16H57V15H51V14H44V13H37V12H31V11H24V10H17V9H14V10H12V11H11V12H9V13H8V14zM25 40H27V41H25zM29 36H31V35H32V34H33V33H35V32H36V31H38V30H40V29H41V28H42V27H45V26H46V25H47V28H45V29H44V30H42V31H40V32H39V33H38V34H35V35H34V36H33V37H32V38H29zM51 23V53H53V52H54V51H55V50H57V49H58V48H60V47H61V16H60V17H59V18H57V19H56V20H55V21H53V22H52V23z"/><path fill="var(--b2)" d="M3 17H8V18H4V48H9V49H3zM6 14H8V13H9V12H11V11H12V10H14V9H17V10H24V11H31V12H37V13H44V14H51V15H57V16H55V17H54V18H53V19H51V20H50V21H44V20H38V19H31V18H24V17H17V16H10V15H6zM9 18H15V19H9zM10 49H16V50H10zM16 19H22V20H16zM17 50H23V51H17zM23 20H29V21H23zM24 51H30V52H24zM30 21H36V22H30zM31 52H37V53H31zM37 22H42V23H37zM38 53H43V54H38zM43 23H49V55H44V54H48V24H43z"/><path fill="var(--b2)" d="M4 18H9V19H5V22H7V23H8V24H9V26H10V27H12V28H13V29H14V30H15V31H16V32H17V33H18V34H19V35H20V36H22V37H23V40H25V41H27V40H29V38H32V37H33V36H34V35H35V34H38V33H39V32H40V31H42V30H44V29H45V28H47V25H43V24H48V54H43V53H37V52H30V51H23V50H16V49H9V48H4zM7 42V45H9V46H16V47H19V44H16V43H9V42zM9 19H16V20H9zM16 20H23V21H16zM23 21H30V22H23zM30 22H37V23H30zM37 23H43V24H37zM40 47V50H43V51H45V48H43V47zM51 23H52V22H53V21H55V20H56V19H57V18H59V17H60V16H61V47H60V48H58V49H57V50H55V51H54V52H53V53H51z"/><path fill="var(--b1)" d="M6 19H9V20H16V21H23V22H30V23H37V24H43V25H46V26H45V27H42V28H41V29H40V30H38V31H36V32H35V33H33V34H32V35H31V36H29V34H23V35H22V34H21V33H20V32H19V31H17V30H16V28H15V27H14V26H12V25H11V24H10V23H9V21H7V20H6z"/><path fill="var(--b3)" d="M7 42H9V43H16V44H19V47H16V46H9V45H7zM23 34H29V40H23z"/><path fill="var(--b3)" d="M40 47H43V48H45V51H43V50H40z"/></symbol>
+</defs></svg>
+<nav class="mock" aria-label="Mockup"><div class="g" id="dirs"></div><span class="sp"></span><div class="g"><button type="button" data-s="mail">Mail</button><button type="button" data-s="admin">Administration</button></div><div class="g"><button type="button" data-t0="dark">Dark</button><button type="button" data-t0="light">Light</button></div><button type="button" id="act">Actual Size</button></nav>
+<div id="stage"></div>
+<script>
+{
+/* Sample content shared by every direction. All names are fictional. */
+const PEOPLE = {
+  tl: ["Tomas Lindqvist", "TL", 1], ao: ["Ada Okafor", "AO", 2], mv: ["Marguerite Vance", "MV", 3], ci: ["Build Bot", "BB", 6],
+  ht: ["Hiro Tanaka", "HT", 4], lb: ["Lena Brandt", "LB", 5], fl: ["Fernhill Public Library", "FL", 6], pn: ["Priya Natarajan", "PN", 1],
+  jp: ["Juno Park", "JP", 2], sw: ["Sam Whitfield", "SW", 4], dr: ["Dana Reyes", "DR", 5], nc: ["Northgate Credit Union", "NC", 6]
+};
+/* id, person, time, subject, preview, tag, unread, flag, files, count, account, day */
+const MAIL = [
+  ["m1", "tl", "9:42", "Mailcow Cutover Weekend: Final Checklist", "Attached the updated checklist and the DNS export. The rollback plan is in the doc.", "Project Harbor", 0, 1, 3, 3, 1, 0],
+  ["m2", "ao", "9:15", "Invoice 4471 for October Hosting", "Please find the October invoice attached. Payment terms are net 30.", "Finance", 1, 0, 1, 0, 1, 0],
+  ["m3", "mv", "8:51", "Lunch Thursday?", "The new noodle place on Alder Street finally opened. Does Thursday at 12:30 work for you?", "", 1, 0, 0, 0, 2, 0],
+  ["m4", "ci", "8:03", "Nightly Build Passed: wemail-core 812", "All 1,284 tests passed in 6m 12s. Artifacts are available for 14 days.", "", 0, 0, 0, 0, 1, 0],
+  ["m5", "ht", "17:20", "Re: DKIM Key Rotation Schedule", "New 2048-bit selector is published. The old key stays live until the 30th.", "Project Harbor", 1, 1, 0, 5, 1, 1],
+  ["m6", "lb", "15:04", "Design Review Notes: Composer Toolbar", "Summary from today: keep formatting collapsed by default, move templates into the menu.", "Design", 1, 0, 1, 0, 1, 1],
+  ["m7", "fl", "11:32", "Your Reserved Items Are Ready", "2 items are waiting at the Fernhill branch. Pick up by Saturday, 21 November.", "", 0, 0, 0, 0, 2, 1],
+  ["m8", "pn", "9:10", "Invitation: Sprint Planning, Thu 10:00", "Accepted. Room Juniper. The agenda is in the shared notes.", "Project Harbor", 0, 0, 0, 0, 1, 1],
+  ["m9", "jp", "16:48", "Contract Draft v3: Support Renewal", "Redlines from legal are in section 4. Could you confirm the SLA numbers?", "Legal", 1, 1, 1, 0, 1, 2],
+  ["m10", "sw", "10:26", "Re: Spam Filter Thresholds", "Dropping the reject score to 12 cut quarantine volume by about a third.", "Project Harbor", 0, 0, 0, 2, 1, 2],
+  ["m11", "nc", "7:30", "Your November Statement Is Available", "Sign in to online banking to view your statement. We never ask for passwords by email.", "Finance", 1, 0, 0, 0, 2, 2]
+].map(a => ({ id: a[0], p: PEOPLE[a[1]], time: a[2], sub: a[3], pre: a[4], tag: a[5], un: a[6], flag: a[7], files: a[8], n: a[9], acc: a[10], day: a[11] }));
+const DAYS = [["Today", "Wed", "18"], ["Yesterday", "Tue", "17"], ["Monday", "Mon", "16"]];
+const TAGC = { "Project Harbor": 1, Finance: 2, Design: 5, Legal: 4, Family: 3 };
+const FOLD = [["inbox", "Inbox", 4], ["draft", "Drafts", 2], ["send", "Sent"], ["archive", "Archive"], ["spam", "Junk", 14], ["trash", "Trash"], ["shield", "Quarantine", "3 Held"], ["folder", "Harbor Migration", 2], ["folder", "Vendor Contracts"], ["folder", "Receipts"]];
+const FOLD2 = [["inbox", "Inbox", 2], ["draft", "Drafts"], ["send", "Sent"], ["folder", "Running Club"]];
+const MODS = [["mail", "Mail"], ["calendar", "Calendar"], ["contacts", "Contacts"], ["tasks", "Tasks"], ["notes", "Notes"]];
+const FILES = [["PDF", "cutover-checklist-v4.pdf", "612 KB"], ["CSV", "dns-records-export.csv", "18 KB"], ["DOC", "rollback-plan.docx", "804 KB"]];
+const EVENTS = [["Thu", "19", "Sprint Planning", "10:00 to 11:00, Room Juniper"], ["Fri", "20", "Cutover Dry Run", "14:00 to 15:30, Video Call"], ["Sat", "21", "Mailcow Cutover Window", "22:00 to 02:00, On Call"]];
+const THREAD = [
+  { p: PEOPLE.tl, when: "Mon 16:05", to: "To Hiro Tanaka, Dana Reyes", short: "Kicking off the thread for the cutover. Draft checklist below, please add anything I missed." },
+  { p: PEOPLE.ht, when: "Tue 18:47", to: "To Tomas Lindqvist, Dana Reyes", body: ["Two additions from the DNS side: we should drop the TTL on the MX records to 300 by Thursday, and I'd like the new DKIM selector <code>wm2026</code> published before the switch rather than after.", "I can be on call Saturday night until 02:00."] },
+  { p: PEOPLE.tl, when: "Today 9:42", to: "To Dana Reyes, Cc Hiro Tanaka", files: 1, body: ["Hi Dana,", "Attached the updated checklist with Hiro's DNS changes folded in, plus the current record export so we have a clean baseline. If delivery tests fail by 23:30 we flip MX back and replay the queue.", "Could you confirm the maintenance notice goes out to all users on Thursday morning? Once that's done I think we're ready."] }
+];
+/* address, person, used, quota, last sign-in, state */
+const BOXES = [
+  ["ada.okafor", "Ada Okafor", 3.1, 10, "Today 8:58", "ok"], ["dana.reyes", "Dana Reyes", 3.2, 10, "Today 9:44", "ok"], ["hiro.tanaka", "Hiro Tanaka", 6.7, 10, "Today 7:20", "ok"],
+  ["lena.brandt", "Lena Brandt", 9.4, 10, "Tue 15:04", "full"], ["build-bot", "", 0.4, 5, "Never", "none"], ["juno.park", "Juno Park", 1.8, 10, "Mon 16:48", "ok"],
+  ["sam.whitfield", "Sam Whitfield", 4.0, 10, "2 Nov", "off"], ["tomas.lindqvist", "Tomas Lindqvist", 5.5, 10, "Today 9:42", "ok"]
+];
+const STATE = { ok: ["check-circle", "Active", "good"], full: ["alert", "Almost Full", "warn"], none: ["info", "No Person Linked", "mut"], off: ["lock", "Sign-In Blocked", "bad"] };
+const NEEDS = [["alert", "lena.brandt Is Almost Full", "9.4 GB of 10 GB used", "Change Quota"], ["shield", "3 Messages Held In Quarantine", "The oldest has waited 2 days", "Review"], ["queue", "2 Messages Waiting In The Queue", "mx.partner.example is silent since 8:12", "Open Queue"]];
+const STATS = [["Mailboxes", "48", "of 100"], ["Storage Given Out", "412 GB", "of 800 GB"], ["Aliases", "63", "of 200"], ["Held In Quarantine", "3", "messages"], ["Waiting In Queue", "2", "messages"]];
+const TABS = ["Overview", "Mailboxes", "Aliases And Domains", "App Passwords", "Quarantine And Queue", "Logs", "Changes", "Connection"];
+const ADMIN = [["People", [["people", "People"], ["laptop", "Devices"]]], ["Sign-In", [["shield", "Two-Step Verification"], ["key", "Single Sign-On"]]], ["Mail Server", [["server", "Mailcow"], ["settings", "General"]]]];
+/* Pieces shared by the directions. S is the state: { sel, read }. */
+const ic = (n, c = "") => `<svg class="ic ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const wm = `<span class="wm">We<i>Mail</i><b>It</b></span>`;
+const logo = () => `<svg class="logo" viewBox="0 0 64 64" role="img" aria-label="WeMailIt"><use href="#wmbox"/></svg>`;
+const av = (p, c = "") => `<span class="av k${p[2]} ${c}" aria-hidden="true">${p[1]}</span>`;
+const pbox = (p, un, c = "") => `<svg class="pbox k${p[2]} ${un ? "un" : "rd"} ${c}" viewBox="0 0 64 64" aria-hidden="true"><use href="#pbox"/></svg>`;
+const tag = t => t ? `<span class="tag k${TAGC[t]}">${t}</span>` : "";
+const btn = (l, i = "", c = "") => `<button type="button" class="btn ${c}">${i ? ic(i) : ""}<span>${l}</span></button>`;
+const ib = (i, l) => `<button type="button" class="ib" aria-label="${l}" title="${l}">${ic(i)}</button>`;
+const marks = m => `${m.files ? ic("clip", "s") : ""}${m.flag ? ic("flag", "s flg") : ""}`;
+const searchBox = `<label class="search">${ic("search")}<input type="text" placeholder="Search Mail And Events" aria-label="Search"><kbd>Ctrl K</kbd></label>`;
+const unread = (m, S) => m.un && !S.read[m.id];
+const row = (m, S, inner, c = "") => `<button type="button" class="row ${unread(m, S) ? "un" : ""} ${S.sel === m.id ? "on" : ""} ${c}" data-m="${m.id}" ${S.sel === m.id ? 'aria-current="true"' : ""}>${inner}</button>`;
+const cur = S => MAIL.find(m => m.id === S.sel);
+const nUn = S => MAIL.filter(m => unread(m, S)).length;
+const conv = S => S.sel === "m1" ? THREAD : [{ p: cur(S).p, when: DAYS[cur(S).day][0] + " " + cur(S).time, to: "To Dana Reyes", body: ["Hi Dana,", cur(S).pre, "Thanks,<br>" + cur(S).p[0]] }];
+const who = S => S.sel === "m1" ? "Tomas Lindqvist, Hiro Tanaka, You" : cur(S).p[0];
+const files = S => {
+  if (!cur(S).files) return "";
+  const f = S.sel === "m1" ? FILES : [["PDF", "attachment.pdf", "240 KB"]];
+  return `<div class="files">${f.map(x => `<button type="button" class="file"><b>${x[0]}</b><span>${x[1]}<small>${x[2]}</small></span></button>`).join("")}</div>`;
+};
+const msg = (x, S, bare) => x.short
+  ? `<article class="msg short">${av(x.p)}<div class="mh"><strong>${x.p[0]}</strong><span class="line">${x.short}</span></div><time>${x.when}</time></article>`
+  : `<article class="msg">${av(x.p)}<div class="mh"><strong>${x.p[0]}</strong><span class="to">${x.to}</span></div><time>${x.when}</time><div class="mb">${x.body.map(b => `<p>${b}</p>`).join("")}${!bare && (x.files || S.sel !== "m1") ? files(S) : ""}</div></article>`;
+const tools = `<div class="tools" role="toolbar" aria-label="Message Actions">${btn("Reply", "reply")}${btn("Reply All", "reply-all")}${btn("Forward", "forward")}<span class="sp"></span>${ib("archive", "Archive")}${ib("trash", "Delete")}${ib("tag", "Tag")}${ib("flag", "Flag")}${ib("more", "More")}</div>`;
+const reply = S => `<div class="reply"><input type="text" aria-label="Quick Reply" placeholder="Reply to ${cur(S).p[0]}">${ib("bold", "Format")}${ib("clip", "Attach")}${btn("Send", "send", "pri")}</div>`;
+const fold = (f, on, c = "") => `<button type="button" class="fd ${on ? "on" : ""} ${c}" ${on ? 'aria-current="page"' : ""}>${ic(f[0])}<span>${f[1]}</span>${f[2] ? `<em class="${isNaN(f[2]) ? "held" : ""}">${f[2]}</em>` : ""}</button>`;
+const allIn = S => fold(["inboxes", "All Inboxes", nUn(S)], 1);
+const folders = S => `${allIn(S)}${fold(["flag", "Flagged", 3])}<h3>dana.reyes@example.com</h3>${FOLD.map((f, i) => fold(f, 0, i > 6 ? "sub" : "")).join("")}<h3>dana@example.org</h3>${FOLD2.map(f => fold(f)).join("")}`;
+const tags = Object.keys(TAGC).map(t => `<button type="button" class="fd k${TAGC[t]}"><i class="dot"></i><span>${t}</span></button>`).join("");
+const contact = S => { const p = cur(S).p; return `<div class="who">${av(p, "xl")}<strong>${p[0]}</strong><span>${p === PEOPLE.tl ? "Systems Engineer, Infrastructure" : "In Your Contacts"}</span><div class="wb">${ib("mail", "Write")}${ib("phone", "Call")}${ib("calendar", "Meet")}</div></div>`; };
+const agenda = `<h3>Coming Up Together</h3><ul class="ag">${EVENTS.map(e => `<li><span class="d"><b>${e[1]}</b>${e[0]}</span><span><strong>${e[2]}</strong><small>${e[3]}</small></span></li>`).join("")}</ul>`;
+const recent = `<h3>Recent Conversations</h3><ul class="rc"><li>Backup Retention Policy<time>12 Nov</time></li><li>SOGo Calendar Sharing<time>6 Nov</time></li><li>Rack Inventory Update<time>29 Oct</time></li></ul>`;
+const byDay = f => DAYS.map((d, i) => f(d, MAIL.filter(m => m.day === i))).join("");
+const when = m => (m.day ? DAYS[m.day][1] + " " : "") + m.time;
+const std = (m, face = "") => `${face}<span class="rw"><span class="r1"><strong>${m.p[0]}</strong>${m.n ? `<em>${m.n}</em>` : ""}<time>${when(m)}</time></span><span class="r2">${m.sub}</span><span class="r3"><span>${m.pre}</span>${marks(m)}</span></span>`;
+const modTabs = on => MODS.map(m => `<button type="button" class="md ${m[1] === on ? "on" : ""}" title="${m[1]}">${ic(m[0])}<span>${m[1]}</span></button>`).join("");
+const gear = on => `<button type="button" class="md ${on ? "on" : ""}" title="Settings">${ic("settings")}<span>${on ? "Admin" : "Settings"}</span></button>`;
+const me = av(PEOPLE.dr, "me");
+const sync = `<span class="st good sync">${ic("check-circle", "s")}All Accounts Synced</span>`;
+const chips = `<div class="chips"><button type="button" class="chip on">All</button><button type="button" class="chip">Unread</button><button type="button" class="chip">Flagged</button><button type="button" class="chip">Files</button></div>`;
+
+/* Administration */
+const adminNav = ADMIN.map(g => `<h3>${g[0]}</h3>${g[1].map(p => fold(p, p[1] === "Mailcow")).join("")}`).join("");
+const adminTabs = `<div class="tabs" role="tablist">${TABS.map((t, i) => `<button type="button" role="tab" aria-selected="${i === 1}">${t}${i === 4 ? "<em>5</em>" : ""}</button>`).join("")}</div>`;
+const st = k => `<span class="st ${STATE[k][2]}">${ic(STATE[k][0], "s")}${STATE[k][1]}</span>`;
+const pct = b => Math.round(b[2] / b[3] * 100);
+const gb = b => `<small>${b[2].toFixed(1)} of ${b[3]} GB</small>`;
+const meter = b => `<span class="mt ${pct(b) > 90 ? "hi" : ""}"><i style="width:${pct(b)}%"></i></span>`;
+const blocks = (n, hi) => `<span class="blocks ${hi ? "hi" : ""}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < n ? "f" : ""}"></i>`).join("")}</span>`;
+const adminTools = `<div class="atools"><label class="search">${ic("search")}<input type="text" placeholder="Search Mailboxes" aria-label="Search Mailboxes"></label><select aria-label="State"><option>All States</option></select><select aria-label="Domain"><option>example.com</option></select><span class="sp"></span>${btn("Refresh", "refresh")}${btn("Add Mailbox", "plus", "pri")}</div>`;
+const table = (quota = b => meter(b) + gb(b), face = () => "") => `<div class="tw"><table><thead><tr><th>Mailbox</th><th>Person</th><th>Storage</th><th>Last Sign-In</th><th>State</th><th><span class="vh">Actions</span></th></tr></thead><tbody>${BOXES.map((b, i) => `<tr class="${i === 3 ? "on" : ""}"><th scope="row"><span class="mbx">${face(b, i)}<span>${b[0]}<small>@example.com</small></span></span></th><td>${b[1] || '<span class="mu">Nobody</span>'}</td><td class="q">${quota(b)}</td><td>${b[4]}</td><td>${st(b[5])}</td><td class="act">${ib("more", "More Actions For " + b[0])}</td></tr>`).join("")}</tbody></table></div>`;
+const needs = `<ul class="needs">${NEEDS.map(n => `<li>${ic(n[0])}<span><strong>${n[1]}</strong><small>${n[2]}</small></span>${btn(n[3])}</li>`).join("")}</ul>`;
+const stats = `<dl class="stats">${STATS.map(s => `<div><dt>${s[0]}</dt><dd>${s[1]} <small>${s[2]}</small></dd></div>`).join("")}</dl>`;
+const aStatus = `<div class="ast"><span class="st good">${ic("check-circle", "s")}Mailcow Is Answering</span><span class="mu">Changes allowed. Read 1 minute ago.</span></div>`;
+
+/* The sign-in screen's field of points, drawn still from a fixed seed. */
+const sky = (() => {
+  const w = 1440, h = 900; let s = 7;
+  const r = () => (s = s * 16807 % 2147483647) / 2147483647;
+  const p = Array.from({ length: 125 }, () => [r() * w, r() * h, .7 + r() * 1.6]);
+  const l = p.flatMap((a, i) => p.slice(i + 1).map(b => [a, b, Math.hypot(a[0] - b[0], a[1] - b[1])])).filter(x => x[2] < 120);
+  return `<svg class="sky" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${l.map(([a, b, d]) => `<path d="M${a[0] | 0} ${a[1] | 0}L${b[0] | 0} ${b[1] | 0}" opacity="${(1 - d / 120).toFixed(2)}"/>`).join("")}${p.map(a => `<circle cx="${a[0] | 0}" cy="${a[1] | 0}" r="${a[2].toFixed(1)}"/>`).join("")}</svg>`;
+})();
+/* The seven directions: words, the mail window, and Administration > Mailcow. */
+const brand = `<div class="br">${logo()}${wm}</div>`;
+const newMail = btn("New Message", "pen", "pri wide");
+const dayList = (S, face) => byDay((d, ms) => `<h2>${d[0]}</h2>${ms.map(m => row(m, S, std(m, face(m)))).join("")}`);
+const thread = S => conv(S).map(x => msg(x, S)).join("");
+const LANES = [
+  ["People", "Not a list or a machine", m => !m.tag && m.p[2] !== 6],
+  ["Project Harbor", "Tag", m => m.tag === "Project Harbor"],
+  ["Money And Contracts", "Tags: Finance, Legal", m => m.tag === "Finance" || m.tag === "Legal"],
+  ["Everything Else", "No rule matched", m => m.tag === "Design" || (!m.tag && m.p[2] === 6)]
+];
+const ALANES = [["Needs Attention", 3, b => b[5] === "full"], ["Active", 46, b => b[5] === "ok" || b[5] === "none"], ["Sign-In Blocked", 1, b => b[5] === "off"]];
+
+const DIRS = [
+{ id: "sky", name: "Night Field", from: "Your sign-in screen, carried inside",
+  idea: "The field of points, the large two-tone headline and the single cyan button move into the whole app. Lists float on one continuous night sky instead of sitting in boxes.",
+  move: "The people in a conversation become a constellation that shows how they connect.",
+  risk: "Closest to today's colours, so it is the smallest jump.",
+  mail: S => `${sky}<aside class="side">${brand}${newMail}<nav class="mods">${modTabs("Mail")}</nav><div class="fds">${folders(S)}</div></aside>
+    <section class="list"><header><h1>All Inboxes.<span>${nUn(S)} Unread.</span></h1>${chips}</header><div class="rows">${dayList(S, m => av(m.p))}</div></section>
+    <main class="read">${tools}<div class="scroll"><h1>${cur(S).sub}</h1><p class="psub">${tag(cur(S).tag)}${who(S)}</p>${thread(S)}</div>${reply(S)}</main>
+    <aside class="ctx"><div class="top">${searchBox}${me}</div>${S.sel === "m1" ? `<svg class="cst" viewBox="0 0 280 200" role="img" aria-label="People in this conversation: Tomas, Hiro and you"><path d="M140 104L58 62M140 104L226 74M140 104L104 178M58 62L226 74"/><circle class="k1" cx="58" cy="62" r="25"/><circle class="k4" cx="226" cy="74" r="19"/><circle class="you" cx="140" cy="104" r="28"/><circle class="gh" cx="104" cy="178" r="6"/><text x="58" y="67">TL</text><text x="226" y="79">HT</text><text x="140" y="109">You</text><text class="nm" x="58" y="26">Tomas</text><text class="nm" x="226" y="44">Hiro</text><text class="nm" x="178" y="183">Infrastructure</text></svg>` : contact(S)}${agenda}${recent}</aside>`,
+  admin: () => `${sky}<aside class="side">${brand}<nav class="mods">${modTabs("")}</nav><div class="fds">${adminNav}</div></aside>
+    <main class="adm"><header><h1>Mailcow.<span>3 Things To Look At.</span></h1><div class="flow"><div>${ic("server")}<b>Your Mailcow</b><small>Answering</small></div><i></i><div class="mid">${ic("mail")}<b>WeMailIt</b><small>Changes Allowed</small></div><i></i><div>${ic("people")}<b>Your People</b><small>47 Linked</small></div></div></header>${adminTabs}<div class="cols"><section>${adminTools}${table()}</section><aside><h2>Needs Attention</h2>${needs}</aside></div></main>` },
+
+{ id: "post", name: "Magenta Post", from: "National post offices and their bold colour",
+  idea: "The magenta from your 3D box becomes the whole frame, not a small detail. Heavy, tight headlines and solid colour, with cyan kept for what is new.",
+  move: "The date is the landmark. A huge day number hangs beside its mail, like a postmark.",
+  risk: "The loudest colour here. You would see a lot of magenta every day.",
+  mail: S => `<header class="bar">${brand}<nav class="mods">${modTabs("Mail")}${gear()}</nav>${searchBox}${me}</header>
+    <aside class="side">${newMail}<div class="fds">${folders(S)}</div>${sync}</aside>
+    <section class="list"><header><h1>All Inboxes</h1>${chips}</header><div class="rows">${byDay((d, ms) => `<div class="day"><div class="num"><b>${d[2]}</b>${d[1]}</div><div>${ms.map(m => row(m, S, std(m))).join("")}</div></div>`)}</div></section>
+    <main class="read"><div class="scroll"><h1>${cur(S).sub}</h1><div class="ppl">${av(cur(S).p)}<span><strong>${who(S)}</strong><small>${S.sel === "m1" ? "Next together: Sprint Planning, Thu 10:00" : "In Your Contacts"}</small></span>${tag(cur(S).tag)}</div>${tools}${thread(S)}</div>${reply(S)}</main>`,
+  admin: () => `<header class="bar">${brand}<nav class="mods">${modTabs("")}${gear(1)}</nav>${searchBox}${me}</header><aside class="side"><div class="fds">${adminNav}</div>${sync}</aside>
+    <main class="adm"><header><h1>Mailcow</h1>${aStatus}</header><div class="big"><div><b>48</b><span>Mailboxes<small>of 100</small></span></div><div><b>412</b><span>GB Given Out<small>of 800</small></span></div><div class="hot"><b>3</b><span>Held In Quarantine<small>Oldest 2 days</small></span></div><div class="hot"><b>2</b><span>Waiting In Queue<small>Since 8:12</small></span></div></div>${adminTabs}${adminTools}${table()}</main>` },
+
+{ id: "pixel", name: "Pixel Depot", from: "Your 3D pixel box logo",
+  idea: "The logo's world becomes the interface: stepped corners, chunky keys that press down, and small 3D parcels. Reading text stays clean and modern.",
+  move: "Every message is a parcel. Full colour means unread, and it empties to an outline once you read it.",
+  risk: "The most playful. It says less \"business\" to a new customer.",
+  mail: S => `<nav class="rail">${logo()}${modTabs("Mail")}<span class="sp"></span>${gear()}</nav>
+    <aside class="side">${newMail}<div class="fds">${folders(S)}</div><div class="cap"><span>Storage</span>${blocks(3)}<small>3.2 of 10 GB</small></div></aside>
+    <section class="list"><header><h1>All Inboxes</h1><em class="cnt">${nUn(S)} New</em><span class="sp"></span>${ib("filter", "Filter")}${ib("sort", "Sort")}</header><div class="rows">${dayList(S, m => pbox(m.p, unread(m, S)))}</div></section>
+    <main class="read"><div class="topb">${searchBox}${sync}${me}</div><div class="scroll"><div class="ttl">${pbox(cur(S).p, 1, "xl")}<div><h1>${cur(S).sub}</h1><p class="psub">${tag(cur(S).tag)}${who(S)}</p></div></div>${tools}${thread(S)}</div>${reply(S)}</main>`,
+  admin: () => `<nav class="rail">${logo()}${modTabs("")}<span class="sp"></span>${gear(1)}</nav><aside class="side"><div class="fds">${adminNav}</div></aside>
+    <main class="adm"><header><h1>Mailcow</h1>${aStatus}</header>${needs}${adminTabs}${adminTools}${table(b => blocks(Math.round(pct(b) / 10), pct(b) > 90) + gb(b), (b, i) => pbox(["", "", i % 6 + 1], b[5] !== "none"))}</main>` },
+
+{ id: "letter", name: "Letter Room", from: "Good stationery and quiet reading",
+  idea: "Reading comes first. Folders tuck into one menu at the top, so the message gets the width, a proper reading typeface and room to breathe.",
+  move: "Files, people and dates sit in the margin, beside the message they belong to.",
+  risk: "Folders are one click further away. If you file a lot, you may want the tree pinned open.",
+  mail: S => `<header class="bar">${brand}<button type="button" class="pick">${ic("inboxes")}<span>All Inboxes</span>${ic("chevron-down", "s")}</button><nav class="fav"><button type="button">Flagged<em>3</em></button><button type="button">Drafts<em>2</em></button><button type="button">Sent</button><button type="button">Quarantine<em>3</em></button></nav><span class="sp"></span>${searchBox}${btn("New Message", "pen", "pri")}</header>
+    <nav class="rail">${modTabs("Mail")}<span class="sp"></span>${gear()}${me}</nav>
+    <section class="list"><div class="rows">${dayList(S, () => "")}</div></section>
+    <main class="read"><div class="scroll"><div class="page"><h1>${cur(S).sub}</h1><p class="psub">${tag(cur(S).tag)}${who(S)}</p>${conv(S).map((x, i, a) => `<div class="pair">${msg(x, S, 1)}<aside>${i === a.length - 1 ? files(S) : ""}${S.sel === "m1" && i === 1 ? `<div class="note">${ic("calendar", "s")}<span><strong>Mailcow Cutover Window</strong><small>Sat 21, 22:00 to 02:00</small></span></div>` : ""}</aside></div>`).join("")}</div></div><div class="foot">${reply(S)}${ib("archive", "Archive")}${ib("trash", "Delete")}${ib("forward", "Forward")}${ib("more", "More")}</div></main>`,
+  admin: () => `<header class="bar">${brand}<button type="button" class="pick">${ic("server")}<span>Mailcow</span>${ic("chevron-down", "s")}</button><nav class="fav">${["People", "Devices", "Two-Step Verification", "Single Sign-On", "General"].map(x => `<button type="button">${x}</button>`).join("")}</nav></header>
+    <nav class="rail">${modTabs("")}<span class="sp"></span>${gear(1)}${me}</nav>
+    <main class="adm"><div class="lead"><h1>Mailcow Is Answering, And Three Things Need A Look</h1>${needs}</div>${adminTabs}${adminTools}${table()}</main>` },
+
+{ id: "route", name: "Route Lines", from: "Metro maps in midnight enamel",
+  idea: "Each mail account is a coloured line. You follow it from the folders, through the list and into the conversation, so you always know which account you are in.",
+  move: "A conversation is a route. Past messages are stations, and the meetings still to come are the next stops.",
+  risk: "More drawing around the text. It needs discipline to stay calm with many accounts.",
+  mail: S => `<aside class="side">${brand}${newMail}<div class="fds">${allIn(S)}<div class="ln l1"><h3>dana.reyes@example.com</h3>${FOLD.map((f, i) => fold(f, 0, i > 6 ? "sub" : "")).join("")}</div><div class="ln l2"><h3>dana@example.org</h3>${FOLD2.map(f => fold(f)).join("")}</div></div></aside>
+    <section class="list"><nav class="mods">${modTabs("Mail")}${gear()}</nav><header><h1>All Inboxes</h1><span class="key"><i class="l1"></i>example.com<i class="l2"></i>example.org</span></header><div class="rows">${byDay((d, ms) => `<h2>${d[0]}</h2>${ms.map(m => row(m, S, `<i class="stn"></i>` + std(m), "l" + m.acc)).join("")}`)}</div></section>
+    <main class="read l${cur(S).acc}"><div class="topb">${searchBox}${sync}${me}</div><div class="scroll"><h1>${cur(S).sub}</h1><p class="psub">${tag(cur(S).tag)}${who(S)}</p>${tools}<div class="rt">${conv(S).map(x => `<div class="stop"><i class="stn"></i>${msg(x, S)}</div>`).join("")}<div class="stop here"><i class="stn"></i>${reply(S)}</div>${S.sel === "m1" ? EVENTS.map(e => `<div class="stop next"><i class="stn"></i><span class="ev"><b>${e[0]} ${e[1]}</b><strong>${e[2]}</strong><small>${e[3]}</small></span></div>`).join("") : ""}</div></div></main>`,
+  admin: () => `<aside class="side">${brand}<div class="fds">${ADMIN.map((g, i) => `<div class="ln l${[2, 3, 1][i]}"><h3>${g[0]}</h3>${g[1].map(p => fold(p, p[1] === "Mailcow")).join("")}</div>`).join("")}</div></aside>
+    <main class="adm"><nav class="mods">${modTabs("")}${gear(1)}</nav><header><h1>Mailcow</h1>${aStatus}</header>
+    <svg class="map" viewBox="0 0 1130 168" role="img" aria-label="How mail travels: Internet, Spam Check, Delivery, 48 Mailboxes. 3 messages are held in quarantine and 2 wait in the queue."><path class="p1" d="M40 56H1090"/><path class="p2" d="M330 56L396 122H540"/><path class="p3" d="M690 56L756 122H900"/><circle cx="40" cy="56" r="9"/><circle cx="330" cy="56" r="13"/><circle cx="690" cy="56" r="13"/><circle cx="1090" cy="56" r="13"/><circle class="w" cx="540" cy="122" r="11"/><circle class="w" cx="900" cy="122" r="11"/><text x="28" y="27">Internet</text><text x="330" y="27" class="m">Spam Check</text><text x="690" y="27" class="m">Delivery</text><text x="1104" y="27" class="e">48 Mailboxes</text><text x="562" y="119">Quarantine</text><text class="sm" x="562" y="140">3 Held, Oldest 2 Days</text><text x="922" y="119">Queue</text><text class="sm" x="922" y="140">2 Waiting Since 8:12</text></svg>
+    ${adminTabs}${adminTools}${table()}</main>` },
+
+{ id: "sort", name: "Sorting Room", from: "Pigeonholes and post-office yellow",
+  idea: "Mail arrives already sorted. Instead of one long list, your tags and saved searches sit side by side, each in its own compartment.",
+  move: "Label plates. Each compartment shows its name, its count and the rule that fills it.",
+  risk: "The biggest change in how the inbox works. The normal list would stay as a second view.",
+  mail: S => `<header class="bar">${brand}<nav class="mods">${modTabs("Mail")}${gear()}</nav>${searchBox}${btn("New Message", "pen", "pri")}${me}</header>
+    <div class="board"><header><button type="button" class="pick">${ic("inboxes")}<span>All Inboxes</span>${ic("chevron-down", "s")}</button><div class="chips"><button type="button" class="chip on">Sorted</button><button type="button" class="chip">List</button></div><span class="sp"></span>${btn("Add Compartment", "plus")}</header><div class="lanes">${LANES.map(l => { const ms = MAIL.filter(l[2]), u = ms.filter(m => unread(m, S)).length; return `<section class="lane"><div class="plate"><strong>${l[0]}</strong><em>${u ? u + " New" : "All Read"}</em><small>${l[1]}</small></div>${ms.map(m => row(m, S, std(m))).join("")}</section>`; }).join("")}</div></div>
+    <main class="read">${tools}<div class="scroll"><h1>${cur(S).sub}</h1><p class="psub">${tag(cur(S).tag)}${who(S)}</p>${thread(S)}</div>${reply(S)}</main>`,
+  admin: () => `<header class="bar">${brand}<nav class="mods">${modTabs("")}${gear(1)}</nav>${searchBox}${me}</header><aside class="side"><div class="fds">${adminNav}</div></aside>
+    <main class="adm"><header><h1>Mailcow</h1>${aStatus}</header>${adminTabs}${adminTools}<div class="lanes">${ALANES.map((l, i) => `<section class="lane"><div class="plate"><strong>${l[0]}</strong><em>${l[1]}</em></div><div class="cards">${BOXES.filter(l[2]).map(b => `<div class="card"><span class="ct"><strong>${b[0]}</strong>${st(b[5])}</span><small>${b[1] || "Nobody linked"}. Last sign-in: ${b[4]}</small>${meter(b)}${gb(b)}</div>`).join("")}${i ? "" : NEEDS.slice(1).map(n => `<div class="card"><strong>${n[1]}</strong><small>${n[2]}</small>${btn(n[3])}</div>`).join("")}</div>${i === 1 ? btn("Show 40 More") : ""}</section>`).join("")}</div></main>` },
+
+{ id: "graph", name: "Graphite Workspace", from: "WeManageIt's layout with eM Client's full table",
+  idea: "The straight, professional answer. WeManageIt's labelled sidebar, area switcher and facts panel, with eM Client's sortable columns on top and the message below.",
+  move: "One workspace across both products. Learn WeManageIt and you already know WeMailIt.",
+  risk: "The most familiar, so also the least surprising.",
+  mail: S => `<aside class="side">${brand}${newMail}<div class="fds">${folders(S)}<h3>Tags</h3>${tags}</div></aside>
+    <header class="bar"><button type="button" class="pick">${ic("mail")}<span>Mail</span>${ic("chevron-down", "s")}</button>${searchBox}<span class="sp"></span>${sync}${ib("calendar", "Calendar")}${ib("settings", "Settings")}${me}</header>
+    <main class="work"><div class="hd"><h1>All Inboxes</h1>${tools}</div><div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="true">All<em>11</em></button><button type="button" role="tab" aria-selected="false">Unread<em>${nUn(S)}</em></button><button type="button" role="tab" aria-selected="false">Flagged<em>3</em></button><button type="button" role="tab" aria-selected="false">With Files<em>4</em></button></div>
+    <div class="grid"><div class="gh"><span></span><span>From</span><span>Subject</span><span>Tag</span><span>Received ${ic("chevron-down","s")}</span></div>${MAIL.map(m => row(m, S, `<i class="ud"></i><strong>${m.p[0]}</strong><span class="r2"><b>${m.sub}</b> ${m.pre}</span><span>${tag(m.tag)}</span><time>${marks(m)}${when(m)}</time>`)).join("")}</div>
+    <section class="read"><div class="scroll"><h1>${cur(S).sub}</h1>${conv(S).slice().reverse().map(x => msg(x, S)).join("")}</div>${reply(S)}</section></main>
+    <aside class="ctx">${contact(S)}${agenda}${recent}</aside>`,
+  admin: () => `<aside class="side">${brand}<div class="fds">${adminNav}</div></aside><header class="bar"><button type="button" class="pick">${ic("settings")}<span>Administration</span>${ic("chevron-down", "s")}</button>${searchBox}<span class="sp"></span>${ib("mail", "Mail")}${ib("calendar", "Calendar")}${me}</header>
+    <main class="adm"><header><h1>Mailcow</h1>${aStatus}</header>${stats}${adminTabs}${adminTools}<div class="cols"><section>${table()}</section><aside><h2>lena.brandt</h2>${st("full")}<dl><dt>Person</dt><dd>Lena Brandt</dd><dt>Storage</dt><dd>9.4 of 10 GB${meter(BOXES[3])}</dd><dt>Last Sign-In</dt><dd>Tue 15:04</dd><dt>Aliases</dt><dd>design@example.com</dd></dl>${btn("Change Quota")}${btn("Reset Password")}</aside></div></main>` }
+];
+/* The mockup frame: compare, open one direction, switch screen and theme. */
+const V = { dir: "compare", scr: "mail", t: "dark", fit: true };
+const S = { sel: "m1", read: {} };
+const $ = id => document.getElementById(id);
+const appHTML = d => `<div class="app d-${d.id} v-${V.scr}" data-t="${V.t}">${d[V.scr](S)}</div>`;
+const readHash = () => {
+  const m = /^#(compare|[a-z]+)-(mail|admin)-(dark|light)$/.exec(location.hash);
+  if (m && (m[1] === "compare" || DIRS.some(d => d.id === m[1]))) { V.dir = m[1]; V.scr = m[2]; V.t = m[3]; }
+};
+const size = () => {
+  document.querySelectorAll(".th").forEach(t => { t.firstElementChild.style.transform = `scale(${t.clientWidth / 1440})`; });
+  const f = $("fit"); if (!f) return;
+  const w = $("stage").clientWidth, h = $("stage").clientHeight;
+  const aw = Math.max(1400, w), k = V.fit ? Math.min(1, w / aw) : 1, ah = Math.max(780, w < 1000 ? 875 : h / k);
+  f.style.cssText = `width:${aw}px;height:${ah}px;transform:scale(${k})`;
+  $("stage").style.overflowY = ah * k > h + 1 ? "auto" : "";
+};
+const draw = () => {
+  const one = DIRS.find(d => d.id === V.dir);
+  $("dirs").innerHTML = [{ id: "compare", name: "Compare All" }, ...DIRS].map(d => `<button type="button" data-d="${d.id}" aria-pressed="${d.id === V.dir}">${d.name}</button>`).join("");
+  document.querySelectorAll("[data-s]").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === V.scr));
+  document.querySelectorAll("[data-t0]").forEach(b => b.setAttribute("aria-pressed", b.dataset.t0 === V.t));
+  $("act").hidden = !one; $("act").setAttribute("aria-pressed", !V.fit);
+  $("stage").className = one && !V.fit ? "actual" : "";
+  $("stage").innerHTML = one ? `<div id="fit">${appHTML(one)}</div>`
+    : `<div id="cmp"><h1>Seven Directions For WeMailIt</h1><p>Each one is a live mockup with the same sample mail, so only the design differs. Open one, then switch between Mail and Administration, dark and light. You can also mix them, such as one direction's colours with another's layout. All names are fictional.</p><div class="cg">${DIRS.map(d => `<article class="cc"><div class="th"><div inert>${appHTML(d)}</div><button type="button" data-d="${d.id}" aria-label="Open ${d.name}"></button></div><h2>${d.name}</h2><p class="fr">${d.from}</p><p>${d.idea}</p><p><b>Signature:</b> ${d.move}</p><p><b>Trade-off:</b> ${d.risk}</p></article>`).join("")}</div></div>`;
+  size();
+};
+const go = () => { const h = `#${V.dir}-${V.scr}-${V.t}`; if (location.hash !== h) location.hash = h; else draw(); };
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.d) { V.dir = b.dataset.d; go(); }
+  else if (b.dataset.s) { V.scr = b.dataset.s; go(); }
+  else if (b.dataset.t0) { V.t = b.dataset.t0; go(); }
+  else if (b.id === "act") { V.fit = !V.fit; draw(); }
+  else if (b.dataset.m) {
+    const y = document.querySelector("#fit .rows,#fit .lanes,#fit .grid").scrollTop;
+    S.sel = b.dataset.m; S.read[b.dataset.m] = 1; draw();
+    document.querySelector("#fit .rows,#fit .lanes,#fit .grid").scrollTop = y;
+    document.querySelector(`#fit [data-m="${S.sel}"]`).focus({ preventScroll: true });
+  }
+});
+addEventListener("hashchange", () => { readHash(); draw(); });
+addEventListener("resize", size);
+readHash(); draw();
+}
+</script></body></html>

@@ -2988,7 +2988,13 @@ export function MailView({
           .filter(Boolean)
           .join(" · ")
       : "";
-  const listMeta = narrowMeta ? `${meta} · ${narrowMeta}` : meta;
+  // The headline's second line is what waits here ("6 Unread"); the rest stays small.
+  const metaParts = meta.split(" · ").filter(Boolean);
+  const unreadPart =
+    !searching && metaParts.at(-1)?.endsWith(" Unread") ? (metaParts.pop() ?? null) : null;
+  const waiting = unreadPart === "0 Unread" ? "Nothing Unread" : unreadPart;
+  if (!searching && view.kind === "unified-inbox") metaParts.length = 0;
+  const listMeta = [...metaParts, narrowMeta].filter(Boolean).join(" · ");
 
   const listBody =
     listError !== null && inDrafts ? (
@@ -3701,10 +3707,15 @@ export function MailView({
         }}
       >
         <div className="list-header">
-          <h2 id="list-title">{title}</h2>
-          <span className="meta" title={listMeta}>
-            {listMeta}
-          </span>
+          <h2 id="list-title" title={title}>
+            <span className="headline">{title}</span>
+          </h2>
+          {waiting !== null && <p className="waiting">{waiting}</p>}
+          {listMeta !== "" && (
+            <span className="meta" title={listMeta}>
+              {listMeta}
+            </span>
+          )}
         </div>
         {view.kind === "quarantine" && !searching ? (
           quarantinePane

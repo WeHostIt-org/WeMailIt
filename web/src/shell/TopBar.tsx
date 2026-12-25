@@ -8,8 +8,8 @@ import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
 import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
-import { useCompose } from "../compose/composeApi.ts";
 import { AccountMenu, type AccountPage } from "./AccountMenu.tsx";
+import { NewMessageButton } from "./NewMessageButton.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 import { SyncChip, type PasswordNeeded, type SyncControl } from "./SyncChip.tsx";
 import { SEND_AND_RECEIVE, sendReceiveTip } from "./syncLabel.ts";
@@ -91,7 +91,6 @@ export function TopBar({
   password,
   drawer,
 }: TopBarProps) {
-  const compose = useCompose();
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (!search || e.nativeEvent.isComposing) return;
     if (search.onKey?.(e)) return;
@@ -124,17 +123,7 @@ export function TopBar({
           <Icon name="menu" size="lg" />
         </button>
       )}
-      {compose.available ? (
-        <button type="button" className="btn btn-primary new-msg" onClick={compose.openNew}>
-          <Icon name="pen" />
-          New Message
-        </button>
-      ) : (
-        <InertButton label="New Message" className="btn btn-primary new-msg">
-          <Icon name="pen" />
-          New Message
-        </InertButton>
-      )}
+      {drawer && <NewMessageButton />}
 
       <SendAndReceive sync={sync} />
 

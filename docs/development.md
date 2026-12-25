@@ -2472,6 +2472,9 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-optional`  | Signed in with it off: Account Security offers to turn it on                                        |
 | `two-step-few-codes` | Signed in with it on and 2 recovery codes left                                                      |
 | `two-step-admin`     | Signed in with it on and required: Turn Off is disabled; Administration lists people                |
+| `sample`             | The desktop app with its sample mail, past First Time Setup: every pane of the mail window is filled |
+| `mailbox` | Signed in with Mailbox Login: mail (press Sync), contacts and calendars with example data |
+| `mailcow`, `mailcow-view-only` | Signed in as the administrator with Mailcow connected, changes allowed or not |
 | `search-busy`        | Signed in; every search answers `429 mail_busy` (the search error state)                            |
 | `actions-refused`    | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
 | `actions-partial`    | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |
@@ -2569,22 +2572,34 @@ Rules for `sw.js` (tested in `src/pwa/sw.test.ts` and `crates/wemailit-server/te
 
 ### Design Tokens
 
-All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS custom
-properties, with light and dark themes and the Compact density overrides. Components use
-only `var(--…)` values. The token names and values are the mockup's, except that account,
+Sizes, spacing and layers live in `web/src/styles/tokens.css` as CSS custom properties,
+with the Compact density overrides. Colours, type and shape live in the theme file,
+`web/src/styles/themes/night-field.css`, with its light and dark values. Components use
+only `var(--…)` values and never name a theme. The token names and values are the mockup's, except that account,
 tag and file-badge colours are named by slot or hue (`--color-account-1`,
 `--tag-cyan-bg`) rather than by the sample content (`work`, `harbor`). The composer's
 own tokens (`design/mockups/composer.html`, "Composer (new)") are in their own group,
-with `--color-scrim` in both dark blocks.
+with `--color-scrim` in both dark blocks of the theme.
 
-The visual theme follows the design tokens of WeManageIt, our sibling product: its
-"Graphite" theme (WeManageIt's `DESIGN.md`, with the values in `web/src/graphite.css`,
-`evolution.css` and `reading.css` of that repository). WeMailIt copies the Graphite
-light and dark values: graphite surfaces, Signal Cyan for selection, focus, links and
-the one primary action, magenta only as a brand note, and flat depth with no shadows.
-The approved main window mockup, `design/mockups/main-window.html`, uses the same
-values and marks the few it derives (tag, avatar and account colours). When
-WeManageIt's palette changes, update both files.
+The theme is **Night Field** (`design/mockups/redesign-directions.html`, Night Field): the
+sign-in page's field of points behind the window (`NetworkBackground` with the class
+`field`, drawn once and still), a large light headline, one cyan action, and a side column
+that is dark in both brightnesses. What stands on the side column has the class `on-dark`,
+which gives it the dark values whatever the page's brightness. The status and tag colours
+come from WeManageIt's "Graphite" theme.
+
+The six other directions of that mockup are planned themes (see the table in
+`docs/index.md`). To add one, copy `night-field.css`, put `[data-look="name"]` on its
+`:root` selectors and its `.on-dark` scope, import it after `night-field.css` in
+`styles/global.css`, and set `data-look` on `<html>` where the brightness is set
+(`preferences/`). The mockup's parts are in `design/mockups/redesign-directions/`;
+`node design/mockups/redesign-directions/build.js` joins them into the page. The screens
+beyond Mail and Administration, Mailcow are proposed in
+`design/mockups/night-field-screens/index.html` (pictures of the app with `screens.css`
+added); until that is approved they only follow the tokens.
+
+`public/offline.css`, `public/manifest.webmanifest` and the `theme-color` lines of
+`index.html` hold copies of a few values: keep them in step with the theme.
 
 ## Desktop App
 

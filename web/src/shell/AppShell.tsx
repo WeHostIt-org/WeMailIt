@@ -50,6 +50,7 @@ import { useLastUse } from "./useLastUse.ts";
 import { useOnline } from "./useOnline.ts";
 import type { EngineStatus } from "./engineStatus.ts";
 import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
+import { NetworkBackground } from "../signin/NetworkBackground.tsx";
 import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
@@ -780,12 +781,14 @@ export function AppShell({
                   <PopOut>
                     {module === "settings" && settings ? (
                       <div className="app app--settings" data-layout={layout.mode}>
+                        <NetworkBackground still className="field" />
                         {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
                         {!narrow && (
                           <ModuleRail
                             active={module}
                             onSelect={setModule}
                             mailUnread={mailUnread}
+                            newMessage={false}
                           />
                         )}
                         {settings({
@@ -809,6 +812,7 @@ export function AppShell({
                         data-layout={layout.mode}
                         data-keyboard={layout.keyboard ? "open" : undefined}
                       >
+                        {!phone && <NetworkBackground still className="field" />}
                         {!narrow && (
                           <ModuleRail
                             active={module}

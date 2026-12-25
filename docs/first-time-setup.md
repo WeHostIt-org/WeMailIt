@@ -411,7 +411,7 @@ notification and start-up options (shown off; they cannot be changed yet).
 
 ## Desktop App: Accounts
 
-Open **Settings** with the button at the bottom of the left rail. **Accounts** lists
+Open **Settings** with the last button in the row under **New Message**. **Accounts** lists
 the mail accounts on this computer with their servers, when they last synced and what
 the last sync found:
 

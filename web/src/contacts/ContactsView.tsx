@@ -3217,7 +3217,7 @@ function BooksPane({
     </li>
   );
   return (
-    <nav className="c-books" aria-label="Address Books">
+    <nav className="c-books side-pane on-dark" aria-label="Address Books">
       <ul className="c-book-list">{item("all", "All Contacts", String(total), false)}</ul>
       {accounts.map((a) => {
         const msg = bookMessage(syncs[a.accountId] ?? a.sync);

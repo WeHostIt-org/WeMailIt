@@ -1,6 +1,7 @@
 /*
  * Mail view: folder pane, message list, reading pane, contact sidebar.
- * Values come from styles/tokens.css only. Follows design/mockups/main-window.html.
+ * Values come from styles/tokens.css and the theme only. Follows
+ * design/mockups/redesign-directions.html, Night Field.
  */
 
 .workspace {
@@ -39,8 +40,6 @@
 
 /* ---------- Folder pane ---------- */
 .folders {
-  background: var(--color-bg-chrome);
-  border-right: var(--border-width) solid var(--color-border);
   overflow-y: auto;
   padding: var(--space-5) var(--space-4) var(--space-8);
 }
@@ -55,11 +54,9 @@
   gap: var(--space-3);
   width: 100%;
   padding: var(--space-2) var(--space-4);
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
-  color: var(--color-text-faint);
+  color: var(--color-text-muted);
   border-radius: var(--radius-xs);
 }
 
@@ -83,11 +80,6 @@
 }
 
 .folder-heading .acct-addr {
-  text-transform: none;
-  letter-spacing: var(--letter-spacing-normal);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -102,7 +94,7 @@
   width: 100%;
   padding: var(--folder-pad-y) var(--space-4);
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-md);
   color: var(--color-text);
   text-align: left;
 }
@@ -112,16 +104,17 @@
 }
 
 .folder:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-side-hover);
 }
 
 .folder[aria-current="page"] {
-  background: var(--color-surface-selected-strong);
+  background: var(--color-side-current);
   font-weight: var(--font-weight-semibold);
 }
 
-.folder[aria-current="page"] svg.icon {
-  color: var(--color-accent-text);
+.folder[aria-current="page"] svg.icon,
+.folder[aria-current="page"] .count {
+  color: var(--color-text);
 }
 
 .folder .label {
@@ -138,8 +131,8 @@
 }
 
 .folder .count.unread {
-  color: var(--color-accent-text);
-  font-weight: var(--font-weight-bold);
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
 }
 
 /* Folders inside folders: one step per level, up to four (`--depth`). */
@@ -219,23 +212,41 @@
   display: flex;
   flex-direction: column;
   min-height: var(--space-0);
-  background: var(--color-surface);
-  border-right: var(--border-width) solid var(--color-border);
 }
 
+/* The headline: what you are looking at, and under it what is waiting there. */
 .list-header {
-  padding: var(--space-6) var(--row-pad-x) var(--space-2);
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-4);
+  padding: var(--space-3) var(--space-8) var(--space-4);
 }
 
-.list-header h2 {
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-semibold);
+.list-header h2,
+.list-header .waiting {
+  font-size: var(--font-size-headline);
+  font-weight: var(--font-weight-light);
+  line-height: var(--line-height-headline);
+  letter-spacing: var(--letter-spacing-headline);
+}
+
+.list-header .headline {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.list-header .headline::after,
+.list-header .waiting::after {
+  content: ".";
+}
+
+.list-header .waiting {
+  color: var(--color-text-muted);
 }
 
 .list-header .meta {
+  display: block;
+  margin-top: var(--space-2);
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
   overflow: hidden;
@@ -247,46 +258,57 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x);
-  border-bottom: var(--border-width) solid var(--color-border);
+  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--space-8);
 }
 
 .chip-filter {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  height: calc(var(--control-h) - var(--space-2));
-  padding: var(--space-0) var(--space-4);
+  flex: none;
+  height: var(--control-h);
+  padding: var(--space-0) var(--space-5);
   border-radius: var(--radius-pill);
   border: var(--border-width) solid var(--color-border-strong);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-}
-
-.chip-filter:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-field-control);
+  font-size: var(--font-size-sm);
   color: var(--color-text);
 }
 
+.chip-filter:hover {
+  border-color: var(--color-text);
+}
+
 .chip-filter[aria-pressed="true"] {
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent);
-  color: var(--color-accent-text);
-  font-weight: var(--font-weight-medium);
+  background: var(--color-chip-on);
+  border-color: var(--color-chip-on);
+  color: var(--color-chip-on-text);
+  font-weight: var(--font-weight-semibold);
 }
 
 .list-toolbar .spacer {
   flex: 1;
 }
 
+/* The words are enough: no icons in the row of chips. */
+.list-toolbar .chip-filter > .icon:first-child {
+  display: none;
+}
+
+.list-toolbar .icon-btn,
+.reader-toolbar > * {
+  flex: none;
+}
+
 .sort-btn {
-  font-size: var(--font-size-xs);
+  padding: var(--space-0) var(--space-3);
 }
 
 .msg-scroll {
   overflow-y: auto;
   flex: 1;
   min-height: var(--space-0);
+  padding: var(--space-0) var(--space-5) var(--side-gap);
   /* MessageList keeps the rows in view in place itself, in every browser. */
   overflow-anchor: none;
 }
@@ -330,16 +352,8 @@
 }
 
 .date-group {
-  position: sticky;
-  top: var(--space-0);
-  z-index: var(--z-sticky);
-  padding: var(--space-3) var(--row-pad-x);
-  background: var(--color-surface-sunken);
-  border-bottom: var(--border-width) solid var(--color-divider);
-  font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--letter-spacing-caps);
-  text-transform: uppercase;
+  padding: var(--space-6) var(--space-6) var(--space-3);
+  font-size: var(--font-size-sm);
   color: var(--color-text-muted);
   display: flex;
   justify-content: space-between;
@@ -347,8 +361,7 @@
 
 .date-group .n {
   font-variant-numeric: tabular-nums;
-  font-weight: var(--font-weight-medium);
-  letter-spacing: var(--letter-spacing-normal);
+  font-size: var(--font-size-xs);
 }
 
 .msg {
@@ -357,35 +370,24 @@
   grid-template-columns: var(--avatar-md) minmax(0, 1fr);
   column-gap: var(--space-5);
   width: 100%;
-  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y)
-    calc(var(--row-pad-x) + var(--stripe-width));
+  padding: var(--row-pad-y) var(--space-6) var(--row-pad-y) var(--space-7);
   text-align: left;
-  border-bottom: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-row);
   cursor: pointer;
   transition: background var(--transition-fast);
 }
 
 .msg:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-row-hover);
 }
 
 .msg:focus-visible {
   outline-offset: calc(-1 * var(--focus-width));
-  border-radius: var(--space-0);
+  border-radius: var(--radius-row);
 }
 
 .msg[aria-selected="true"] {
-  background: var(--color-surface-selected);
-}
-
-.msg[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  right: var(--space-0);
-  top: var(--space-0);
-  bottom: var(--space-0);
-  width: var(--stripe-width);
-  background: var(--color-accent);
+  background: var(--color-row-selected);
 }
 
 /* Account stripe: identifies the source account in unified views */
@@ -393,9 +395,10 @@
   content: "";
   position: absolute;
   left: var(--space-0);
-  top: var(--space-0);
-  bottom: var(--space-0);
+  top: var(--space-6);
+  bottom: var(--space-6);
   width: var(--stripe-width);
+  border-radius: var(--radius-pill);
 }
 
 .msg.acct-1::before {
@@ -507,13 +510,13 @@
 }
 
 .msg.unread .time {
-  color: var(--color-accent-text);
+  color: var(--color-unread);
   font-weight: var(--font-weight-semibold);
 }
 
 .unread-dot {
   position: absolute;
-  left: calc(var(--stripe-width) + var(--space-2));
+  left: var(--space-2);
   top: calc(var(--row-pad-y) + var(--space-3));
   width: var(--dot-size);
   height: var(--dot-size);
@@ -529,7 +532,7 @@
 :root[data-density="compact"] .msg {
   grid-template-columns: minmax(0, 1fr);
   /* Room for the unread dot, which otherwise touches the sender without an avatar column. */
-  padding-left: calc(var(--row-pad-x) + var(--stripe-width) + var(--space-2));
+  padding-left: calc(var(--space-7) + var(--space-2));
 }
 
 :root[data-density="compact"] .msg .avatar,
@@ -553,16 +556,16 @@
   flex-direction: column;
   min-width: var(--space-0);
   min-height: var(--space-0);
-  background: var(--color-bg-app);
+  overflow: hidden;
+  background: var(--color-surface);
+  border-radius: var(--radius-panel) var(--radius-panel) var(--space-0) var(--space-0);
 }
 
 .reader-toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--toolbar-pad-y) var(--space-6);
-  background: var(--color-surface);
-  border-bottom: var(--border-width) solid var(--color-border);
+  padding: var(--space-6) var(--space-8) var(--space-0);
   flex-wrap: nowrap;
   overflow: hidden;
 }
@@ -582,7 +585,7 @@
   flex: 1;
   overflow-y: auto;
   min-height: var(--space-0);
-  padding: var(--space-8) var(--space-9) var(--space-6);
+  padding: var(--space-8) var(--space-10) var(--space-8);
 }
 
 .reader-inner {
@@ -600,9 +603,11 @@
 }
 
 .conv-head h1 {
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-title);
+  font-weight: var(--font-weight-regular);
   line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-title);
+  text-wrap: balance;
 }
 
 .conv-meta {
@@ -610,8 +615,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-4);
-  margin-top: var(--space-4);
-  font-size: var(--font-size-xs);
+  margin-top: var(--space-5);
+  font-size: var(--font-size-sm);
   color: var(--color-text-muted);
 }
 
@@ -621,7 +626,7 @@
 
 .participants .avatar {
   box-shadow: var(--space-0) var(--space-0) var(--space-0) var(--border-width-strong)
-    var(--color-bg-app);
+    var(--color-surface);
 }
 
 .participants .avatar + .avatar {
@@ -638,11 +643,18 @@
 .thread {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
 }
 
-.mail {
-  padding: var(--msg-card-pad);
+/* Messages stand one after another on the reading panel, parted by a line. */
+.thread > .mail {
+  padding: var(--msg-pad-y) var(--space-0);
+  border: var(--space-0);
+  border-radius: var(--space-0);
+  background: none;
+}
+
+.thread > .mail + .mail {
+  border-top: var(--border-width) solid var(--color-divider);
 }
 
 .mail-head {
@@ -861,12 +873,6 @@
   .img-note > .icon.spin {
     animation: none;
   }
-}
-
-.mail.collapsed {
-  padding-top: var(--space-5);
-  padding-bottom: var(--space-5);
-  background: var(--color-surface);
 }
 
 .mail.collapsed .mail-head {
@@ -1109,9 +1115,7 @@ p.save-status > .icon {
 }
 
 .quick-reply {
-  border-top: var(--border-width) solid var(--color-border);
-  background: var(--color-surface);
-  padding: var(--space-5) var(--space-9);
+  padding: var(--space-0) var(--space-9) var(--space-8);
 }
 
 .quick-reply .inner {
@@ -1175,9 +1179,75 @@ p.save-status > .icon {
 }
 
 /* ---------- Contact sidebar ---------- */
+
+/* The people of a conversation with more than one other person, joined as in the night
+   field (mail/PeopleField.tsx). */
+.people-field {
+  display: block;
+  width: 100%;
+  margin-bottom: var(--space-9);
+  overflow: visible;
+}
+
+.people-field line {
+  stroke: var(--color-text-muted);
+  stroke-width: var(--border-width);
+}
+
+.people-field circle {
+  stroke-width: var(--border-width-strong);
+}
+
+.people-field .pf-1 {
+  fill: var(--avatar-1-bg);
+  stroke: var(--avatar-1-fg);
+}
+
+.people-field .pf-2 {
+  fill: var(--avatar-2-bg);
+  stroke: var(--avatar-2-fg);
+}
+
+.people-field .pf-3 {
+  fill: var(--avatar-3-bg);
+  stroke: var(--avatar-3-fg);
+}
+
+.people-field .pf-4 {
+  fill: var(--avatar-4-bg);
+  stroke: var(--avatar-4-fg);
+}
+
+.people-field .pf-5 {
+  fill: var(--avatar-5-bg);
+  stroke: var(--avatar-5-fg);
+}
+
+.people-field .pf-6 {
+  fill: var(--avatar-6-bg);
+  stroke: var(--avatar-6-fg);
+}
+
+.people-field .pf-you {
+  fill: var(--color-action);
+  stroke: var(--color-action);
+}
+
+.people-field text {
+  fill: var(--color-text);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  text-anchor: middle;
+}
+
+.people-field .pf-you-text {
+  fill: var(--color-text-on-accent);
+}
+
+.people-field .pf-name {
+  font-weight: var(--font-weight-regular);
+}
 .sidebar {
-  background: var(--color-surface);
-  border-left: var(--border-width) solid var(--color-border);
   display: flex;
   flex-direction: column;
   min-height: var(--space-0);
@@ -1188,27 +1258,22 @@ p.save-status > .icon {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--toolbar-pad-y) var(--space-3);
-  border-bottom: var(--border-width) solid var(--color-border);
+  padding: var(--space-3) var(--space-6) var(--space-3) var(--space-8);
 }
 
 .sidebar-head h2 {
   flex: 1;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
   color: var(--color-text-muted);
-  padding-left: var(--space-3);
 }
 
 .sidebar-body {
   overflow-y: auto;
-  padding: var(--space-7) var(--space-7) var(--space-8);
+  padding: var(--space-3) var(--space-8) var(--space-8);
 }
 
 .workspace[data-sidebar="closed"] .sidebar-head {
-  border-bottom: var(--space-0);
   justify-content: center;
   padding-left: var(--space-0);
   padding-right: var(--space-0);
@@ -1264,15 +1329,12 @@ p.save-status > .icon {
 }
 
 .side-section {
-  margin-top: var(--space-8);
+  margin-top: var(--space-9);
 }
 
 .side-section h3 {
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
-  color: var(--color-text-faint);
   margin-bottom: var(--space-4);
 }
 
@@ -1281,11 +1343,6 @@ p.save-status > .icon {
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-5);
   padding: var(--space-4) var(--space-0);
-  border-top: var(--border-width) solid var(--color-divider);
-}
-
-.agenda li:first-child {
-  border-top: var(--space-0);
 }
 
 .agenda .day {
@@ -1295,8 +1352,6 @@ p.save-status > .icon {
 
 .agenda .dow {
   font-size: var(--font-size-2xs);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
   color: var(--color-text-muted);
 }
 
@@ -1307,6 +1362,12 @@ p.save-status > .icon {
 }
 
 .agenda .ev {
+  position: static;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  border-width: var(--space-0);
+  border-radius: var(--space-0);
   border-left: var(--stripe-width) solid var(--color-account-1);
   padding-left: var(--space-4);
   min-width: var(--space-0);
@@ -1352,10 +1413,8 @@ p.save-status > .icon {
 }
 
 /* ---------- Narrow windows ---------- */
-@media (max-width: 1200px) {
-  .sort-lbl {
-    display: none;
-  }
+.sort-lbl {
+  display: none;
 }
 
 @container reader (max-width: 640px) {
@@ -1365,6 +1424,20 @@ p.save-status > .icon {
 
   .reader-toolbar .btn {
     padding: var(--space-0) var(--space-4);
+  }
+}
+
+@container reader (max-width: 560px) {
+  .reader-toolbar {
+    gap: var(--space-0);
+  }
+
+  .reader-toolbar .btn {
+    padding: var(--space-0) var(--space-3);
+  }
+
+  .reader-toolbar .sep ~ * .lbl-core {
+    display: none;
   }
 }
 

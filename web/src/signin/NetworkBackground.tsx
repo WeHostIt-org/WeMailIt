@@ -68,10 +68,18 @@ function readColours(el: Element): Colours {
 }
 
 /**
- * `still`: one frame, never a loop (the small preview on setup's Review step). It asks for
+ * `still`: one frame, never a loop (the small preview on setup's Review step, and the night
+ * field behind the app's window). It asks for
  * no animation frame and listens only for its size and the theme.
  */
-export function NetworkBackground({ still = false }: { still?: boolean }) {
+export function NetworkBackground({
+  still = false,
+  className = "signin-story__network",
+}: {
+  still?: boolean;
+  /** Where it is drawn: the sign-in story panel, or the whole window ("field"). */
+  className?: string;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -223,5 +231,5 @@ export function NetworkBackground({ still = false }: { still?: boolean }) {
     };
   }, [still]);
 
-  return <canvas ref={ref} className="signin-story__network" aria-hidden="true" />;
+  return <canvas ref={ref} className={className} aria-hidden="true" />;
 }

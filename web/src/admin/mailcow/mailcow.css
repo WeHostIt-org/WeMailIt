@@ -93,6 +93,65 @@
   gap: var(--space-3);
 }
 
+.mc-headline {
+  margin: var(--space-0);
+}
+
+.mc-headline::after {
+  content: ".";
+}
+
+.mc-headline.waiting {
+  color: var(--color-text-muted);
+}
+
+/* Your Mailcow, WeMailIt, Your People: the sign-in page's diagram, with today's state. */
+.mc-flow {
+  display: flex;
+  align-items: center;
+  gap: var(--mc-flow-gap);
+}
+
+.mc-flow li {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: var(--mc-flow-w);
+  padding: var(--space-6) var(--space-7);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-row);
+  background: var(--color-surface);
+}
+
+.mc-flow li + li::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: var(--mc-flow-gap);
+  height: var(--border-width);
+  background: var(--color-border-strong);
+}
+
+.mc-flow .mid {
+  border-color: var(--color-accent-text);
+}
+
+.mc-flow .icon {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+
+.mc-flow b {
+  font-weight: var(--font-weight-medium);
+}
+
+.mc-flow span {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
 /* Back To Mailcow, Back To Mailboxes */
 .mc-back {
   display: inline-flex;
@@ -249,6 +308,7 @@
   place-items: center;
   background: var(--color-bg-app);
   color: var(--color-text-muted);
+  border-radius: var(--radius-sm);
 }
 
 .mc-tabs-chev:hover {
@@ -793,116 +853,152 @@
 }
 
 /* ---------- List and detail ---------- */
+/* The list, or the mailbox opened from it in its place, and Needs Attention beside it. */
 .mc-ld {
   display: grid;
-  grid-template-columns: var(--mc-list-w) minmax(0, 1fr);
-  gap: var(--space-7);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-10);
   align-items: start;
 }
 
-.mc-ld .mc-toolbar {
-  display: grid;
+.mc-ld:has(> .mc-needs) {
+  grid-template-columns: minmax(0, 1fr) var(--mc-needs-w);
 }
 
-.mc-ld .mc-toolbar .search {
-  max-width: none;
+.mc-ld.open .mc-ld-list,
+.mc-ld:not(.open) .mc-ld-det {
+  display: none;
 }
 
-.mc-ld .segmented {
-  justify-self: stretch;
+.mc-needs h2 {
+  margin: var(--space-4) var(--space-0) var(--space-3);
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-title);
+}
+
+.mc-needs .mc-attn li {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  padding: var(--space-5) var(--space-0);
+  border: var(--space-0);
+}
+
+.mc-needs .mc-attn .link-btn {
+  grid-column: 2;
+  justify-self: start;
 }
 
 .mc-rows {
   margin: var(--space-0);
   padding: var(--space-0);
   list-style: none;
+}
+
+/* A row and the column names share their columns. */
+.mc-row,
+.mc-cols-head {
+  width: 100%;
+  display: grid;
+  grid-template-columns:
+    var(--avatar-md) minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1.35fr) minmax(0, 1fr)
+    minmax(0, 0.9fr);
+  grid-template-areas:
+    "av nm who store last states"
+    "av ad who store last states";
+  column-gap: var(--space-6);
+  align-items: center;
+  padding: var(--row-pad-y) var(--space-7);
+  text-align: left;
   border-top: var(--border-width) solid var(--color-divider);
 }
 
-.mc-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: var(--avatar-md) minmax(0, 1fr);
-  column-gap: var(--space-5);
-  align-items: start;
-  padding: var(--row-pad-y) var(--space-7);
-  text-align: left;
-  border-bottom: var(--border-width) solid var(--color-divider);
+.mc-cols-head {
+  grid-template-areas: "av nm who store last states";
+  border-top: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
 }
 
 .mc-row:hover {
   background: var(--color-surface-hover);
 }
 
-.mc-row[aria-current="true"] {
-  background: var(--color-surface-selected);
-  box-shadow: inset var(--stripe-width) 0 0 var(--color-accent);
-}
-
 .mc-row .avatar {
-  margin-top: var(--space-1);
-}
-
-/* Always three lines; long text ends in "…" and is whole in the detail. */
-.mc-row .lines {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.mc-row .l1 {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.mc-row .nm {
-  flex: 1;
-  min-width: 0;
-  font-weight: var(--font-weight-semibold);
+  grid-area: av;
 }
 
 .mc-row .nm,
-.mc-row .ad,
-.mc-row .who {
+.mc-cols-head .nm {
+  grid-area: nm;
+}
+
+.mc-row .nm {
+  font-weight: var(--font-weight-semibold);
+}
+
+.mc-row .ad {
+  grid-area: ad;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+:is(.mc-row, .mc-cols-head) .who {
+  grid-area: who;
+}
+
+:is(.mc-row, .mc-cols-head) .store {
+  grid-area: store;
+}
+
+:is(.mc-row, .mc-cols-head) .last {
+  grid-area: last;
+}
+
+:is(.mc-row, .mc-cols-head) .states {
+  grid-area: states;
+}
+
+.mc-row :is(.nm, .ad, .who, .last) {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mc-row .ad,
-.mc-row .l3 {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  line-height: var(--line-height-body);
-}
-
-.mc-row .l3 {
+.mc-row .store {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
+  gap: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  white-space: nowrap;
 }
 
-.mc-row .l3 .mc-meter {
-  width: calc(var(--mc-meter-w) / 2);
+.mc-row .store .mc-meter {
+  width: var(--mc-meter-row-w);
 }
 
-.mc-row .used {
-  flex: none;
-}
-
-.mc-row .who {
-  min-width: 0;
+.mc-row .states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .mc-row .who.none {
   color: var(--color-text-faint);
 }
 
+.mc-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-success);
+  font-weight: var(--font-weight-semibold);
+}
+
 .mc-back-row {
-  display: none;
   padding: var(--space-5) var(--space-7) var(--space-0);
 }
 
@@ -1237,6 +1333,18 @@ table.mc-t {
 
 /* ---------- Narrow windows ----------
    The widths are written out: queries cannot read custom properties. */
+@container mc (max-width: 1000px) {
+  .mc-ld:has(> .mc-needs) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-7);
+  }
+
+  /* The headline still counts them, and Overview lists them. */
+  .mc-needs {
+    display: none;
+  }
+}
+
 @container mc (max-width: 900px) {
   .mc-ov-cols {
     grid-template-columns: minmax(0, 1fr);
@@ -1245,25 +1353,23 @@ table.mc-t {
 
 /* The list and the mailbox take turns. */
 @container mc (max-width: 760px) {
-  .mc-ld {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mc-ld.open .mc-ld-list,
-  .mc-ld:not(.open) .mc-ld-det {
+  .mc-flow,
+  .mc-cols-head,
+  .mc-row .last {
     display: none;
   }
 
-  .mc-back-row {
-    display: block;
+  .mc-row {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "av nm states"
+      "av ad ad"
+      "av store who";
+    row-gap: var(--space-1);
   }
 
-  .mc-ld .mc-toolbar {
-    display: flex;
-  }
-
-  .mc-ld .mc-toolbar .search {
-    max-width: var(--field-max);
+  .mc-row .avatar {
+    align-self: start;
   }
 }
 

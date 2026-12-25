@@ -11,6 +11,7 @@ import {
   type MailcowClient,
   type MailcowConnection,
   type MailcowFailure,
+  type MailcowOverview,
   type MailcowResult,
   type MailcowStatus,
 } from "../../api/mailcow.ts";
@@ -73,6 +74,9 @@ export interface Section {
   adminPage: string;
   /** Shows a number on a tab (mailboxes, aliases, ...). */
   setCount: (tab: Tab, n: number) => void;
+  /** What Mailcow reported at a glance: the headline and Needs Attention use it. */
+  overview: MailcowOverview | null;
+  setOverview: (o: MailcowOverview) => void;
   /** What `open` asked to select (a mailbox address), or null. */
   select: string | null;
   /** Administration · People, with the person who has this address open (null: the list). */

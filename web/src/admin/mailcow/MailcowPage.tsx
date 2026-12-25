@@ -14,7 +14,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useClients } from "../../api/clientsContext.ts";
-import type { MailcowFailure, MailcowResult, MailcowStatus } from "../../api/mailcow.ts";
+import type {
+  MailcowFailure,
+  MailcowOverview,
+  MailcowResult,
+  MailcowStatus,
+} from "../../api/mailcow.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useProof } from "../../twostep/useProof.tsx";
 import { AliasesView, DomainsView } from "./AliasesView.tsx";
@@ -81,6 +86,14 @@ export function MailcowPage({
   /** Mailcow did not answer the last read, since this time. */
   const [downSince, setDownSince] = useState<number | null>(null);
   const [counts, setCounts] = useState<Partial<Record<Tab, number>>>({});
+  /** The last overview read, and the Refresh it belongs to. */
+  const [glance, setGlance] = useState<{ revision: number; data: MailcowOverview } | null>(null);
+  const setOverview = useCallback(
+    (data: MailcowOverview) => {
+      setGlance({ revision, data });
+    },
+    [revision],
+  );
   const [bannerFailure, setBannerFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const focusTitle = useRef(true);
@@ -109,6 +122,20 @@ export function MailcowPage({
     if (document.activeElement?.closest('[aria-modal="true"]')) return;
     titleRef.current?.focus();
   });
+
+  // Mailboxes shows Needs Attention beside the list: read again after a Refresh there. Its
+  // failure needs no words of its own, the list says it.
+  const glanceWanted = tab === "mailboxes" && !!status?.connection && glance?.revision !== revision;
+  useEffect(() => {
+    if (!glanceWanted) return;
+    let cancelled = false;
+    void client.overview().then((r) => {
+      if (!cancelled && r.kind === "ok") setOverview(r.value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, glanceWanted, setOverview]);
 
   const reloadStatus = useCallback(() => {
     setStatusRevision((n) => n + 1);
@@ -281,6 +308,8 @@ export function MailcowPage({
     open,
     adminPage: c.adminPage,
     setCount,
+    overview: glance?.data ?? null,
+    setOverview,
     select,
     openPeople: onOpenPeople,
     addPerson: async (address, name) => {
@@ -373,12 +402,16 @@ export function MailcowPage({
   return (
     // Every tab but Overview fills the window: only the lists, tables and lines scroll.
     <div className={tab === "overview" ? "mc-page" : "mc-page mc-fill"}>
-      <p className="crumbs">Administration · Mail Server</p>
       <div className="mc-head">
         <div>
-          <h1 className="page-title" tabIndex={-1} ref={titleRef}>
+          <h1 className="page-title mc-headline" tabIndex={-1} ref={titleRef}>
             Mailcow
           </h1>
+          {(down || glance) && (
+            <p className="page-title mc-headline waiting">
+              {down ? "Not Answering" : thingsToLookAt(glance?.data.needsAttention.length ?? 0)}
+            </p>
+          )}
           <p className="lede">
             {host}
             {c.mailcowVersion ? ` · Mailcow ${c.mailcowVersion}` : ""} ·{" "}
@@ -387,6 +420,11 @@ export function MailcowPage({
             )}
           </p>
         </div>
+        <Flow
+          mailcow={down ? "Not Answering" : "Answering"}
+          changes={modeOf(c) === "rw" ? "Changes Allowed" : "View Only"}
+          mailboxes={glance?.data.mailboxes.total ?? null}
+        />
         <div className="mc-head-acts">
           <button
             type="button"
@@ -449,6 +487,47 @@ export function MailcowPage({
       </div>
       {proof.dialog}
     </div>
+  );
+}
+
+/** The headline's second line. */
+function thingsToLookAt(n: number): string {
+  if (n === 0) return "Nothing To Look At";
+  return n === 1 ? "1 Thing To Look At" : `${String(n)} Things To Look At`;
+}
+
+/** The sign-in page's diagram, with what is true now under each name. */
+function Flow({
+  mailcow,
+  changes,
+  mailboxes,
+}: {
+  mailcow: string;
+  changes: string;
+  mailboxes: number | null;
+}) {
+  return (
+    <ul className="mc-flow" aria-label="Your Mailcow And WeMailIt">
+      <li>
+        <Icon name="server" />
+        <b>Your Mailcow</b>
+        <span>{mailcow}</span>
+      </li>
+      <li className="mid">
+        <Icon name="logo" />
+        <b>WeMailIt</b>
+        <span>{changes}</span>
+      </li>
+      <li>
+        <Icon name="users" />
+        <b>Your People</b>
+        <span>
+          {mailboxes === null
+            ? "Reading…"
+            : `${String(mailboxes)} ${mailboxes === 1 ? "Mailbox" : "Mailboxes"}`}
+        </span>
+      </li>
+    </ul>
   );
 }
 

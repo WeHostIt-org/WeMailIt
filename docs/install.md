@@ -210,12 +210,15 @@ Everything else (DKIM, rate limits, sync jobs, transport maps, TLS policy, spam 
 settings, administrators and API keys, updates and backups) stays in Mailcow's own admin
 page: **Overview** lists it, and **Open Mailcow Admin Page** at the top opens it.
 
-**Finding your way.** One line under the title says what WeMailIt may do now (changes
+**Finding your way.** The headline says how many things need a look, and beside it a small
+picture shows whether Mailcow answers, whether changes are allowed and how many mailboxes
+there are. One line under it says what WeMailIt may do now (changes
 allowed, view only, a read-only key, a refused key or a recovery session), with the
 button to change it. **Connection**, beside **Refresh**, opens the address, the API key and
-the switch for changes. The tabs also move with the Left and Right arrows, Home and End. In
-a narrow window a mailbox opens in the list's place: **Back To Mailboxes** returns to the
-list as you left it.
+the switch for changes. The tabs also move with the Left and Right arrows, Home and End.
+**Mailboxes** lists every mailbox with its person, storage, last sign-in and state, and
+**Needs Attention** beside it. Choose a mailbox to open it in the list's place: **Back To
+Mailboxes** returns to the list as you left it.
 
 - **Nothing is ever deleted from WeMailIt.** Mailboxes, domains, aliases, app passwords
   and mail are deleted only in Mailcow's own admin page. Use **Turn Off** instead: the

@@ -1,0 +1,297 @@
+/*
+ * Night Field, WeMailIt's look: the sign-in page's field of points behind the whole window,
+ * a large light headline, one cyan action, and a side column that is dark in both
+ * brightnesses. Approved mockup: design/mockups/redesign-directions.html,
+ * Night Field.
+ *
+ * A theme file holds colours, type and shape; sizes and spacing stay in ../tokens.css.
+ * To add another theme, copy this file, put [data-look="name"] on each :root selector and on
+ * the .on-dark scope, and import it after this one in ../global.css. Components never name a theme.
+ */
+
+:root {
+  /* Surfaces: light */
+  --color-bg-app: #e6ebef;
+  --color-bg-chrome: #e6ebef;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-mail-frame-bg: #ffffff; /* the HTML mail document's page (frame_document.rs) */
+  --color-surface-sunken: #e9eef2;
+  --color-surface-hover: #e9eef2;
+  --color-surface-selected: #dcf0f4;
+  --color-surface-selected-strong: #dcf0f4;
+  --color-border: #d5dce2;
+  --color-divider: #d5dce2;
+  --color-border-strong: #74818d;
+
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #4d5a66;
+  --color-text-faint: #596672;
+
+  /* Accent */
+  --color-accent: #00697b;
+  --color-accent-soft: #dcf0f4;
+  --color-accent-text: #00697b;
+  --color-action: #00cbea; /* action: primary button fill, both themes */
+  --color-action-hover: #52def2; /* action-hover */
+  --color-text-on-accent: #07181d; /* action-ink */
+  --color-brand: #b00089; /* pink (Brand Magenta) */
+  --color-unread: #00697b;
+
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9; /* derived: status-warn tint */
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8; /* = tag green bg (setup window) */
+  --color-danger-soft: #f9e5e4; /* derived: status-bad tint (setup window) */
+  --color-focus: #00697b;
+
+  /* Tooltip: the page's colours, inverted */
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+
+  --color-meter-track: #cdd6dd;
+  --color-meter-fill: #00697b;
+
+  /* Account identity */
+  --color-account-1: #00697b;
+  --color-account-2: #b00089;
+
+  /* Tags: a tint and its ink */
+  --tag-cyan-bg: #e0f4f7;
+  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8;
+  --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;
+  --tag-blue-fg: #305d92; /* WeManageIt link blue */
+  --tag-amber-bg: #fbf0d9;
+  --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;
+  --tag-pink-fg: #b00089;
+  --tag-grey-bg: #edf1f4; /* = avatar-6: panel-raised */
+  --tag-grey-fg: #53606c; /* = avatar-6: secondary */
+  --avatar-6-bg: #edf1f4; /* panel-raised */
+  --avatar-6-fg: #53606c; /* secondary */
+  --cal-6-bg: #eee8f7;
+  --cal-6-fg: #5b3d99;
+
+  /* The night field behind the window, and what floats on it */
+  --field-bg: radial-gradient(ellipse at 38% 30%, #dce5eb, var(--color-bg-app) 62%);
+  --field-line: 101, 115, 127;
+  --field-dot: 101, 115, 127;
+  --color-row-hover: rgb(255 255 255 / 0.55);
+  --color-row-selected: #ffffff;
+  --color-field-control: rgb(255 255 255 / 0.8); /* search and chips on the field */
+  --color-chip-on: #172027;
+  --color-chip-on-text: #ffffff;
+  --color-side-bg: #171c21; /* the side column is dark in both */
+
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* The side column (values for .on-dark, never the page's) */
+  --color-side-current: rgb(255 255 255 / 0.11);
+  --color-side-hover: rgb(255 255 255 / 0.08);
+  --color-side-module: #0f3640;
+  --color-brand-mail: #00cbea;
+  --color-brand-it: #f331c5;
+
+  /* Type. Lexend first; Segoe UI until the font ships with the app. */
+  --font-sans:
+    "Lexend Variable", Lexend, "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell",
+    "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-weight-light: 300; /* headlines */
+  --font-weight-regular: 400; /* 300 once Lexend ships: Segoe UI is too thin at that weight */
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 600;
+  --letter-spacing-headline: -0.035em;
+  --letter-spacing-title: -0.025em;
+
+  /* Shape */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-row: 12px;
+  --radius-panel: 20px;
+  --radius-pill: 999px;
+
+  color-scheme: light;
+}
+
+/*
+ * Dark, declared twice with the same values: for "follow system" and for an explicit
+ * data-theme="dark". The second also covers .on-dark, the parts that are dark in both
+ * brightnesses. Keep the two blocks identical.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg-app: #12161a;
+    --color-bg-chrome: #12161a;
+    --color-surface: #1a1f24;
+    --color-surface-raised: #1a1f24;
+    --color-mail-frame-bg: #171b1f;
+    --color-surface-sunken: #272e35;
+    --color-surface-hover: #272e35;
+    --color-surface-selected: #1c3a45;
+    --color-surface-selected-strong: #1c3a45;
+    --color-border: #2c343b;
+    --color-divider: #2c343b;
+    --color-border-strong: #69747f;
+    --color-text: #f3f5f7;
+    --color-text-muted: #aeb8c3;
+    --color-text-faint: #aeb8c3;
+    --color-accent: #00cbea;
+    --color-accent-soft: #1c3a45;
+    --color-accent-text: #2ad6f0;
+    --color-brand: #f331c5;
+    --color-unread: #2ad6f0;
+    --color-flag: #ffd17d;
+    --color-danger: #ff9b98;
+    --color-success: #79dfa0;
+    --color-warning-soft: #352a12; /* derived: status-warn tint */
+    --color-warning-text: #ffd17d;
+    --color-success-soft: #16301f; /* = tag green bg */
+    --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
+    --color-focus: #00cbea;
+    --color-tooltip-bg: #f3f5f7;
+    --color-tooltip-text: #1a1f24;
+    --color-meter-track: #38424b;
+    --color-meter-fill: #00cbea;
+    --color-account-1: #00cbea;
+    --color-account-2: #f331c5;
+    /* derived tints; inks from Graphite's dark/contrast palette */
+    --tag-cyan-bg: #12303a;
+    --tag-cyan-fg: #6fe3f5;
+    --tag-green-bg: #16301f;
+    --tag-green-fg: #79dfa0;
+    --tag-blue-bg: #1b2a3d;
+    --tag-blue-fg: #b1d3fc;
+    --tag-amber-bg: #352a12;
+    --tag-amber-fg: #ffd17d;
+    --tag-pink-bg: #3a1733;
+    --tag-pink-fg: #ff9bdf;
+    --tag-grey-bg: #20262c;
+    --tag-grey-fg: #c3ccd5;
+    --avatar-6-bg: #20262c;
+    --avatar-6-fg: #c3ccd5;
+    --cal-6-bg: #2a2140;
+    --cal-6-fg: #cdb8ff;
+
+    --color-scrim: rgba(0, 0, 0, 0.55);
+
+    --field-bg: radial-gradient(ellipse at 38% 30%, #212830, var(--color-bg-app) 62%);
+    --field-line: 198, 208, 218;
+    --field-dot: 198, 208, 218;
+    --color-row-hover: rgb(255 255 255 / 0.06);
+    --color-row-selected: #1c3a45;
+    --color-field-control: rgb(18 22 26 / 0.8);
+    --color-chip-on: #f3f5f7;
+    --color-chip-on-text: #12161a;
+    --color-side-bg: rgb(18 22 26 / 0.88);
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"],
+.on-dark {
+  --color-bg-app: #12161a;
+  --color-bg-chrome: #12161a;
+  --color-surface: #1a1f24;
+  --color-surface-raised: #1a1f24;
+  --color-mail-frame-bg: #171b1f;
+  --color-surface-sunken: #272e35;
+  --color-surface-hover: #272e35;
+  --color-surface-selected: #1c3a45;
+  --color-surface-selected-strong: #1c3a45;
+  --color-border: #2c343b;
+  --color-divider: #2c343b;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #aeb8c3;
+  --color-text-faint: #aeb8c3;
+  --color-accent: #00cbea;
+  --color-accent-soft: #1c3a45;
+  --color-accent-text: #2ad6f0;
+  --color-brand: #f331c5;
+  --color-unread: #2ad6f0;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12; /* derived: status-warn tint */
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f; /* = tag green bg */
+  --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #1a1f24;
+  --color-meter-track: #38424b;
+  --color-meter-fill: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  /* derived tints; inks from Graphite's dark/contrast palette */
+  --tag-cyan-bg: #12303a;
+  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f;
+  --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;
+  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12;
+  --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;
+  --tag-pink-fg: #ff9bdf;
+  --tag-grey-bg: #20262c;
+  --tag-grey-fg: #c3ccd5;
+  --avatar-6-bg: #20262c;
+  --avatar-6-fg: #c3ccd5;
+  --cal-6-bg: #2a2140;
+  --cal-6-fg: #cdb8ff;
+
+  --color-scrim: rgba(0, 0, 0, 0.55);
+
+  --field-bg: radial-gradient(ellipse at 38% 30%, #212830, var(--color-bg-app) 62%);
+  --field-line: 198, 208, 218;
+  --field-dot: 198, 208, 218;
+  --color-row-hover: rgb(255 255 255 / 0.06);
+  --color-row-selected: #1c3a45;
+  --color-field-control: rgb(18 22 26 / 0.8);
+  --color-chip-on: #f3f5f7;
+  --color-chip-on-text: #12161a;
+  --color-side-bg: rgb(18 22 26 / 0.88);
+
+  color-scheme: dark;
+}
+
+/* Built from the pairs above, so they follow .on-dark too. */
+:root,
+.on-dark {
+  /* Avatars (derived: reuse the tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);
+  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg);
+  --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);
+  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg);
+  --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);
+  --avatar-5-fg: var(--tag-pink-fg);
+  /* The six calendar colours: the tag pairs, and a violet of their own. */
+  --cal-1-bg: var(--tag-cyan-bg);
+  --cal-1-fg: var(--tag-cyan-fg);
+  --cal-2-bg: var(--tag-green-bg);
+  --cal-2-fg: var(--tag-green-fg);
+  --cal-3-bg: var(--tag-blue-bg);
+  --cal-3-fg: var(--tag-blue-fg);
+  --cal-4-bg: var(--tag-amber-bg);
+  --cal-4-fg: var(--tag-amber-fg);
+  --cal-5-bg: var(--tag-pink-bg);
+  --cal-5-fg: var(--tag-pink-fg);
+  --color-cal-now: var(--color-brand);
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+}

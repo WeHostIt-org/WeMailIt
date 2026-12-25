@@ -1,25 +1,25 @@
 /*
  * The page the service worker (sw.js) shows when a page of WeMailIt cannot be loaded.
- * A static file outside the Vite build: the values are copies of web/src/styles/tokens.css
+ * A static file outside the Vite build: the values are copies of web/src/styles/tokens.css and themes/night-field.css
  * (keep them in step). No inline styles anywhere (the Content-Security-Policy forbids them).
  */
 
 :root {
-  --color-bg-app: #f3f5f7;
+  --color-bg-app: #e6ebef;
   --color-surface: #ffffff;
-  --color-border: #cbd2d9;
+  --color-border: #d5dce2;
   --color-text: #172027;
-  --color-text-muted: #53606c;
+  --color-text-muted: #4d5a66;
   --color-action: #00cbea;
   --color-action-hover: #52def2;
   --color-text-on-accent: #07181d;
-  --color-focus: #00788c;
+  --color-focus: #00697b;
   --font-sans:
-    "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue",
-    Arial, sans-serif;
-  --font-size-md: 13.5px;
+    "Lexend Variable", Lexend, "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell",
+    "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-size-md: 14px;
   --font-size-xl: 19px;
-  --font-weight-bold: 650;
+  --font-weight-bold: 600;
   --line-height-tight: 1.25;
   --line-height-body: 1.5;
   --space-4: 8px;
@@ -27,7 +27,7 @@
   --space-7: 16px;
   --space-9: 24px;
   --space-10: 32px;
-  --radius-sm: 7px;
+  --radius-sm: 8px;
   --radius-lg: 12px;
   --border-width: 1px;
   --focus-width: 2px;
@@ -39,11 +39,11 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg-app: #0f1215;
-    --color-surface: #171b1f;
-    --color-border: #30373f;
+    --color-bg-app: #12161a;
+    --color-surface: #1a1f24;
+    --color-border: #2c343b;
     --color-text: #f3f5f7;
-    --color-text-muted: #c3ccd5;
+    --color-text-muted: #aeb8c3;
     --color-focus: #00cbea;
     color-scheme: dark;
   }
