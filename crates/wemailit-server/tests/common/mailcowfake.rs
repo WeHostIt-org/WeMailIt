@@ -269,6 +269,15 @@ impl FakeMailcow {
     /// A server whose mail engine reaches `imap` when it asks this Mailcow's
     /// host for IMAP on 993, and which accepts the app passwords made here.
     pub fn server_with_imap(&self, imap: &Arc<wemailit_core::testing::FakeImap>) -> TestServer {
+        self.server_with_imap_and(imap, |o| o)
+    }
+
+    /// [`Self::server_with_imap`] with other mail options.
+    pub fn server_with_imap_and(
+        &self,
+        imap: &Arc<wemailit_core::testing::FakeImap>,
+        change: impl FnOnce(wemailit_server::mail::MailOptions) -> wemailit_server::mail::MailOptions,
+    ) -> TestServer {
         let accounts = imap.clone();
         self.state.lock().unwrap().on_app_password =
             Some(Box::new(move |user, password, works| {
@@ -284,14 +293,14 @@ impl FakeMailcow {
             l.local_addr().unwrap().port()
         };
         TestServer::builder()
-            .mail(wemailit_server::mail::MailOptions {
+            .mail(change(wemailit_server::mail::MailOptions {
                 test_hooks: wemailit_core::TestHooks::trust_roots(&roots)
                     .unwrap()
                     .with_sieve_port(closed())
                     .with_dav_port(closed())
                     .with_mailcow_ports(imap.port(), closed()),
                 ..wemailit_server::mail::MailOptions::default()
-            })
+            }))
             .build()
     }
 

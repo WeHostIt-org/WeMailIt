@@ -76,6 +76,13 @@ impl LinkedBy {
     pub fn through_app_password(self) -> bool {
         self != Self::Password
     }
+
+    /// The person's own mailbox: the one Mailbox Login signs them in with. What
+    /// the mail server says about somebody else's or a shared one is nothing
+    /// about them.
+    pub fn is_own(self) -> bool {
+        matches!(self, Self::Password | Self::SingleSignOn)
+    }
 }
 
 /// SQL: whether the link `l` (`mail_account_links`) may be shown now, whatever

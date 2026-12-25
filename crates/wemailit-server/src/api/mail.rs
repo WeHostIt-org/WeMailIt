@@ -1858,10 +1858,10 @@ mod access {
                         // `created_at` is stored) signed in with it or an older
                         // one. A session that signed in since with a newer
                         // password stored one, so it never gets here (above).
-                        // An app password WeMailIt made (a shared mailbox, say)
-                        // signs nobody in: no session ends for it.
+                        // A shared mailbox, or somebody else's, signs nobody
+                        // in: no session ends for it.
                         let signs_in = store::links::account_link(&tx, &owner, account.0)?
-                            .is_none_or(|l| !l.linked_by.through_app_password());
+                            .is_none_or(|l| l.linked_by.is_own());
                         let sessions = if signs_in {
                             store::delete_user_method_sessions_before(
                                 &tx,
@@ -1991,8 +1991,8 @@ mod access {
         }
 
         /// The answer to a request whose sync met a refused stored password.
-        /// A mailbox opened through an app password (a shared one, say) signs
-        /// nobody in, so nobody is told to sign in again for it.
+        /// Only for the person's own mailbox are they told to sign in again: a
+        /// shared one, or somebody else's, signs nobody in.
         async fn password_rejected_answer(&self, account: AccountId) -> AppError {
             let owner = self.handle.owner().as_str().to_owned();
             let link = match self
@@ -2005,19 +2005,20 @@ mod access {
                 Ok(link) => link,
                 Err(err) => return AppError::from(err),
             };
-            if link.is_some_and(|l| l.linked_by.through_app_password()) {
-                AppError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    ErrorCode::MailAuthenticationFailed,
-                    "The mail server no longer accepts WeMailIt's app password for this \
-                     mailbox. Connect the mailbox again.",
-                )
-            } else if self.ctx.mailbox_session {
+            let own = link.as_ref().is_none_or(|l| l.linked_by.is_own());
+            if own && self.ctx.mailbox_session {
                 AppError::new(
                     StatusCode::UNAUTHORIZED,
                     ErrorCode::Unauthenticated,
                     "Your mailbox password has changed. Sign in again with your new mailbox \
                      password.",
+                )
+            } else if link.is_some_and(|l| l.linked_by.through_app_password()) {
+                AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::MailAuthenticationFailed,
+                    "The mail server no longer accepts WeMailIt's app password for this \
+                     mailbox. Connect the mailbox again.",
                 )
             } else {
                 AppError::new(

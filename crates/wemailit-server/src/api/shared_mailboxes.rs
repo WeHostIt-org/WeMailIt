@@ -324,11 +324,31 @@ fn connected_mailcow(c: &Conn) -> anyhow::Result<Option<String>> {
     Ok(mailcow::store::control(c)?.map(|m| m.address))
 }
 
-/// `mailbox` was shared on another Mailcow than the connected one: what has the
-/// same address here may be somebody else's.
+/// `mailbox` was shared on another Mailcow than the connected one (or none is
+/// connected): what has the same address here may be somebody else's.
 fn other_mailcow(c: &Conn, mailbox: &str) -> anyhow::Result<bool> {
     let connected = connected_mailcow(c)?;
-    Ok(shared::shared_on(c, mailbox)?.is_some_and(|on| connected.is_some_and(|a| a != on)))
+    Ok(shared::shared_on(c, mailbox)?.is_some_and(|on| connected.is_none_or(|a| a != on)))
+}
+
+/// [`may_add`] once the app password was made on the Mailcow at `made_at`: that
+/// one must still be the one the mailbox is shared on.
+pub(super) fn may_record(
+    c: &Conn,
+    user_id: i64,
+    mailbox: &str,
+    made_at: &str,
+) -> anyhow::Result<Option<Failure>> {
+    if let Some(refused) = may_add(c, user_id, mailbox)? {
+        return Ok(Some(refused));
+    }
+    let on = shared::shared_on(c, &mailbox.to_ascii_lowercase())?;
+    Ok((on.as_deref() != Some(made_at)).then(|| {
+        Failure::refused(
+            "other_mailcow",
+            conflict("The connected Mailcow changed meanwhile. Try again."),
+        )
+    }))
 }
 
 fn list(c: &Conn) -> anyhow::Result<SharedMailboxesResponse> {
@@ -863,16 +883,32 @@ fn require_standard(current: &CurrentSession) -> ApiResult<()> {
 
 /// `handle` for adding another account to `user_id`'s mail. The shared mailboxes
 /// an administrator gave them (as many as they like, D1) take up no room under
-/// `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER`.
+/// `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER`. Only accounts that are really there
+/// count, not what a failed Add left behind.
 pub(super) async fn make_room(
     state: &AppState,
     user_id: i64,
     handle: wemailit_core::OwnerHandle,
 ) -> wemailit_core::OwnerHandle {
-    match state.db().call(move |c| shared::accounts(c, user_id)).await {
-        Ok(n) => handle.with_more_accounts(u32::try_from(n).unwrap_or(0)),
+    let shared = match state.db().call(move |c| shared::accounts(c, user_id)).await {
+        Ok(ids) => ids,
         Err(e) => {
             tracing::warn!(error = %e, "could not look for shared mailboxes");
+            return handle;
+        }
+    };
+    if shared.is_empty() {
+        return handle;
+    }
+    // All of the person's accounts, as the limit counts them.
+    let all = state.engine().for_owner(handle.owner().clone());
+    match all.accounts().await {
+        Ok(there) => {
+            let n = there.iter().filter(|a| shared.contains(&a.id.0)).count();
+            handle.with_more_accounts(u32::try_from(n).unwrap_or(0))
+        }
+        Err(e) => {
+            tracing::warn!(code = e.code.as_str(), "could not count shared mailboxes");
             handle
         }
     }

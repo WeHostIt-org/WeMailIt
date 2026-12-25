@@ -25,7 +25,7 @@ struct Rig {
     mailcow: FakeMailcow,
     s: TestServer,
     /// Accepts what Mailcow makes; kept alive.
-    _imap: Arc<FakeImap>,
+    imap: Arc<FakeImap>,
 }
 
 impl Rig {
@@ -42,11 +42,7 @@ impl Rig {
             .post("/api/v1/setup/complete", &common::default_setup())
             .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        let rig = Self {
-            mailcow,
-            s,
-            _imap: imap,
-        };
+        let rig = Self { mailcow, s, imap };
         let mut a = rig.admin().await;
         a.confirm_password(ADMIN_PASSWORD).await;
         let r = a
@@ -307,6 +303,26 @@ async fn automatically_the_person_gets_the_mailbox_with_their_address() {
     assert_eq!(mail["by"], "automatic");
     assert_eq!(mail["addressVerified"], false);
     assert_eq!(mail_of(&mut a).await, [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn refused_it_ends_the_sessions_of_the_mailbox_password() {
+    let rig = Rig::start("automatic").await;
+    let mut lee = rig.session(LEE).await;
+    assert_eq!(check(&mut lee).await["state"], "connected");
+    let id = lee.first_account().await;
+    // As if this were an older sign-in with the mailbox password.
+    rig.sql(
+        "UPDATE sessions SET method = 'mailbox_login',
+                verified_endpoint = 'tls://127.0.0.1:993' WHERE method = 'sso:p1'",
+    );
+    rig.imap.remove_user(LEE);
+    let r = lee
+        .post(&format!("/api/v1/mail/accounts/{id}/sync"), &json!({}))
+        .await;
+    // Their own mailbox: the session does not outlive it.
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(rig.audit("mail.password_rejected")[0]["sessionsEnded"], 1);
 }
 
 #[tokio::test]

@@ -634,6 +634,9 @@ pub(super) async fn add_mailbox(
                 .await;
             if let Err(e) = linked {
                 tracing::warn!(error = %e, "could not record the mailbox as linked");
+                // Never the mailbox's own password under a link that says it
+                // is something else (code review L3).
+                forget_password(&handle, account).await;
             }
             // A background sync running now started with the old password:
             // ended (a Sync that joined it runs itself, with the new one).

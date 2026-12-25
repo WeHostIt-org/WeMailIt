@@ -33,11 +33,19 @@ struct Rig {
 impl Rig {
     /// Mailcow control set up with changes allowed, Lee a person of WeMailIt.
     async fn start() -> Self {
+        Self::start_with(20).await
+    }
+
+    /// [`Self::start`], with this many mail accounts for each person.
+    async fn start_with(accounts: u32) -> Self {
         let mailcow = FakeMailcow::start().await;
         mailcow.set_active(SHARED, 1);
         mailcow.set_active(PRIYA, 1);
         let imap = Arc::new(FakeImap::start().await);
-        let s = mailcow.server_with_imap(&imap);
+        let s = mailcow.server_with_imap_and(&imap, |mut o| {
+            o.limits.max_accounts_per_owner = accounts;
+            o
+        });
         let mut c = s.client();
         c.start_setup(&s.code()).await;
         let r = c
@@ -538,6 +546,48 @@ async fn a_mailbox_shared_on_another_mailcow_is_not_added() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     shared(&mut a, SHARED, &[rig.id(LEE)]).await;
     added(&mut lee, SHARED).await;
+}
+
+#[tokio::test]
+async fn a_failed_add_makes_no_room_for_other_mailboxes() {
+    const PASSWORD: &str = "Mailbox-Secret-Lee-7c1Kd4";
+    const SECOND: &str = "lee.second@example.com";
+    let rig = Rig::start_with(1).await;
+    let mut a = rig.admin().await;
+    let mut lee = rig.lee().await;
+    rig.imap.add_password(LEE, PASSWORD);
+    rig.imap.add_password(SECOND, PASSWORD);
+    let own = |email: &str| json!({ "email": email, "password": PASSWORD });
+    shared(&mut a, SHARED, &[rig.id(LEE)]).await;
+    added(&mut lee, SHARED).await;
+    // The shared one takes up no room.
+    lee.confirm_password(USER_PASSWORD).await;
+    let r = lee.post("/api/v1/account/mailbox", &own(LEE)).await;
+    assert!(r.status.is_success(), "{}", r.body);
+    // Unlinked, its mail is kept, so it still counts.
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = lee
+        .post(&format!("/api/v1/account/mailbox/{id}/unlink"), &json!({}))
+        .await;
+    assert!(r.status.is_success(), "{}", r.body);
+    // What Adds that were refused at the end leave behind.
+    rig.s.dir.sql(|c| {
+        c.execute(
+            "INSERT INTO mail_account_links (owner, account_id, user_id, email, state,
+                                             changed_at, linked_by)
+             SELECT owner, account_id + 900, user_id, 'gone@example.com', 'unlinked', 1, 'shared'
+               FROM mail_account_links WHERE linked_by = 'shared'",
+            wemailit_sql::params![],
+        )
+        .unwrap();
+    });
+    lee.confirm_password(USER_PASSWORD).await;
+    let r = lee.post("/api/v1/account/mailbox", &own(SECOND)).await;
+    assert!(r.body.contains("connection is busy"), "{}", r.body);
+    assert_eq!(my_mail(&mut lee).await.len(), 1);
 }
 
 #[tokio::test]

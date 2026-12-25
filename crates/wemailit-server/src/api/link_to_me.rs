@@ -548,12 +548,14 @@ impl Kind {
     }
 
     /// Whether it is still allowed, inside the transaction that records the
-    /// link; writes what belongs to this kind only. Returns the refusal.
+    /// link; writes what belongs to this kind only. Returns the refusal. `made_at`:
+    /// the Mailcow the app password was made on.
     fn record(
         &self,
         tx: &wemailit_sql::Conn,
         user: &User,
         mailbox: &str,
+        made_at: &str,
         now: i64,
     ) -> anyhow::Result<Option<Failure>> {
         match self {
@@ -580,7 +582,7 @@ impl Kind {
                         AppError::unauthenticated(),
                     )));
                 }
-                super::shared_mailboxes::may_add(tx, user.id, mailbox)
+                super::shared_mailboxes::may_record(tx, user.id, mailbox, made_at)
             }
         }
     }
@@ -1149,6 +1151,7 @@ impl Job {
         let now = self.state.clock().now();
         let (user, kind, who) = (self.user.clone(), self.kind.clone(), self.who.clone());
         let (owner, mailbox) = (self.owner.as_str().to_owned(), self.mailbox.clone());
+        let made_at = self.loaded.target.address().origin();
         let mut details = self.kind.details(&self.user, &self.mailbox);
         details["result"] = "done".into();
         let refused = self
@@ -1156,7 +1159,7 @@ impl Job {
             .db()
             .call(move |c| {
                 let tx = store::write_tx(c)?;
-                if let Some(refused) = kind.record(&tx, &user, &mailbox, now)? {
+                if let Some(refused) = kind.record(&tx, &user, &mailbox, &made_at, now)? {
                     return Ok(Some(refused));
                 }
                 if !slinks::app_password_in_use(&tx, row, app_id, now)? {

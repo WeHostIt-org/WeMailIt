@@ -324,15 +324,16 @@ pub fn has_added(conn: &Conn, user_id: i64, mailbox: &str) -> Result<bool> {
     )?)
 }
 
-/// How many accounts of `user_id` are shared mailboxes (linked or ended: both
-/// keep their downloaded mail).
+/// The account numbers of `user_id`'s shared mailboxes (linked or ended: both
+/// keep their downloaded mail). An Add that failed leaves its number here
+/// although the account is gone.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn accounts(conn: &Conn, user_id: i64) -> Result<i64> {
-    Ok(conn.query_row(
-        "SELECT count(*) FROM mail_account_links WHERE user_id = ?1 AND linked_by = 'shared'",
+pub fn accounts(conn: &Conn, user_id: i64) -> Result<Vec<i64>> {
+    Ok(conn.query_map(
+        "SELECT account_id FROM mail_account_links WHERE user_id = ?1 AND linked_by = 'shared'",
         params![user_id],
         |r| r.get(0),
     )?)
