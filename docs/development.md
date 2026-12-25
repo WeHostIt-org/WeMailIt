@@ -2611,6 +2611,8 @@ cargo tauri build   # NSIS on Windows; .deb and AppImage on Linux
 
 The icons in `apps/desktop/src-tauri/icons` and `web/public/icons` are written by
 `node scripts/gen-icons.mjs` from the artwork in `assets/brand`.
+Every size is the 3D box. Browsers keep icons for a long time, so when one changes, raise
+the `?v=` number after its address in `web/index.html` and `web/public/manifest.webmanifest`.
 
 **Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.

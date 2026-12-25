@@ -832,12 +832,43 @@ table.people {
   max-width: calc(100% - 2 * var(--space-7));
 }
 
+/* One row: icon, text, button (when there is one), Dismiss. */
+.toast.msg-toast {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+}
+
+.toast.msg-toast > .icon {
+  margin-top: var(--space-0);
+}
+
+.msg-toast-text {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.msg-toast-act {
+  grid-column: 3;
+}
+
+.msg-toast-close {
+  grid-column: 4;
+}
+
+/* After the rules above, which would show it again. */
 .toast.page-toast[hidden] {
   display: none;
 }
 
 /* ---------- Phone width: 16 px gutter ---------- */
 @media (max-width: 600px) {
+  /* The button goes under the text, so the text keeps its width. */
+  .msg-toast-act {
+    grid-area: 2 / 2;
+    justify-self: start;
+    margin-top: var(--space-4);
+  }
+
   .settings-page {
     padding: var(--space-8) var(--space-7) var(--space-10);
   }
