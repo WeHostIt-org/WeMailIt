@@ -1169,7 +1169,7 @@ function tauriConvertFileSrc(): ConvertFileSrc | undefined {
  * for an id that is not a positive whole number, or outside the app (the text is shown).
  * `withImages`: the document with the pictures Load Images fetched (`{id}-images`);
  * `options.large`: Show Large Pictures (`-large`); `options.inside`: Show Pictures Sent
- * Inside, in Junk (`-inside`). The suffixes come in that order (`apps/desktop/src-tauri/
+ * Inside, in Junk (`-inside`); `options.dark`: for the dark theme (`-dark`). The suffixes come in that order (`apps/desktop/src-tauri/
  * src/mail_frame.rs` accepts no other).
  */
 export function mailFrameUrl(
@@ -1184,7 +1184,8 @@ export function mailFrameUrl(
     messageId +
     (withImages ? "-images" : "") +
     (options?.large === true ? "-large" : "") +
-    (options?.inside === true ? "-inside" : "");
+    (options?.inside === true ? "-inside" : "") +
+    (options?.dark === true ? "-dark" : "");
   return convert ? convert(path, MAIL_FRAME_SCHEME) : null;
 }
 

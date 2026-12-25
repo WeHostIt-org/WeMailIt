@@ -141,7 +141,7 @@ describe("sw.js", () => {
 
   it("deletes only its own older caches on activate and claims the pages", async () => {
     const sw = setUp(online);
-    for (const name of ["wemailit-shell-0", "wemailit-shell-1", "something-else"]) {
+    for (const name of ["wemailit-shell-0", "wemailit-shell-2", "something-else"]) {
       sw.store.set(name, new Map());
     }
     await sw.lifecycle("activate");

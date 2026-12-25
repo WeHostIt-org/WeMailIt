@@ -217,7 +217,9 @@ export function DesktopSettings({
           setPage("accounts");
         }}
         onAdded={(account) => {
-          toast(`${account.email} was added. Press Sync in the mail window to download its mail.`);
+          toast(
+            `${account.email} was added. Press Send And Receive in the mail window to download its mail.`,
+          );
           setPage("accounts");
           refresh();
         }}
@@ -389,7 +391,7 @@ export function DesktopSettings({
             setServers(null);
             toast(
               mailRemoved
-                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it again.`
+                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Send And Receive to download it again.`
                 : `Server settings saved for ${saved.email}. WeMailIt reads the filters again.`,
             );
             servers.after();

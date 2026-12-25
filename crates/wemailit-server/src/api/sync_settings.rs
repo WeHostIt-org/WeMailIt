@@ -1,7 +1,7 @@
 //! Background sync as the mail window shows it (design/mockups/background-sync.html):
 //! the person's choice of how often their mail syncs by itself (Settings →
 //! Mail), and whether a background sync of theirs runs now and when the next
-//! one is due (the sync chip and the status bar, asked about once a minute).
+//! one is due (the sync chip and the status bar, asked every few seconds).
 //!
 //! Same access class and guard as reading mail
 //! ([`Access::Mail`](super::Access::Mail)): the signed-in person's own only,
@@ -257,10 +257,11 @@ pub async fn put_sync_settings(
 }
 
 /// Whether your mail syncs by itself now, when next, when it last synced, and
-/// which accounts it cannot sync. Cheap, and **passive**: an open mail window
-/// asks about once a minute by itself, so this request neither extends the
-/// session's idle time nor counts as you using WeMailIt (for the 30 minutes
-/// of background sync after you last did). The window loads its lists again
+/// which accounts it cannot sync. Cheap, and **passive**: a visible mail window
+/// asks every few seconds by itself, so this request does not extend the
+/// session's idle time. It does keep your accounts in background sync, also
+/// more than 30 minutes after you last used WeMailIt, until the window has not
+/// asked for 3 minutes or the session ends. The window loads its lists again
 /// only when `changeMarker` differs from the last one it saw.
 #[utoipa::path(
     get,
@@ -274,6 +275,7 @@ pub async fn put_sync_settings(
     )
 )]
 pub async fn sync_status(mail: MailAccess) -> ApiResult<Json<SyncStatusView>> {
+    mail.note_open_window();
     let accounts = mail.mail().accounts().await.map_err(|e| mail_error(&e))?;
     let mut last: Option<i64> = None;
     for account in &accounts {

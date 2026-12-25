@@ -1338,6 +1338,8 @@ export interface FrameOptions {
   large?: boolean;
   /** Show Pictures Sent Inside (Junk). */
   inside?: boolean;
+  /** For the dark theme: a dark page, the message's own colours made readable on it. */
+  dark?: boolean;
 }
 
 /** What Save All did on the desktop: the folder chosen, or nothing when cancelled. */

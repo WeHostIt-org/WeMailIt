@@ -114,7 +114,7 @@ export function MailSettingsPage({ client, app, onSaved, searchPerson }: MailSet
   const manual = current === "manual";
   const off = app === "web" && settings !== null && settings.serverMinutes === null;
   const when = manual
-    ? "Mail is synced only when you press Sync in the top bar."
+    ? "Mail is synced only when you press Send And Receive in the top bar."
     : app === "web"
       ? "The WeMailIt server syncs every account while you use WeMailIt and for 30 minutes after, also with no tab open."
       : "WeMailIt syncs every account while it is open, also when minimised, and when it opens.";
@@ -219,7 +219,7 @@ export function MailSettingsPage({ client, app, onSaved, searchPerson }: MailSet
                 )}
                 <p className="sync-foot">
                   {off
-                    ? "This server does not sync mail by itself, so mail is synced only when you press Sync. Your choice is kept for when it does."
+                    ? "This server does not sync mail by itself, so mail is synced only when you press Send And Receive. Your choice is kept for when it does."
                     : `${when} Accounts that need their password are skipped until you change it.`}
                 </p>
               </>
