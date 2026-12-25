@@ -172,6 +172,7 @@ fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Resu
                     || old.require_verified_email != p.require_verified_email
                     || old.new_people != p.new_people
                     || old.admin_group != p.admin_group
+                    || old.users_group != p.users_group
                     || mail_becomes_automatic(old, p)
             })
     }))
@@ -211,17 +212,41 @@ fn take_changed_groups(
 /// Whether `p` is the stored provider `old` with the same administrators group
 /// from the same place: its issuer and client id.
 fn same_group_source(old: &StoredProvider, p: &SsoProvider) -> bool {
+    p.admin_group == old.admin_group && same_source(old, p)
+}
+
+/// Whether `p` is the stored provider `old` with the same issuer and client id.
+fn same_source(old: &StoredProvider, p: &SsoProvider) -> bool {
     p.existing_id.as_deref() == Some(old.public_id.as_str())
-        && p.admin_group == old.admin_group
         && p.client_id == old.client_id
         && same_issuer(&old.issuer, &p.issuer)
+}
+
+/// Whether `p` leaves it as it is whether groups decide who gets in, which
+/// group, and (when they do) who says who is in it.
+fn same_entry_by_groups(stored: &[StoredProvider], p: &SsoProvider) -> bool {
+    use crate::settings::NewPeoplePolicy::GroupMembers;
+    let decides = p.new_people == GroupMembers;
+    let old = stored
+        .iter()
+        .find(|old| p.existing_id.as_deref() == Some(old.public_id.as_str()));
+    match old {
+        Some(old) => {
+            decides == (old.new_people == GroupMembers)
+                && (p.users_group.is_none() || p.users_group == old.users_group)
+                && (!decides || same_source(old, p))
+        }
+        None => !decides && p.users_group.is_none(),
+    }
 }
 
 /// `409` when an administrator through a provider's group saves a provider that
 /// would make administrators in a new way: one added with a group, a group set or
 /// changed, or another issuer or client id for a provider with a group. Otherwise
 /// they could keep the role after they leave the group, through a provider of
-/// their own. Taking a group or a provider away is allowed.
+/// their own. Taking a group or a provider away is allowed. Whether groups decide
+/// who gets in, and the users group, are not theirs to change either
+/// ([`same_entry_by_groups`]).
 pub(super) fn refuse_new_group(
     conn: &Connection,
     actor_id: i64,
@@ -233,19 +258,38 @@ pub(super) fn refuse_new_group(
         return Ok(None);
     }
     let stored = store::providers(conn)?;
-    let new_group = cfg
-        .providers
-        .iter()
-        .any(|p| p.admin_group.is_some() && !stored.iter().any(|old| same_group_source(old, p)));
+    let new_group = cfg.providers.iter().any(|p| {
+        !same_entry_by_groups(&stored, p)
+            || (p.admin_group.is_some() && !stored.iter().any(|old| same_group_source(old, p)))
+    });
     Ok(new_group.then(|| {
         AppError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "You are an administrator through a single sign-on group, so you cannot set or \
-             change an administrators group, or the issuer or client ID of a provider that \
-             has one. Another administrator can. Nothing was saved.",
+             change an administrators group, a users group or whether groups decide who \
+             gets in, or the issuer or client ID of a provider that uses groups. Another \
+             administrator can. Nothing was saved.",
         )
     }))
+}
+
+/// Where the provider's groups decide who gets in, sessions from before they did
+/// last no longer than new ones.
+fn shorten_group_sessions(
+    conn: &Connection,
+    p: &SsoProvider,
+    public_id: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    if p.new_people == crate::settings::NewPeoplePolicy::GroupMembers {
+        store::shorten_method_sessions(
+            conn,
+            &store::session_method_sso(public_id),
+            now + super::auth::GROUPS_ABSOLUTE,
+        )?;
+    }
+    Ok(())
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -347,6 +391,7 @@ pub fn apply_sign_in(
                 scopes: p.scopes.clone(),
                 email_claim: p.email_claim.clone(),
                 admin_group: p.admin_group.clone(),
+                users_group: p.users_group.clone(),
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -364,6 +409,7 @@ pub fn apply_sign_in(
             i64::try_from(position)?,
             now,
         )?;
+        shorten_group_sessions(conn, p, &public_id, now)?;
         if let Some(secret) = &p.client_secret {
             let name = store::sso_secret_name(&public_id);
             store::put_secret(
@@ -448,6 +494,7 @@ pub(super) fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsVie
                 scopes: p.scopes,
                 email_claim: p.email_claim,
                 admin_group: p.admin_group,
+                users_group: p.users_group,
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
                 private_network: p.private_network,
@@ -843,6 +890,16 @@ pub async fn put_sign_in(
                     super::sso_admin::STALE_PROVIDER,
                 )));
             }
+            // A form that does not know the users group must not remove it.
+            let mut body = body;
+            for p in &mut body.single_sign_on.providers {
+                if p.users_group.is_none() {
+                    p.users_group = stored
+                        .iter()
+                        .find(|old| p.id.as_deref() == Some(old.public_id.as_str()))
+                        .and_then(|old| old.users_group.clone());
+                }
+            }
             let cfg = match validate_save(&tx, &body)? {
                 Ok(cfg) => cfg,
                 Err(fields) => return Ok(Err(AppError::validation(fields))),
@@ -943,6 +1000,7 @@ fn recovery_changes_single_sign_on(
                     && p.scopes == old.scopes
                     && p.email_claim == old.email_claim
                     && p.admin_group == old.admin_group
+                    && p.users_group == old.users_group
                     && p.new_people == old.new_people
                     && p.require_verified_email == old.require_verified_email
                     && p.private_network == old.private_network

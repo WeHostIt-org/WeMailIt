@@ -21,14 +21,27 @@ interface SignInPageProps {
  */
 const SSO_FAILED = "Single sign-on did not work. Try again, or ask your administrator for help.";
 
-function ssoFailedInAddress(): boolean {
-  return new URLSearchParams(window.location.search).get("sso") === "failed";
+/** `/?sso=no_access`: the provider's groups do not let this person in. */
+function NoAccess({ methods }: { methods: SignInMethods }) {
+  const only = methods.sso.length === 1 ? methods.sso[0]?.name : undefined;
+  return (
+    <span>
+      <strong>You Do Not Have Access Yet.</strong> {only ?? "The provider"} signed you in, but your
+      account there is not allowed to use WeMailIt. Ask your administrator for access, then try
+      again.
+    </span>
+  );
+}
+
+function ssoAnswerInAddress(): "failed" | "no_access" | null {
+  const sso = new URLSearchParams(window.location.search).get("sso");
+  return sso === "failed" || sso === "no_access" ? sso : null;
 }
 
 /** The web sign-in page: shown when the server is set up and nobody is signed in. */
 export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) {
   const { auth, passkeys } = useClients();
-  const [ssoFailed] = useState(ssoFailedInAddress);
+  const [ssoAnswer] = useState(ssoAnswerInAddress);
   const nothingOn =
     methods.local === "off" && methods.mailbox === "off" && methods.sso.length === 0;
   // A passkey signs in through the WeMailIt password (D33): offered only while it is on.
@@ -43,7 +56,7 @@ export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) 
 
   // Show the message once: a reload or a bookmark must not repeat it.
   useEffect(() => {
-    if (!ssoFailedInAddress()) return;
+    if (ssoAnswerInAddress() === null) return;
     window.history.replaceState(window.history.state, "", window.location.pathname);
   }, []);
 
@@ -65,7 +78,13 @@ export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) 
           methods={methods}
           host={window.location.host}
           mode="live"
-          notice={ssoFailed ? SSO_FAILED : undefined}
+          notice={
+            ssoAnswer === "no_access" ? (
+              <NoAccess methods={methods} />
+            ) : ssoAnswer === "failed" ? (
+              SSO_FAILED
+            ) : undefined
+          }
           passkey={
             passkey.offered ? (
               <PasskeyButton

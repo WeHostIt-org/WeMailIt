@@ -23,7 +23,7 @@ interface SignInCardProps {
   /** Starts single sign-on. Without it, provider buttons are not operable. */
   onSso?: (providerId: string) => void;
   /** A message for the person on arrival (for example that single sign-on did not work). */
-  notice?: string | undefined;
+  notice?: ReactNode;
   /**
    * Sign In With A Passkey (passkeys.html, view 1): the button, under the password form and
    * above the single sign-on buttons; its result above the form; and whether the email

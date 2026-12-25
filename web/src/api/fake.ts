@@ -500,6 +500,7 @@ interface FakeSsoProvider {
   scopes: string[];
   emailClaim: string;
   adminGroup: string | null;
+  usersGroup: string | null;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -4574,6 +4575,7 @@ export class FakeServer implements ApiClients {
       scopes: ["openid", "email", "profile"],
       emailClaim: "email",
       adminGroup: null,
+      usersGroup: null,
       newPeople: "create_automatically",
       requireVerifiedEmail: true,
       privateNetwork: false,
@@ -4581,6 +4583,9 @@ export class FakeServer implements ApiClients {
     };
     return this.ssoProvider;
   }
+
+  /** Tests: the last sign-in through the first provider had no list of groups. */
+  ssoGroupsMissingAt: number | null = null;
 
   /** The first provider's settings as an opaque `version` (like the server's digest). */
   private ssoVersion(): string {
@@ -4610,6 +4615,7 @@ export class FakeServer implements ApiClients {
             scopes: ["openid", "email", "profile"],
             emailClaim: "email",
             adminGroup: null,
+            usersGroup: null,
             newPeople: "create_automatically",
             requireVerifiedEmail: true,
             privateNetwork: false,
@@ -4631,6 +4637,9 @@ export class FakeServer implements ApiClients {
         scopes: settings.scopes,
         emailClaim: settings.emailClaim,
         adminGroup: settings.adminGroup,
+        usersGroup: settings.usersGroup,
+        groupsMissingAt:
+          first && settings.newPeople === "group_members" ? this.ssoGroupsMissingAt : null,
         newPeople: settings.newPeople,
         requireVerifiedEmail: settings.requireVerifiedEmail,
         privateNetwork: settings.privateNetwork,
@@ -4929,6 +4938,15 @@ export class FakeServer implements ApiClients {
         "resend_required",
         "The issuer changed. Enter the client secret again; the stored one is not sent to a new address.",
       );
+    const newPeople: NewPeoplePolicy =
+      body.newPeople === "administrator_added_only" || body.newPeople === "group_members"
+        ? body.newPeople
+        : "create_automatically";
+    // Left out keeps the stored group; empty removes it.
+    const usersGroup =
+      typeof body.usersGroup === "string" ? body.usersGroup.trim() || null : old.usersGroup;
+    if (newPeople === "group_members" && usersGroup === null)
+      field("usersGroup", "required", "Enter the group's name.");
     if (
       body.mailAccess === "automatic" &&
       old.mailAccess !== "automatic" &&
@@ -4951,10 +4969,8 @@ export class FakeServer implements ApiClients {
       // Left out keeps the stored group; empty removes it.
       adminGroup:
         typeof body.adminGroup === "string" ? body.adminGroup.trim() || null : old.adminGroup,
-      newPeople:
-        body.newPeople === "administrator_added_only"
-          ? "administrator_added_only"
-          : "create_automatically",
+      usersGroup,
+      newPeople,
       requireVerifiedEmail: body.requireVerifiedEmail !== false,
       privateNetwork: body.privateNetwork === true,
       mailAccess:
@@ -4968,6 +4984,7 @@ export class FakeServer implements ApiClients {
     const rulesChanged =
       next.emailClaim !== old.emailClaim ||
       next.adminGroup !== old.adminGroup ||
+      next.usersGroup !== old.usersGroup ||
       next.requireVerifiedEmail !== old.requireVerifiedEmail ||
       next.newPeople !== old.newPeople ||
       (next.mailAccess === "automatic" && old.mailAccess !== "automatic");

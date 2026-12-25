@@ -2275,6 +2275,7 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
   };
   if (change.mailAccess !== undefined) body.mailAccess = change.mailAccess;
   if (change.adminGroup !== undefined) body.adminGroup = change.adminGroup;
+  if (change.usersGroup !== undefined) body.usersGroup = change.usersGroup;
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
   if (withSecret && change.mailAddressesTrusted === true) body.mailAddressesTrusted = true;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;

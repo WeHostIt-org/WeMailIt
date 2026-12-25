@@ -54,6 +54,7 @@ interface Values {
   scopes: string;
   emailClaim: string;
   adminGroup: string;
+  usersGroup: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
   privateNetwork: boolean;
@@ -68,6 +69,7 @@ const FIELD_ORDER = [
   "clientSecret",
   "scopes",
   "emailClaim",
+  "usersGroup",
   "adminGroup",
 ] as const;
 type FieldKey = (typeof FIELD_ORDER)[number];
@@ -102,6 +104,7 @@ function initialValues(p: SsoProviderPeople, allowAdministrators: boolean): Valu
     scopes: p.scopes.join(" "),
     emailClaim: p.emailClaim,
     adminGroup: p.adminGroup ?? "",
+    usersGroup: p.usersGroup ?? "",
     newPeople: p.newPeople,
     requireVerifiedEmail: p.requireVerifiedEmail,
     privateNetwork: p.privateNetwork,
@@ -112,6 +115,8 @@ function initialValues(p: SsoProviderPeople, allowAdministrators: boolean): Valu
 
 function toChange(v: Values): ProviderChange {
   return {
+    // The other choices do not use it: the stored one stays.
+    ...(v.newPeople === "group_members" ? { usersGroup: v.usersGroup.trim() } : {}),
     type: v.type,
     buttonName: v.buttonName.trim(),
     issuer: v.type === "google" ? null : v.issuer.trim(),
@@ -133,6 +138,7 @@ function whoChanged(v: Values, start: Values): boolean {
     v.emailClaim.trim() !== start.emailClaim ||
     v.adminGroup.trim() !== start.adminGroup ||
     v.newPeople !== start.newPeople ||
+    (v.newPeople === "group_members" && v.usersGroup.trim() !== start.usersGroup) ||
     v.requireVerifiedEmail !== start.requireVerifiedEmail ||
     v.allowAdministrators !== start.allowAdministrators ||
     v.issuer.trim() !== start.issuer ||
@@ -950,9 +956,7 @@ export function ProviderForm({
                 <h2 className="set-title" id={`${id}-c2`}>
                   Who Gets In
                 </h2>
-                <p className="set-desc">
-                  Who may sign in with {name}, and which address is trusted.
-                </p>
+                <p className="set-desc">Who may sign in with {name}, and what they may do.</p>
               </div>
               <span className="head-act" />
             </header>
@@ -977,31 +981,6 @@ export function ProviderForm({
                     )}
                     {effects && <CancelNote effects={effects} spot="emailClaim" />}
                   </>
-                }
-              />
-              <TextField
-                id={`${id}-adminGroup`}
-                label="Administrators Group"
-                optional
-                mono
-                value={v.adminGroup}
-                onChange={(x) => {
-                  set("adminGroup", x);
-                }}
-                error={errors.fields.adminGroup}
-                help="People in this group at your provider become administrators when they sign in, and stop being one at their next sign-in after they leave it. People with a WeMailIt password do not get the role."
-                note={
-                  start.adminGroup && group !== start.adminGroup ? (
-                    <Note
-                      warn
-                      strong={`Everyone Who Is An Administrator Through “${start.adminGroup}” Loses That Role When You Save.`}
-                      rest={
-                        group
-                          ? "People in the new group get it at their next sign-in."
-                          : "With no group, single sign-on makes nobody an administrator."
-                      }
-                    />
-                  ) : null
                 }
               />
               <fieldset className="field" aria-describedby={`${id}-who-note`}>
@@ -1042,11 +1021,78 @@ export function ProviderForm({
                       Single Sign-On page.
                     </p>
                   </div>
+                  <div className="check">
+                    <input
+                      type="radio"
+                      name={`${id}-who`}
+                      id={`${id}-who-group`}
+                      checked={v.newPeople === "group_members"}
+                      aria-describedby={`${id}-who-group-h`}
+                      onChange={() => {
+                        set("newPeople", "group_members");
+                      }}
+                    />
+                    <label htmlFor={`${id}-who-group`}>Only People In A Group</label>
+                    <p className="help" id={`${id}-who-group-h`}>
+                      Your provider’s groups decide, at every sign-in, and a sign-in lasts one day
+                      at most. New people in a group get an account by themselves; people in no
+                      group cannot sign in.
+                    </p>
+                  </div>
                 </div>
+                {v.newPeople === "group_members" && (
+                  <div className="sso-users-group">
+                    <TextField
+                      id={`${id}-usersGroup`}
+                      label="Users Group"
+                      mono
+                      value={v.usersGroup}
+                      onChange={(x) => {
+                        set("usersGroup", x);
+                      }}
+                      error={errors.fields.usersGroup}
+                      help="The group’s name, exactly as in your provider. People in it can use WeMailIt as a User. People in the Administrators Group do not need to be in it too."
+                      note={
+                        v.usersGroup.trim() ? (
+                          <Note
+                            warn
+                            strong={`People In Neither Group Cannot Sign In With ${name} After You Save.`}
+                            rest="That includes people who already have an account. Their account and mail stay."
+                          />
+                        ) : null
+                      }
+                    />
+                  </div>
+                )}
                 <div className="field-note" id={`${id}-who-note`} aria-live="polite">
                   {effects && <CancelNote effects={effects} spot="newPeople" />}
                 </div>
               </fieldset>
+              <TextField
+                id={`${id}-adminGroup`}
+                label="Administrators Group"
+                optional
+                mono
+                value={v.adminGroup}
+                onChange={(x) => {
+                  set("adminGroup", x);
+                }}
+                error={errors.fields.adminGroup}
+                help="People in this group at your provider become administrators when they sign in, and stop being one at their next sign-in after they leave it. People with a WeMailIt password do not get the role."
+                note={
+                  start.adminGroup && group !== start.adminGroup ? (
+                    <Note
+                      warn
+                      strong={`Everyone Who Is An Administrator Through “${start.adminGroup}” Loses That Role When You Save.`}
+                      rest={
+                        group
+                          ? "People in the new group get it at their next sign-in."
+                          : "With no group, single sign-on makes nobody an administrator."
+                      }
+                    />
+                  ) : null
+                }
+              />
               <div className="check">
                 <input
                   type="checkbox"
@@ -1064,6 +1110,12 @@ export function ProviderForm({
                   need it.
                 </p>
                 <div className="field-note" id={`${id}-verified-note`} aria-live="polite">
+                  {v.requireVerifiedEmail && v.type === "authentik" && (
+                    <Note
+                      strong="Authentik’s own settings verify nobody’s address."
+                      rest="While this is on, new people cannot sign up unless you change its email mapping."
+                    />
+                  )}
                   {!v.requireVerifiedEmail && (
                     <Note
                       warn

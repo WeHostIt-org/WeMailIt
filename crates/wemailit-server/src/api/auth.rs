@@ -81,6 +81,9 @@ use crate::AppState;
 pub const STANDARD_IDLE: i64 = 12 * 3600;
 /// Absolute lifetime of a standard session: 7 days.
 pub const STANDARD_ABSOLUTE: i64 = 7 * 24 * 3600;
+/// The same for single sign-on through a provider whose groups decide who gets in:
+/// providers do not say when a group changes, so its members sign in again sooner.
+pub const GROUPS_ABSOLUTE: i64 = 24 * 3600;
 /// Idle timeout of a recovery session: 15 minutes.
 pub const RECOVERY_IDLE: i64 = 15 * 60;
 /// Absolute lifetime of a recovery session: 1 hour.
@@ -367,6 +370,11 @@ pub fn start_session(
         store::SESSION_METHOD_RECOVERY
     } else {
         start.method
+    };
+    let absolute = if kind == SessionKind::Standard && store::groups_decide(conn, method)? {
+        GROUPS_ABSOLUTE
+    } else {
+        absolute
     };
     let first_step = start
         .first_step

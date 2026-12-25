@@ -999,6 +999,16 @@ CREATE TABLE sso_mailboxes (
 );
 ";
 
+/// Version 11: a provider's groups decide who gets in.
+///
+/// `users_group` names the group at the provider whose members can sign in (with
+/// the `group_members` policy); `groups_missing_at` is when the last such sign-in
+/// came without a list of groups, NULL once one has it.
+pub const SSO_USERS_GROUP: &str = r"
+ALTER TABLE sso_providers ADD COLUMN users_group TEXT;
+ALTER TABLE sso_providers ADD COLUMN groups_missing_at BIGINT;
+";
+
 /// Migration 12: shared mailboxes
 /// (design/mockups/add-another-mailbox.html). Never a password.
 ///
@@ -1045,5 +1055,6 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[SSO_ADMINISTRATORS],
     &[LINK_TO_ME],
     &[SSO_MAIL],
+    &[SSO_USERS_GROUP],
     &[SHARED_MAILBOXES],
 ];

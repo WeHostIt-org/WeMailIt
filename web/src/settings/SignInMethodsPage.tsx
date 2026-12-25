@@ -68,6 +68,11 @@ function failureText(why: SsoReturn["why"], address: string): { title: string; t
         title: "Only For People Your Administrator Added",
         text: "This provider cannot be linked by yourself. Nothing was changed. Ask your administrator.",
       };
+    case "no_access":
+      return {
+        title: "You Do Not Have Access With This Account Yet",
+        text: "Your account at the provider is not allowed to use WeMailIt. Nothing was changed. Ask your administrator for access, then try again.",
+      };
     case "failed":
       return {
         title: "Not Linked",

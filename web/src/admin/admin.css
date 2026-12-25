@@ -67,6 +67,11 @@
   text-decoration: underline;
 }
 
+.admin-sso .sso-users-group {
+  margin-inline-start: var(--space-6);
+  margin-top: var(--space-3);
+}
+
 .set-body.sso-test {
   gap: var(--space-4);
 }
