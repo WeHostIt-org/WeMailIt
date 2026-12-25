@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Writes the desktop and web app icons from the artwork in assets/brand:
-// - apps/desktop/src-tauri/icons: icon.png (512 px) and a multi-size icon.ico. The ico's
-//   small layers are the flat envelope, which stays readable; 64 px and up are the 3D box.
-//   The 32 px layer comes first because Tauri takes the window icon from the first one.
-// - web/public/icons: the favicons, the installable web app's icons
-//   (web/public/manifest.webmanifest, web/index.html) and the in-app logo (favicon.svg).
-//   The maskable icon is the flat envelope at 3/4 size on an opaque square, so that it
-//   stays inside the safe zone when the platform cuts its own shape out of it.
+// Writes the desktop and web app icons, all the 3D box, from the artwork in assets/brand:
+// - apps/desktop/src-tauri/icons: icon.png (512 px) and a multi-size icon.ico. The 32 px
+//   layer comes first because Tauri takes the window icon from the first one.
+// - web/public/icons: favicon.ico, the in-app logo (icon-64.png) and the installable web
+//   app's icons (web/public/manifest.webmanifest, web/index.html). The maskable and the
+//   Apple icon have the box on an opaque square, because the platform cuts its own shape
+//   out of them; the box stays inside the maskable icon's safe zone.
+// The artwork is drawn on a 64 px grid: it is enlarged with sharp pixels, and below 64 px
+// each pixel is the average of what it covers.
 // Usage: node scripts/gen-icons.mjs
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,6 +18,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const brand = join(root, "assets/brand");
 const desktopOut = join(root, "apps/desktop/src-tauri/icons");
 const webOut = join(root, "web/public/icons");
+/** Behind the box on the maskable and Apple icons: the manifest's background_color. */
+const SQUARE = "#f3f5f7";
 
 function crc32(buf) {
   let c = ~0;
@@ -99,15 +102,48 @@ function resize(image, size) {
   return { size, data };
 }
 
-/** The PNG layers of an ico file, by pixel size. */
-function icoLayers(file) {
-  const layers = new Map();
-  for (let i = 0; i < file.readUInt16LE(4); i++) {
-    const at = 6 + 16 * i;
-    const offset = file.readUInt32LE(at + 12);
-    layers.set(file[at] || 256, file.subarray(offset, offset + file.readUInt32LE(at + 8)));
+/** Shrinks an image: each pixel is the average of the area it covers. */
+function shrink(image, size) {
+  const scale = image.size / size;
+  const data = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const sum = [0, 0, 0, 0];
+      for (let sy = Math.floor(y * scale); sy < (y + 1) * scale; sy++) {
+        const h = Math.min(sy + 1, (y + 1) * scale) - Math.max(sy, y * scale);
+        for (let sx = Math.floor(x * scale); sx < (x + 1) * scale; sx++) {
+          const area = h * (Math.min(sx + 1, (x + 1) * scale) - Math.max(sx, x * scale));
+          const at = (sy * image.size + sx) * 4;
+          const alpha = area * image.data[at + 3];
+          for (let i = 0; i < 3; i++) sum[i] += alpha * image.data[at + i];
+          sum[3] += alpha;
+        }
+      }
+      const colour = sum.slice(0, 3).map((v) => (sum[3] ? Math.round(v / sum[3]) : 0));
+      data.set([...colour, Math.round(sum[3] / scale ** 2)], (y * size + x) * 4);
+    }
   }
-  return layers;
+  return { size, data };
+}
+
+/** The image centred on an opaque square, for platforms that cut out their own shape. */
+function onSquare(image, size) {
+  const data = Buffer.alloc(size * size * 4);
+  const background = [...Buffer.from(SQUARE.slice(1), "hex")];
+  const offset = (size - image.size) / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const [ix, iy] = [x - offset, y - offset];
+      const inside = ix >= 0 && iy >= 0 && ix < image.size && iy < image.size;
+      const from = (iy * image.size + ix) * 4;
+      const alpha = inside ? image.data[from + 3] / 255 : 0;
+      const pixel = background.map((b, i) =>
+        Math.round(b * (1 - alpha) + (inside ? image.data[from + i] * alpha : 0)),
+      );
+      data.set([...pixel, 255], (y * size + x) * 4);
+    }
+  }
+  return { size, data };
 }
 
 function ico(layers) {
@@ -127,58 +163,16 @@ function ico(layers) {
   return Buffer.concat([header, ...layers.map(([, png]) => png)]);
 }
 
-/**
- * The maskable icon, drawn from favicon.svg's paths (only M, H, V and z on a 24 unit
- * grid). The first path is the favicon's outer frame, which the full-bleed square replaces.
- */
-function maskable(svg, size = 512, unit = 16) {
-  const background = "#141414";
-  const paths = [...svg.matchAll(/<path fill="(#[0-9a-f]{6})" d="([^"]+)"/g)].slice(1);
-  const shapes = paths.map(([, fill, d]) => {
-    const rings = [];
-    let x = 0;
-    let y = 0;
-    for (const [, command, args] of d.matchAll(/([MHVz])([^MHVz]*)/g)) {
-      const n = args.trim().split(/\s+/).map(Number);
-      if (command === "M") rings.push([[(x = n[0]), (y = n[1])]]);
-      else if (command === "H") rings.at(-1).push([(x = n[0]), y]);
-      else if (command === "V") rings.at(-1).push([x, (y = n[0])]);
-    }
-    return { fill, rings };
-  });
-  const inside = (rings, px, py) => {
-    let odd = false;
-    for (const ring of rings) {
-      ring.forEach(([x1, y1], i) => {
-        const [x2, y2] = ring[(i + 1) % ring.length];
-        if (y1 > py !== y2 > py && px < x1 + ((py - y1) * (x2 - x1)) / (y2 - y1)) odd = !odd;
-      });
-    }
-    return odd;
-  };
-  const data = Buffer.alloc(size * size * 4);
-  const offset = (size - 24 * unit) / 2;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const px = (x + 0.5 - offset) / unit;
-      const py = (y + 0.5 - offset) / unit;
-      const fill = shapes.findLast((s) => inside(s.rings, px, py))?.fill ?? background;
-      data.set([...Buffer.from(fill.slice(1), "hex"), 255], (y * size + x) * 4);
-    }
-  }
-  return { size, data };
-}
-
 const read = (name) => readFileSync(join(brand, name));
-const flat = icoLayers(read("favicon.ico"));
 const box = decodePng(read("icon-512.png"));
+const small = (size) => [size, encodePng(shrink(box, size))];
 
 mkdirSync(desktopOut, { recursive: true });
 copyFileSync(join(brand, "icon-512.png"), join(desktopOut, "icon.png"));
 writeFileSync(
   join(desktopOut, "icon.ico"),
   ico([
-    ...[32, 16, 24, 48].map((size) => [size, flat.get(size)]),
+    ...[32, 16, 24, 48].map(small),
     [64, read("icon-64.png")],
     [128, encodePng(resize(box, 128))],
     [256, encodePng(resize(box, 256))],
@@ -186,8 +180,11 @@ writeFileSync(
 );
 
 mkdirSync(webOut, { recursive: true });
-for (const name of ["favicon.ico", "favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
+for (const name of ["icon-64.png", "icon-192.png", "icon-512.png"]) {
   copyFileSync(join(brand, name), join(webOut, name));
 }
-writeFileSync(join(webOut, "icon-maskable-512.png"), encodePng(maskable(read("favicon.svg").toString())));
+writeFileSync(join(webOut, "favicon.ico"), ico([16, 24, 32, 48].map(small)));
+// 5 px (2 px) for each of the box's own pixels, so they stay sharp.
+writeFileSync(join(webOut, "icon-maskable-512.png"), encodePng(onSquare(resize(box, 320), 512)));
+writeFileSync(join(webOut, "apple-touch-icon.png"), encodePng(onSquare(resize(box, 128), 180)));
 console.log(`wrote icons to ${desktopOut} and ${webOut}`);
