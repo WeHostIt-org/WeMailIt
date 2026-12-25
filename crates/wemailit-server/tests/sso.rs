@@ -4617,7 +4617,9 @@ async fn a_person_links_their_own_identity_and_unlinks_it() {
     let idp = FakeIdp::start().await;
     let s = server(&idp).await;
     let mut c = lee(&s, 1).await;
-    let page = c.get(METHODS).await.json();
+    let r = c.get(METHODS).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let page = r.json();
     assert_eq!(page["canLink"], true);
     assert_eq!(page["hasPassword"], true);
     assert_eq!(page["providers"][0]["linked"], false);
