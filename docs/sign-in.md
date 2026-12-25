@@ -1439,7 +1439,10 @@ protocol, blocking and allowing sign-in, quarantine, queue), taking access away 
 Person, unlinking, stopping sharing, turning off an app password, withdrawing a password
 link, removing someone's key or link, signing out browsers), linking your own mailbox,
 unblocking someone, adding a person for single sign-on, and making a rule stricter. From
-the [recovery sign-in](#recovery-sign-in) more of these ask.
+the [recovery sign-in](#recovery-sign-in) more of these ask: every change of the two-step
+rules, unblocking someone, removing someone's key and withdrawing a password link. Adding a
+mailbox asks only when an earlier attempt already added it, because its link then sets the
+password of a mailbox that exists.
 
 **Your own authenticator app.** Replacing it, turning two-step verification off and making
 new recovery codes ask for a code from the app, or a recovery code, typed within the last
@@ -1451,7 +1454,8 @@ signed in cannot take the app away from you.
 - when the code was skipped because the browser is trusted;
 - on the recovery sign-in;
 - on a Mail Account sign-in of someone who also has a WeMailIt password (the mailbox
-  password alone does not stand for them);
+  password alone does not stand for them, also when they set up two-step verification in
+  that same sign-in);
 - after single sign-on, the 8 hours start when the provider says you signed in **there**. If
   you signed in at the provider this morning, that time counts, not when you opened
   WeMailIt. A provider that does not say when (Google) does not count.
@@ -1475,7 +1479,12 @@ phone). The page behind stays as it is and carries on by itself when you are don
 counts only when the same person signed in, at the same provider, in the same browser, and
 **after** the dialog was opened: WeMailIt checks the time the provider reports
 (`auth_time`). If the provider let you through without asking, sign out there and try
-again. Whoever is no longer in the group that may use WeMailIt cannot confirm.
+again. Whoever is no longer in the group that may use WeMailIt cannot confirm and is signed
+out, and whoever left the administrators group loses the role it gave, as at a sign-in.
+
+**Relies on the provider.** WeMailIt can only check the time the provider reports. Authentik
+takes it from its own record of the sign-in; where it finds none, it reports the present
+moment, and a session left open there would then count as new.
 
 Linking a single sign-on provider does not use this confirmation: its request
 carries the WeMailIt password, and the code when two-step verification is on (see

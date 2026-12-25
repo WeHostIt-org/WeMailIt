@@ -946,7 +946,10 @@ pub async fn put_sign_in(
             // Mailbox Login opens are security decisions: they need a fresh
             // "Confirm It Is You" in this session (the same decision, checked in
             // the same order after the `409`, as the Single Sign-On page's routes).
-            if checks.needs_proof() && current.session.confirmed_until <= now {
+            let recovery = current.session.kind == store::SessionKind::Recovery;
+            if (checks.needs_proof() || (recovery && checks.policy_changed))
+                && current.session.confirmed_until <= now
+            {
                 return Ok(Err(AppError::confirm_required()));
             }
             let (after, changes) = save_sign_in(
@@ -1224,6 +1227,9 @@ pub(super) fn save_sign_in(
     let (current, ip, now) = (ctx.current, ctx.ip, ctx.now);
     let trust_before = mail_trust(conn)?;
     let changes = apply_sign_in(conn, keys, cfg, now)?;
+    if checks.policy_changed {
+        store::answer_made_optional(conn)?;
+    }
     let after = sign_in_view(conn)?;
     let trust = withdraw_old_trust(conn, &trust_before, &mail_trust(conn)?, current, ip, now)?;
     let mut sections = Vec::new();
@@ -1825,7 +1831,8 @@ pub async fn put_two_step(
             let looser = body.policy.looser_than(policy_before)
                 || (before.ask_after_mailbox_login && !after.ask_after_mailbox_login)
                 || (after.allow_trusted_browsers && !before.allow_trusted_browsers);
-            if looser {
+            // From the recovery sign-in every change of these rules asks.
+            if looser || current.session.kind == store::SessionKind::Recovery {
                 if let Err(refused) = super::account::require_proof(&current, now) {
                     return Ok(Err(refused));
                 }

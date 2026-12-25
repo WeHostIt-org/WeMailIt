@@ -2150,7 +2150,7 @@ pub struct MailboxAdded {
         (status = 200, description = "Added", body = MailboxAdded),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected` or, when an earlier attempt already added the mailbox, `confirm_required`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
@@ -2188,31 +2188,36 @@ pub async fn add_mailbox(
     let who = actor(&current, ip);
     let key = client::normalise_address(&address);
     let _lock = state.mailcow().lock_mailbox(&key).await;
-    // Try Again after an unknown outcome: read first. If the mailbox is there
-    // (still blocked, as WeMailIt adds it), the first attempt worked: go on to
-    // the link instead of adding it twice.
+    // Read first. Without an earlier attempt, a mailbox that is there is not
+    // WeMailIt's: refused before anything is recorded about it, so a request
+    // that breaks off can never make it look like one WeMailIt just added.
+    // Try Again after an unknown outcome: if the mailbox is there (still
+    // blocked, as WeMailIt adds it), the first attempt worked: go on to the link
+    // instead of adding it twice. That link sets the password of a mailbox that
+    // already exists, so it asks as Reset Password does.
     let k2 = key.clone();
     let pending = state
         .db()
         .call(move |c| mstore::link_block(c, &k2))
         .await?
         .is_some_and(|b| b.add_unconfirmed);
-    let found_on_try_again = if pending {
-        match current_mailbox(&state, &loaded, &key).await {
-            Ok(m) if m.state == MailboxState::SignInBlocked => true,
-            Ok(_) => {
+    let found_on_try_again = match current_mailbox(&state, &loaded, &key).await {
+        Ok(m) if pending && m.state == MailboxState::SignInBlocked => {
+            super::account::require_proof(&current, state.clock().now())?;
+            true
+        }
+        Ok(_) => {
+            if pending {
                 // Changed since (in Mailcow): not WeMailIt's block any more.
                 forget_link_block(&state, &key).await?;
-                return Err(api_error(MailcowError::Refused(client::Refusal {
-                    key: "object_exists".into(),
-                    text: "That address already exists in Mailcow.".into(),
-                })));
             }
-            Err(MailcowError::NotFound) => false,
-            Err(e) => return Err(api_error(e)),
+            return Err(api_error(MailcowError::Refused(client::Refusal {
+                key: "object_exists".into(),
+                text: "That address already exists in Mailcow.".into(),
+            })));
         }
-    } else {
-        false
+        Err(MailcowError::NotFound) => false,
+        Err(e) => return Err(api_error(e)),
     };
     if found_on_try_again {
         finish(

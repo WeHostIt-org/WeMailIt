@@ -1249,7 +1249,8 @@ async fn finish_confirm(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let refused = decide_confirm(&tx, &starter, same_browser, &flow, &claims, now)?;
+            let refused =
+                decide_confirm(&tx, &starter, same_browser, &flow, &claims, &ip, now)?;
             if refused.is_none() {
                 store::set_session_confirmed_until(
                     &tx,
@@ -1309,6 +1310,7 @@ fn decide_confirm(
     same_browser: bool,
     flow: &Flow,
     claims: &serde_json::Map<String, Value>,
+    ip: &str,
     now: i64,
 ) -> anyhow::Result<Option<(&'static str, &'static str)>> {
     let session = if same_browser {
@@ -1349,7 +1351,23 @@ fn decide_confirm(
     if store::sso_identity_user(tx, &id)?.is_none_or(|u| u.id != session.user.id) {
         return Ok(Some(("other_person", "other_person")));
     }
-    if let Some(reason) = group_refusal(&prov, claims) {
+    // The groups say what they would say at a sign-in: whoever is in none of
+    // them loses the sessions through this provider, and whoever left the
+    // administrators group the role it gave. The role is never given here.
+    let through_group = session.user.sso_admin_provider.as_deref() == Some(&prov.public_id);
+    let administrator = prov
+        .admin_group
+        .as_deref()
+        .is_some_and(|g| in_group(claims, g));
+    let refusal = group_refusal(&prov, claims);
+    if refusal.is_some() {
+        store::delete_user_method_sessions(tx, session.user.id, &method)?;
+    }
+    if through_group && !administrator {
+        apply_admin_group(tx, session.user, &prov, claims, ip, now)?;
+        return Ok(Some((refusal.unwrap_or("administrator_taken"), "failed")));
+    }
+    if let Some(reason) = refusal {
         return Ok(Some((reason, "failed")));
     }
     Ok(match signed_in_at_provider(claims, now) {

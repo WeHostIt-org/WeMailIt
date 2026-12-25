@@ -2064,7 +2064,12 @@ async fn add_mailbox_try_again_after_a_lost_answer_is_not_added_twice() {
     let r = c.post(&format!("{BASE}/mailboxes"), &body).await;
     assert_eq!(r.code(), "mailcow_outcome_unknown", "{}", r.body);
     assert_eq!(fake.active("ravi@example.com"), 2, "Mailcow made it");
-    // Try Again reads first, finds it, and goes on to the link.
+    // Try Again reads first and finds it. The link sets the password of a
+    // mailbox that exists, so it asks as Reset Password does.
+    s.signed_in_long_ago();
+    let r = c.post(&format!("{BASE}/mailboxes"), &body).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    c.confirm_password(ADMIN_PASSWORD).await;
     let r = c.post(&format!("{BASE}/mailboxes"), &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["linkToken"].as_str().unwrap().len(), 43);
@@ -2096,6 +2101,36 @@ async fn add_mailbox_try_again_after_a_lost_answer_is_not_added_twice() {
         .await;
     assert_eq!(r.code(), "mailcow_refused", "{}", r.body);
     assert_eq!(fake.active("dana@example.com"), 1);
+    // Not even one whose sign-in is blocked, when the answer is lost each time
+    // (security review H1).
+    s.signed_in_long_ago();
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/dana@example.com/state"),
+            &json!({ "state": "sign_in_blocked" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for _ in 0..2 {
+        let r = c
+            .post(
+                &format!("{BASE}/mailboxes"),
+                &json!({ "localPart": "dana", "domain": "example.com", "name": "Dana",
+                         "quotaMib": 1024, "addPerson": false }),
+            )
+            .await;
+        assert_eq!(r.code(), "mailcow_refused", "{}", r.body);
+        assert!(r.json()["linkToken"].is_null());
+    }
+    let marked: i64 = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT count(*) FROM mailcow_link_blocks WHERE mailbox = 'dana@example.com'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(marked, 0);
     // Mailcow's own rule for a local part: no plus sign.
     let r = c
         .post(

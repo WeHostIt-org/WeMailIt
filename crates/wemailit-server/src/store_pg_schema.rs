@@ -1046,7 +1046,8 @@ CREATE INDEX shared_mailbox_people_by_person ON shared_mailbox_people (user_id);
 ///
 /// - Two-step verification is optional by default. A server whose rule nobody
 ///   saved after First Time Setup (no audit entry of a save that changed or set
-///   it) changes from Administrators Only to Optional (C2): `made_optional_at`
+///   it, in a log that still reaches back to First Time Setup, and two-step
+///   settings never saved) changes from Administrators Only to Optional (C2): `made_optional_at`
 ///   shows the notice until the rule is saved, and the audit log records it.
 /// - Single sign-on never asks for WeMailIt's own second step (C3), so its
 ///   switch goes.
@@ -1061,6 +1062,8 @@ ALTER TABLE two_step_settings ADD COLUMN made_optional_at BIGINT;
 
 UPDATE two_step_settings SET made_optional_at = extract(epoch FROM now())::bigint
  WHERE id = 1
+   AND updated_at = 0
+   AND EXISTS (SELECT 1 FROM audit_log WHERE action = 'setup.completed')
    AND EXISTS (SELECT 1 FROM sign_in_methods
                 WHERE method = 'local_accounts'
                   AND coalesce(settings::jsonb ->> 'twoStepPolicy', 'administrators_only')

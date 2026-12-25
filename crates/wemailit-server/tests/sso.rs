@@ -1286,12 +1286,50 @@ async fn confirming_at_the_provider_needs_the_users_group() {
         finish_confirm(&mut c, &idp, &to, with_groups(json!(["others"]))).await,
         "/confirmed?result=failed"
     );
-    assert_eq!(confirmed_until(&mut c).await, Value::Null);
+    // As at a sign-in, what they had through this provider ends.
+    let r = c.get("/api/v1/auth/session").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, with_groups(json!(["mail-people"]))).await;
+    assert_signed_in(&r, &c);
+    let _ = session(&mut c).await;
+    s.signed_in_long_ago();
     let to = begin_confirm(&mut c, &idp).await;
     assert_eq!(
         finish_confirm(&mut c, &idp, &to, with_groups(json!(["mail-people"]))).await,
         "/confirmed?result=confirmed"
     );
+}
+
+/// An administrator only through the provider's group who has left it does not
+/// confirm: the role goes, as at a sign-in. Confirming never gives the role.
+#[tokio::test]
+async fn confirming_at_the_provider_takes_the_role_of_a_group_left() {
+    let idp = FakeIdp::start().await;
+    let s = group_server(&idp).await;
+    let spec = |groups: Value| {
+        let spec = token(&s, "sub-sam", "sam@example.net");
+        let at = spec.at;
+        with_claims(spec, json!({ "groups": groups, "auth_time": at }))
+    };
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, spec(json!([GROUP]))).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(role(&mut c).await, "administrator");
+    s.signed_in_long_ago();
+    let to = begin_confirm(&mut c, &idp).await;
+    assert_eq!(
+        finish_confirm(&mut c, &idp, &to, spec(json!(["others"]))).await,
+        "/confirmed?result=failed"
+    );
+    assert_eq!(role(&mut c).await, "user");
+    assert_eq!(confirmed_until(&mut c).await, Value::Null);
+    let to = begin_confirm(&mut c, &idp).await;
+    assert_eq!(
+        finish_confirm(&mut c, &idp, &to, spec(json!([GROUP]))).await,
+        "/confirmed?result=confirmed"
+    );
+    assert_eq!(role(&mut c).await, "user");
 }
 
 /// Single sign-on counts for 8 hours from the sign-in at the provider, not from

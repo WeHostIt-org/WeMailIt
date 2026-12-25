@@ -439,7 +439,7 @@ function MailboxDialogs({
       <AddMailboxDialog
         list={list}
         add={(input) =>
-          change("make your first change in Mailcow this session", () => client.addMailbox(input))
+          change("make a password link for this mailbox", () => client.addMailbox(input))
         }
         onCancel={onClose}
         onDone={(added, name) => {

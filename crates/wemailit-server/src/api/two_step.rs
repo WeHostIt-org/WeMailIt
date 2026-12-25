@@ -1266,6 +1266,19 @@ pub(super) fn complete_in(
     if let Some(old) = replaces {
         store::delete_session(conn, old)?;
     }
+    // A second step set up in this very sign-in after a mailbox password proves
+    // no more than that password, which does not stand for somebody who has a
+    // WeMailIt password.
+    let proof = if p.required_for.is_some()
+        && p.method == store::SESSION_METHOD_MAILBOX
+        && store::password_facts(conn, p.user.id)?.0.is_some()
+    {
+        SessionProof::Keep(0)
+    } else {
+        SessionProof::SignIn {
+            provider_auth_at: None,
+        }
+    };
     let (token, body) = start_session(
         conn,
         keys,
@@ -1280,9 +1293,7 @@ pub(super) fn complete_in(
             replaces: None,
             first_step: Some(&p.first_step),
             passkey_id: p.passkey_id,
-            proof: SessionProof::SignIn {
-                provider_auth_at: None,
-            },
+            proof,
         },
         now,
     )?;

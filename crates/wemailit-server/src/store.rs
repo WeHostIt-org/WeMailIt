@@ -4998,6 +4998,20 @@ pub fn two_step_made_optional(conn: &Conn) -> Result<bool> {
     )?)
 }
 
+/// An administrator chose the two-step rule: the notice that the update made
+/// two-step verification optional goes.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn answer_made_optional(conn: &Conn) -> Result<()> {
+    conn.execute(
+        "UPDATE two_step_settings SET made_optional_at = NULL WHERE id = 1",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Saves the two-step verification settings; the notice that the update made
 /// two-step verification optional is answered with it.
 ///

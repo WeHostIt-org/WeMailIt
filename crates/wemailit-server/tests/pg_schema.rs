@@ -105,6 +105,9 @@ fn the_two_step_rule_becomes_optional_unless_somebody_saved_it() {
         ("pgoptional", STRICT, None, "optional"),
         ("pgoptdefault", r#"{"enabled":true}"#, None, "optional"),
         ("pgopteveryone", everyone.as_str(), None, "everyone"),
+        // An entry of a save may be gone with the old part of the log.
+        ("pgoptpruned", STRICT, None, "administrators_only"),
+        ("pgoptsettings", STRICT, None, "administrators_only"),
         (
             "pgoptsaved",
             STRICT,
@@ -145,6 +148,19 @@ fn the_two_step_rule_becomes_optional_unless_somebody_saved_it() {
             wemailit_sql::params![settings],
         )
         .unwrap();
+        // The log reaches back to First Time Setup, except where it was pruned.
+        if label != "pgoptpruned" {
+            c.execute(
+                "INSERT INTO audit_log (at, actor, action, details)
+                 VALUES (1, 'setup', 'setup.completed', '{}')",
+                [],
+            )
+            .unwrap();
+        }
+        if label == "pgoptsettings" {
+            c.execute("UPDATE two_step_settings SET updated_at = 5", [])
+                .unwrap();
+        }
         if let Some((action, details)) = saved {
             c.execute(
                 "INSERT INTO audit_log (at, actor, action, details) VALUES (1, 'x', ?1, ?2)",
