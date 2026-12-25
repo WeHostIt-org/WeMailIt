@@ -493,6 +493,16 @@ body:has(.settings-shell) {
   gap: var(--space-7);
 }
 
+/* Pages whose cards follow the title directly, without .page-sections (Mail Accounts,
+   Sign-In Methods, General): the same distances. */
+.page-inner > :is(.set-card, .callout) {
+  margin-top: var(--space-7);
+}
+
+.page-inner > :is(.page-title, .lede) + :is(.set-card, .callout) {
+  margin-top: var(--space-8);
+}
+
 .menu-sep {
   height: var(--border-width);
   background: var(--color-divider);
@@ -522,6 +532,7 @@ body:has(.settings-shell) {
 .set-head > .head-act {
   display: flex;
   justify-content: flex-end;
+  gap: var(--space-4);
 }
 
 .set-head > .head-act:empty {
@@ -551,6 +562,22 @@ body:has(.settings-shell) {
 
 .set-title:focus {
   outline: none;
+}
+
+.set-title > .tag {
+  margin-left: var(--space-4);
+  vertical-align: middle;
+}
+
+/* What a card holds directly under its head (Link Your Mailbox) keeps to its sides. */
+.set-card > .callout {
+  margin: var(--space-0) var(--space-7) var(--space-7);
+}
+
+.set-card > form {
+  display: grid;
+  gap: var(--space-7);
+  padding: var(--space-0) var(--space-7) var(--space-7);
 }
 
 .set-desc {

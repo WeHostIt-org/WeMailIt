@@ -103,7 +103,7 @@ interface AppShellProps {
    */
   desktopAccounts?: DesktopAccountsControl | undefined;
   /**
-   * Mail that syncs by itself: asked about once a minute; the chip, the status bar and the
+   * Mail that syncs by itself: asked every few seconds; the chip, the status bar and the
    * lists follow it (design/mockups/background-sync.html).
    */
   syncStatus?: SyncStatusSource | undefined;
@@ -655,11 +655,21 @@ export function AppShell({
   const switchModule = useEffectEvent((id: ModuleId) => {
     setModule(id);
   });
-  // Ctrl+1…5 switch modules, Ctrl+K goes to search.
+  // F9: Send And Receive, wherever its button is (so not in Settings, not while it runs).
+  const sendAndReceive = useEffectEvent((e: KeyboardEvent) => {
+    if (!onSync || module === "settings") return;
+    e.preventDefault();
+    if (!e.repeat && syncState.kind !== "syncing") runSync();
+  });
+  // Ctrl+1…5 switch modules, Ctrl+K goes to search, F9 syncs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Handled already, for example Ctrl+K (Insert Link) in the composer's text.
       if (e.defaultPrevented) return;
+      if (e.key === "F9" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        sendAndReceive(e);
+        return;
+      }
       // "/" (not while typing) and Ctrl+E: Search Events in Calendar.
       if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const t = e.target instanceof HTMLElement ? e.target : null;
@@ -1007,7 +1017,7 @@ export function AppShell({
                           setChangingPassword(null);
                           setAccountsRevision((n) => n + 1);
                           desktopAccounts.toast(
-                            `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+                            `Password saved for ${saved.email}. Press Send And Receive in the mail window to download new mail.`,
                           );
                         }}
                       />

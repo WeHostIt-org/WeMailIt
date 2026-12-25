@@ -61,15 +61,15 @@
 //!   [`crate::background::BackgroundSyncConfig::max_watchers`] in the loop
 //!   (default [`MAX_WATCHERS`]) and, in the engine, at most
 //!   [`crate::EngineLimits::max_watchers`] connections in all and
-//!   [`crate::EngineLimits::max_watchers_per_owner`] per owner (defaults 64
-//!   and 8), counted apart from the connections of syncs, sending and
+//!   [`crate::EngineLimits::max_watchers_per_owner`] per owner (defaults 256
+//!   and 32), counted apart from the connections of syncs, sending and
 //!   reading. Responses are bounded by [`crate::imap`]'s watch limits (64 KiB
 //!   per response, line and literals together; 1 MiB per IDLE). However many
 //!   changes a server reports, at most one report per watcher waits for the
 //!   loop.
 //! - **Debounced**: a change makes the account due after
 //!   [`crate::background::BackgroundSyncConfig::watch_debounce`] (2 s), and
-//!   never sooner than `watch_min_gap` (30 s) after the account's last sync
+//!   never sooner than `watch_min_gap` (10 s) after the account's last sync
 //!   (background or pressed) or WeMailIt's own last change of its mail on the
 //!   server (marking read, moving, deleting) ended: what WeMailIt did itself
 //!   is reported back by the server too, and costs at most one sync that gap
@@ -112,21 +112,21 @@ pub const IDLE_QUICK_ENDS: u32 = 3;
 /// [`crate::background::BackgroundSyncConfig::max_watchers`]) and the most
 /// watcher connections in the engine (default of
 /// [`crate::EngineLimits::max_watchers`]): the server's background sync
-/// covers only people active in the last 30 minutes, and each watcher is one
+/// covers only people who use WeMailIt now, and each watcher is one
 /// idle TCP connection with small buffers.
-pub const MAX_WATCHERS: usize = 64;
+pub const MAX_WATCHERS: usize = 256;
 
 /// The most watcher connections per owner (default of
 /// [`crate::EngineLimits::max_watchers_per_owner`]); the owner's other
 /// accounts still sync at their interval.
-pub const MAX_WATCHERS_PER_OWNER: usize = 8;
+pub const MAX_WATCHERS_PER_OWNER: usize = 32;
 
 /// The wait after a reported change before the account's sync is due.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// The least time between the end of an account's sync (or of WeMailIt's own
 /// change of its mail) and a sync made due by a change.
-pub const WATCH_MIN_GAP: Duration = Duration::from_secs(30);
+pub const WATCH_MIN_GAP: Duration = Duration::from_secs(10);
 
 /// The wait before a watcher that failed while idling is started again
 /// (doubled per failure in a row).

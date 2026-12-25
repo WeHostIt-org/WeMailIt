@@ -18,14 +18,38 @@ use std::sync::LazyLock;
 
 use base64::Engine as _;
 
-use crate::HtmlProblem;
+use crate::{frame_dark, HtmlProblem};
 
-/// The frame document's only style sheet: a light page (most HTML mail is
-/// designed for one), readable type, images and tables kept within the width,
+/// The page a frame document is: the reader's theme, not the sender's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    /// White, as most HTML mail is designed for.
+    #[default]
+    Light,
+    /// The app's dark theme; the mail's own colours are changed to stay
+    /// readable on it (`frame_dark`).
+    Dark,
+}
+
+impl Page {
+    /// [`Page::Dark`] when `dark`.
+    #[must_use]
+    pub fn dark_if(dark: bool) -> Self {
+        if dark {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+}
+
+/// The frame document's only style sheet, the same for both pages (so the
+/// policy names one hash): a light page, or a dark one when the document has
+/// the class `wm-dark` ([`Page::Dark`]); readable type, images and tables kept within the width,
 /// blocked images shown as a dashed outline with their `alt` text, links whose
 /// address was removed shown as plain text, and a
 /// visible focus ring for keyboard use. Element and attribute selectors plus
-/// two `wm-` classes of the document's own; mail cannot carry `class`
+/// `wm-` classes of the document's own; mail cannot carry `class`
 /// attributes, so it cannot use them.
 pub const FRAME_STYLE: &str = "\
 :root{color-scheme:light}\
@@ -41,7 +65,13 @@ a{color:#0a6c94}\
 a:not([href]){color:inherit;text-decoration:none}\
 a:focus-visible{outline:2px solid #0a6c94;outline-offset:2px}\
 .wm-notice{margin:0 0 12px;color:#5b6570;font-size:13px}\
-.wm-text{margin:0;font:inherit;white-space:pre-wrap}";
+.wm-text{margin:0;font:inherit;white-space:pre-wrap}\
+.wm-dark{color-scheme:dark;background:#171b1f;color:#f3f5f7}\
+.wm-dark a[href]{color:#00cbea}\
+.wm-dark a:focus-visible{outline-color:#00cbea}\
+.wm-dark mark{background:#352a12;color:inherit}\
+.wm-dark img:not([src]){outline-color:#aab4bf;color:#f3f5f7}\
+.wm-dark .wm-notice{color:#c3ccd5}";
 
 /// The headers of every frame document (besides the content policy), in the
 /// order they are set: `(name, value)`, names in lower case.
@@ -118,22 +148,34 @@ pub fn escape(text: &str) -> String {
 }
 
 /// A complete frame document around `body`, which must be sanitised HTML or
-/// escaped text.
-pub fn document(body: &str) -> String {
+/// escaped text. On [`Page::Dark`] the body's colours are changed for it; a body
+/// whose colours cannot be read is shown on the light page.
+pub fn document(body: &str, page: Page) -> String {
+    let dark = match page {
+        Page::Light => None,
+        Page::Dark => frame_dark::darken(body),
+    };
+    let (root, body) = match &dark {
+        Some(dark) => ("<html class=\"wm-dark\">", dark.as_str()),
+        None => ("<html>", body),
+    };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+        "<!DOCTYPE html>{root}<head><meta charset=\"utf-8\">\
          <meta name=\"referrer\" content=\"no-referrer\">\
          <style>{FRAME_STYLE}</style></head><body>{body}</body></html>"
     )
 }
 
 /// A frame document showing only `notice` (a fixed text, escaped here).
-pub fn notice_document(notice: &str) -> String {
-    document(&format!("<p class=\"wm-notice\">{}</p>", escape(notice)))
+pub fn notice_document(notice: &str, page: Page) -> String {
+    document(
+        &format!("<p class=\"wm-notice\">{}</p>", escape(notice)),
+        page,
+    )
 }
 
 /// The text shown instead of the HTML, with a notice saying why.
-pub fn text_document(notice: Option<&str>, text: Option<&str>) -> String {
+pub fn text_document(notice: Option<&str>, text: Option<&str>, page: Page) -> String {
     let mut body = String::new();
     if let Some(n) = notice {
         body.push_str("<p class=\"wm-notice\">");
@@ -148,7 +190,7 @@ pub fn text_document(notice: Option<&str>, text: Option<&str>) -> String {
         }
         None => body.push_str("<p class=\"wm-notice\">This message has no text.</p>"),
     }
-    document(&body)
+    document(&body, page)
 }
 
 /// Why the HTML is not shown, for people.
@@ -175,14 +217,20 @@ mod tests {
 
     #[test]
     fn text_is_escaped_and_never_markup() {
-        let doc = text_document(Some("<b>"), Some("<script>alert(1)</script> & \"x\" 'y'\0"));
+        let doc = text_document(
+            Some("<b>"),
+            Some("<script>alert(1)</script> & \"x\" 'y'\0"),
+            Page::Light,
+        );
         assert!(!doc.contains("<script"), "{doc}");
         assert!(doc.contains(
             "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot; &#39;y&#39;\u{FFFD}"
         ));
         assert!(doc.contains("<p class=\"wm-notice\">&lt;b&gt;</p>"));
-        assert!(text_document(None, None).contains("This message has no text."));
-        assert!(notice_document("<i>").contains("<p class=\"wm-notice\">&lt;i&gt;</p>"));
+        assert!(text_document(None, None, Page::Light).contains("This message has no text."));
+        assert!(
+            notice_document("<i>", Page::Light).contains("<p class=\"wm-notice\">&lt;i&gt;</p>")
+        );
     }
 
     #[test]
@@ -194,7 +242,7 @@ mod tests {
         assert!(!csp.contains("script-src"));
         assert!(!csp.contains("allow-scripts") && !csp.contains("allow-same-origin"));
         // The hash is of the exact text inside <style>.
-        let doc = document("");
+        let doc = document("", Page::Light);
         let inner = doc
             .split("<style>")
             .nth(1)
@@ -202,6 +250,39 @@ mod tests {
             .unwrap();
         assert_eq!(inner, FRAME_STYLE);
         assert!(!FRAME_STYLE.contains("</"));
+    }
+
+    #[test]
+    fn the_dark_page_is_the_same_document_with_a_class() {
+        let light = text_document(Some("Why"), Some("a < b"), Page::Light);
+        let dark = text_document(Some("Why"), Some("a < b"), Page::Dark);
+        assert_eq!(dark.replace("<html class=\"wm-dark\">", "<html>"), light);
+        assert_ne!(dark, light);
+        // The colours the mail's are made for are the style sheet's.
+        let sheet = |rule: String| assert!(FRAME_STYLE.contains(&rule), "{rule}");
+        sheet(format!(
+            "html{{background:{};color:{}}}",
+            frame_dark::LIGHT_PAGE.hex(),
+            frame_dark::LIGHT_TEXT.hex()
+        ));
+        sheet(format!("}}a{{color:{}}}", frame_dark::LIGHT_LINK.hex()));
+        sheet(format!(
+            ".wm-dark{{color-scheme:dark;background:{};color:{}}}",
+            frame_dark::PAGE.hex(),
+            frame_dark::TEXT.hex()
+        ));
+        sheet(format!(
+            ".wm-dark a[href]{{color:{}}}",
+            frame_dark::LINK.hex()
+        ));
+    }
+
+    #[test]
+    fn a_body_whose_colours_cannot_be_read_stays_light() {
+        assert_eq!(
+            document("<p class=x>Hi</p>", Page::Dark),
+            document("<p class=x>Hi</p>", Page::Light)
+        );
     }
 
     #[test]

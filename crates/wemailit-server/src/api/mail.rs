@@ -984,6 +984,15 @@ mod access {
             self.ctx.state.clock().now()
         }
 
+        /// The session's mail window is open and visible (it asked the sync
+        /// status): its person stays in background sync meanwhile. It does
+        /// not touch the session, which idles out as before.
+        pub fn note_open_window(&self) {
+            if let Some(hash) = self.ctx.session {
+                self.ctx.state.note_open_window(hash);
+            }
+        }
+
         /// The server's background sync interval
         /// (`WEMAILIT_BACKGROUND_SYNC_MINUTES`); `None` while background sync
         /// does not run.

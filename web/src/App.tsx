@@ -389,7 +389,7 @@ export function App({
         : undefined,
     [source, serverSource, people, clients, localMail, limits],
   );
-  // Mail that syncs by itself: asked about once a minute. A sync that changed the mail
+  // Mail that syncs by itself: asked every few seconds. A sync that changed the mail
   // loads the folder counts and the list again in place (the window, see AppShell); the
   // source is kept, so the open conversation and a reply being typed stay as they are.
   const statusClient = source === serverSource ? mailClient : null;

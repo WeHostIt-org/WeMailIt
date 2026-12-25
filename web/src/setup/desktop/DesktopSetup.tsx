@@ -472,7 +472,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
           </div>
           <PanelHead id="h-d-done" title="WeMailIt Is Ready">
             {added !== null
-              ? "Setup is finished on this computer and your mail account was added. Its mail is downloaded when you press Sync in the mail window."
+              ? "Setup is finished on this computer and your mail account was added. Its mail is downloaded when you press Send And Receive in the mail window."
               : "Setup is finished on this computer. Connecting to your mail server is not available in this version yet, so the account below was checked but not saved, and the mail window shows sample data."}
           </PanelHead>
           <div className="review-group">

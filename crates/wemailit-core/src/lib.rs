@@ -82,6 +82,7 @@ pub mod error;
 pub mod file_name;
 pub mod filter_apply;
 pub mod filters;
+mod frame_dark;
 pub mod frame_document;
 mod html;
 mod html_cache;

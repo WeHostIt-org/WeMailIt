@@ -37,6 +37,11 @@
   gap: var(--space-4);
 }
 
+/* No room for the words: the icon keeps its place, name and tooltip. */
+.app[data-layout="two"] .send-receive__label {
+  display: none;
+}
+
 .app[data-layout="two"] .list-header .meta {
   white-space: nowrap;
   overflow: hidden;

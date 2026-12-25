@@ -22,7 +22,7 @@
   --color-bg-chrome: #f3f5f7; /* canvas: Graphite's top bar sits on the canvas */
   --color-surface: #ffffff; /* panel */
   --color-surface-raised: #ffffff; /* panel: cards, inputs */
-  --color-mail-frame-bg: #ffffff; /* the HTML mail document is always light, in both themes */
+  --color-mail-frame-bg: #ffffff; /* the HTML mail document's page (frame_document.rs) */
   --color-surface-sunken: #edf1f4; /* panel-raised: header rows, badges, insets */
   --color-surface-hover: #edf1f4; /* panel-raised: hover on list rows */
   --color-surface-selected: #e0f4f7; /* selected */
@@ -491,6 +491,7 @@
     --color-bg-chrome: #0f1215; /* canvas */
     --color-surface: #171b1f; /* panel */
     --color-surface-raised: #171b1f; /* panel */
+    --color-mail-frame-bg: #171b1f; /* panel: the document's dark page */
     --color-surface-sunken: #20262c; /* panel-raised */
     --color-surface-hover: #20262c; /* panel-raised */
     --color-surface-selected: #12303a; /* selected */
@@ -549,6 +550,7 @@
   --color-bg-chrome: #0f1215; /* canvas */
   --color-surface: #171b1f; /* panel */
   --color-surface-raised: #171b1f; /* panel */
+  --color-mail-frame-bg: #171b1f; /* panel: the document's dark page */
   --color-surface-sunken: #20262c; /* panel-raised */
   --color-surface-hover: #20262c; /* panel-raised */
   --color-surface-selected: #12303a; /* selected */
