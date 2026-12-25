@@ -14,6 +14,7 @@ import { Icon, type IconName } from "../ui/Icon.tsx";
 import { CalendarSettingsPage, type CalendarSettingsPageProps } from "./CalendarSettingsPage.tsx";
 import { FiltersPage } from "./FiltersPage.tsx";
 import type { FiltersClient } from "./filtersModel.ts";
+import { useLayoutMode } from "../layout/hooks.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
@@ -109,6 +110,7 @@ export function WebSettings({
               : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
   const leave = useLeaveGuard();
+  const side = useLayoutMode() === "desktop";
   const menu: AccountProps | undefined = account && {
     ...account,
     onOpenPage: account.onOpenPage
@@ -119,6 +121,45 @@ export function WebSettings({
         }
       : undefined,
   };
+  // A wide window: the pages stand in the side column, under the modules.
+  const nav = (
+    <nav
+      className={side ? "side-pane admin-nav on-dark" : "desktop-settings__nav admin-nav"}
+      aria-label="Settings"
+    >
+      <p className="sub-head">Settings</p>
+      <ul>
+        {NAV.filter(
+          (n) =>
+            (n.page !== "filters" || filters) &&
+            (n.page !== "tags" || tags) &&
+            (n.page !== "calendar" || calendar) &&
+            (n.page !== "vacation" || vacation) &&
+            ((n.page !== "signatures" && n.page !== "templates") || signatures),
+        ).map((n) => (
+          <li key={n.page}>
+            <button
+              type="button"
+              className="menu-item"
+              aria-current={n.page === shown ? "page" : undefined}
+              onClick={() => {
+                if (n.page === shown) return;
+                leave.guard(() => {
+                  setPage(n.page);
+                });
+              }}
+            >
+              <Icon name={n.icon} size="sm" />
+              {n.label}
+              {n.page === "vacation" && vacationTag && (
+                <span className="tag tag-on nav-tag">{vacationTag}</span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
   return (
     <>
       <header className="topbar settings-topbar">
@@ -139,41 +180,10 @@ export function WebSettings({
           <AccountMenu user={menu.user} onSignOut={menu.onSignOut} onOpenPage={menu.onOpenPage} />
         )}
       </header>
+      {side && nav}
       <main className="desktop-settings" id="main">
         <div className="desktop-settings__layout">
-          <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
-            <p className="sub-head">Settings</p>
-            <ul>
-              {NAV.filter(
-                (n) =>
-                  (n.page !== "filters" || filters) &&
-                  (n.page !== "tags" || tags) &&
-                  (n.page !== "calendar" || calendar) &&
-                  (n.page !== "vacation" || vacation) &&
-                  ((n.page !== "signatures" && n.page !== "templates") || signatures),
-              ).map((n) => (
-                <li key={n.page}>
-                  <button
-                    type="button"
-                    className="menu-item"
-                    aria-current={n.page === shown ? "page" : undefined}
-                    onClick={() => {
-                      if (n.page === shown) return;
-                      leave.guard(() => {
-                        setPage(n.page);
-                      });
-                    }}
-                  >
-                    <Icon name={n.icon} size="sm" />
-                    {n.label}
-                    {n.page === "vacation" && vacationTag && (
-                      <span className="tag tag-on nav-tag">{vacationTag}</span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </nav>
+          {!side && nav}
           <div className="page-inner" key={shown}>
             {shown === "filters" && filters ? (
               <FiltersPage

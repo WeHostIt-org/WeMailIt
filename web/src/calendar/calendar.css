@@ -9,7 +9,6 @@
   grid-template-columns: var(--cal-pane-w) minmax(0, 1fr);
   min-height: var(--space-0);
   overflow: hidden;
-  background: var(--color-surface);
 }
 
 /* Kept in the page while another module is shown. */
@@ -311,6 +310,18 @@
   flex-direction: column;
   min-width: var(--space-0);
   min-height: var(--space-0);
+}
+
+.calendar:not(.calendar--phone) > .cal-main {
+  padding: var(--space-0) var(--space-7);
+}
+
+/* The days: one sheet on the field. */
+.calendar:not(.calendar--phone) > .cal-main > /* Hours outside work and days of other months: just off the sheet in both brightnesses. */
+.cal-body {
+  --color-surface-sunken: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg-app));
+
+  border-radius: var(--radius-panel) var(--radius-panel) var(--space-0) var(--space-0);
   background: var(--color-surface);
 }
 
@@ -320,15 +331,31 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-4);
-  padding: var(--toolbar-pad-y) var(--space-6);
-  border-bottom: var(--border-width) solid var(--color-border);
+  padding: var(--space-4) var(--space-0) var(--space-5);
 }
 
+/* The dates lead; the buttons follow at the right. */
 .cal-tools h2 {
-  margin: var(--space-0) var(--space-0) var(--space-0) var(--space-3);
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-semibold);
+  order: -2;
+  margin: var(--space-0);
+  font-size: var(--font-size-headline);
+  font-weight: var(--font-weight-light);
+  line-height: var(--line-height-headline);
+  letter-spacing: var(--letter-spacing-headline);
   white-space: nowrap;
+}
+
+.cal-tools h2::after {
+  content: ".";
+}
+
+.cal-tools > .spacer {
+  flex: 1;
+  order: -1;
+}
+
+.cal-tools .segmented button {
+  padding-inline: var(--space-4);
 }
 
 .cal-banner {
@@ -1065,8 +1092,10 @@ button.tg-dh:hover {
   flex-direction: column;
   min-height: var(--space-0);
   overflow-y: auto;
+}
+
+.calendar--phone > .det {
   background: var(--color-surface);
-  border-left: var(--border-width) solid var(--color-border);
 }
 
 .det-head {
@@ -1225,7 +1254,6 @@ button.tg-dh:hover {
   gap: var(--space-3);
   padding: var(--space-3) var(--gutter-touch);
   overflow-x: auto;
-  border-bottom: var(--border-width) solid var(--color-divider);
 }
 
 .p-chip {
@@ -1241,9 +1269,9 @@ button.tg-dh:hover {
 }
 
 .p-chip[aria-pressed="true"] {
-  background: var(--color-surface-selected);
-  border-color: var(--color-accent);
-  color: var(--color-accent-text);
+  background: var(--color-chip-on);
+  border-color: var(--color-chip-on);
+  color: var(--color-chip-on-text);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1252,18 +1280,11 @@ button.tg-dh:hover {
 }
 
 .pa-day {
-  position: sticky;
-  top: var(--space-0);
-  z-index: 1;
   margin: var(--space-0);
   padding: var(--space-5) var(--gutter-touch) var(--space-3);
-  background: var(--color-surface);
-  border-bottom: var(--border-width) solid var(--color-divider);
-  font-size: var(--font-size-touch-xs);
-  font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
-  color: var(--color-text-faint);
+  font-size: var(--font-size-touch-sm);
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-muted);
 }
 
 .pa-day.today {
@@ -2267,10 +2288,8 @@ button.tg-dh:hover {
   padding: var(--space-2) var(--row-pad-x);
   background: var(--color-surface-sunken);
   color: var(--color-text-muted);
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--letter-spacing-caps);
-  text-transform: uppercase;
 }
 
 .sr-row {

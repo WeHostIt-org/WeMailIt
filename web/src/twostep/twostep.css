@@ -434,6 +434,10 @@ body:has(.settings-shell) {
   grid-column: 2;
 }
 
+.settings-shell--side .page-inner:not(:has(> .mc-page)) {
+  max-width: var(--page-max);
+}
+
 .settings-shell--side .admin-layout {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -454,11 +458,11 @@ body:has(.settings-shell) {
   justify-content: flex-start;
 }
 
-.settings-side .admin-nav {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) {
   position: static;
 }
 
-.settings-side .admin-nav .sub-head {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) .sub-head {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
   letter-spacing: var(--letter-spacing-normal);
@@ -466,24 +470,24 @@ body:has(.settings-shell) {
   color: var(--color-text-muted);
 }
 
-.settings-side .admin-nav .menu-item {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) .menu-item {
   height: auto;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-sm);
   font-size: var(--font-size-md);
 }
 
-.settings-side .admin-nav .menu-item:hover {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) .menu-item:hover {
   background: var(--color-side-hover);
 }
 
-.settings-side .admin-nav .menu-item[aria-current="page"] {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) .menu-item[aria-current="page"] {
   background: var(--color-side-current);
   box-shadow: none;
   color: var(--color-text);
 }
 
-.settings-side .admin-nav .menu-item[aria-current="page"] svg.icon {
+:is(.settings-side .admin-nav, .admin-nav.side-pane) .menu-item[aria-current="page"] svg.icon {
   color: var(--color-text);
 }
 
@@ -544,6 +548,10 @@ body:has(.settings-shell) {
   letter-spacing: var(--letter-spacing-headline);
 }
 
+.page-title:not(.mc-headline)::after {
+  content: ".";
+}
+
 .page-title:focus {
   outline: none;
 }
@@ -573,7 +581,7 @@ body:has(.settings-shell) {
 .set-card {
   background: var(--color-surface);
   border: var(--border-width) solid transparent;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
   min-width: 0;
 }
 
@@ -605,14 +613,7 @@ body:has(.settings-shell) {
   height: var(--avatar-md);
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-sunken);
   color: var(--color-text-muted);
-}
-
-.set-icon.on {
-  background: var(--color-accent-soft);
-  color: var(--color-accent-text);
 }
 
 .set-title {
@@ -743,12 +744,10 @@ table.people {
 }
 
 .people th {
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
   color: var(--color-text-muted);
-  background: var(--color-surface-sunken);
+  background: var(--color-surface);
 }
 
 .people th:first-child,

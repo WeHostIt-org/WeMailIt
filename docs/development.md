@@ -2516,6 +2516,8 @@ page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
 `web/public/fonts/press-start-2p/` holds the sign-in wordmark's font (Press Start 2P,
 WOFF2, converted from the upstream TTF without changing its tables) and its licence
 (`OFL.txt`, SIL Open Font License 1.1), so the licence ships next to the font.
+Lexend, the app's font, comes from the pinned package `@fontsource-variable/lexend`: Vite
+bundles its WOFF2 files, and its licence is copied to `web/public/fonts/lexend/OFL.txt`.
 `src/pwa/serviceWorker.ts` registers `/sw.js` only in a production build, in a secure
 context, outside the desktop app (where it removes any older registration instead);
 `pnpm dev` never registers it. The server sends `/sw.js` with `Cache-Control: no-cache`
@@ -2583,7 +2585,7 @@ with `--color-scrim` in both dark blocks of the theme.
 
 The theme is **Night Field** (`design/mockups/redesign-directions.html`, Night Field): the
 sign-in page's field of points behind the window (`NetworkBackground` with the class
-`field`, drawn once and still), a large light headline, one cyan action, and a side column
+`night-field`, drawn once and still), a large light headline, one cyan action, and a side column
 that is dark in both brightnesses. What stands on the side column has the class `on-dark`,
 which gives it the dark values whatever the page's brightness. The status and tag colours
 come from WeManageIt's "Graphite" theme.
@@ -2594,9 +2596,9 @@ The six other directions of that mockup are planned themes (see the table in
 `styles/global.css`, and set `data-look` on `<html>` where the brightness is set
 (`preferences/`). The mockup's parts are in `design/mockups/redesign-directions/`;
 `node design/mockups/redesign-directions/build.js` joins them into the page. The screens
-beyond Mail and Administration, Mailcow are proposed in
-`design/mockups/night-field-screens/index.html` (pictures of the app with `screens.css`
-added); until that is approved they only follow the tokens.
+beyond Mail and Administration, Mailcow follow
+`design/mockups/night-field-screens/index.html` (approved; pictures of the app with
+`screens.css` added).
 
 `public/offline.css`, `public/manifest.webmanifest` and the `theme-color` lines of
 `index.html` hold copies of a few values: keep them in step with the theme.

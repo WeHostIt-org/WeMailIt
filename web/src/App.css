@@ -17,7 +17,7 @@
 
 /* The night field: the sign-in page's points, still, behind everything (the page's own
    background, --field-bg, is under them). */
-.field {
+.night-field {
   --signin-net-line: var(--field-line);
   --signin-net-dot: var(--field-dot);
 
@@ -499,11 +499,7 @@
   color: var(--color-text-muted);
 }
 
-/* Calendar and Contacts: the field and the side column show behind their panes. */
-.app[data-layout="desktop"] :is(.contacts, .calendar) {
-  background: none;
-}
-
+/* Calendar and Contacts without their pane keep clear of the side column. */
 .app[data-layout="desktop"] :is(.contacts, .calendar):not(:has(> .side-pane)) {
   padding-left: var(--folders-w);
 }

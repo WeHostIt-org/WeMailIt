@@ -3494,7 +3494,8 @@ export function MailView({
             <PhoneAppBar
               chrome={phone}
               title={folderTitle.title}
-              sub={sub}
+              sub={waiting ?? ""}
+              note={view.kind === "unified-inbox" ? "" : sub}
               status={overview.status}
             />
           )}

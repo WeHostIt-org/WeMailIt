@@ -1048,8 +1048,9 @@ The web client fits the window it is in, and changes as you resize it or turn a 
 
 On a phone:
 
-- **The list** has its own bar: Folders, the folder and account, **Search** and **Sync**.
-  The line under it shows the counts and the sync status; tap it when it reports a
+- **The list** has its own bar: Folders, **Search** and **Sync**. Under it stand the folder
+  and how many are unread in large type (and the account, for one account's folder), then
+  a line with the counts and the sync status; tap it when it reports a
   problem. Pull the list down to sync. The round **New Message** button is at the bottom
   right. Nothing opens by itself: tap a conversation to read it.
 - **Reading**: the conversation fills the screen, the newest message open. The top bar

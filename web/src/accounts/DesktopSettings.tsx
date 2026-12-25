@@ -25,6 +25,7 @@ import {
 import { MailSettingsPage } from "../settings/MailSettingsPage.tsx";
 import { FiltersPage } from "../settings/FiltersPage.tsx";
 import type { FiltersClient } from "../settings/filtersModel.ts";
+import { useLayoutMode } from "../layout/hooks.ts";
 import { useLeaveGuard } from "../settings/leaveGuard.tsx";
 import { TagsPage } from "../settings/TagsPage.tsx";
 import type { TagsClient } from "../settings/tagsModel.ts";
@@ -183,6 +184,7 @@ export function DesktopSettings({
 
   // Unsaved changes in the rule editor: the navigation and Back To Mail ask first.
   const leave = useLeaveGuard();
+  const side = useLayoutMode() === "desktop";
   // Change Password from Settings → Filters (the filter service refused the sign-in).
   const [password, setPassword] = useState<{
     account: DesktopAccount;
@@ -315,6 +317,47 @@ export function DesktopSettings({
 
   const navPage = page === "add" ? "accounts" : page;
 
+  // A wide window: the pages stand in the side column, under the modules.
+  const nav = (
+    <nav
+      className={side ? "side-pane admin-nav on-dark" : "desktop-settings__nav admin-nav"}
+      aria-label="Settings"
+    >
+      <p className="sub-head">Settings</p>
+      <ul>
+        {NAV.filter(
+          (n) =>
+            (n.page !== "server" || link) &&
+            (n.page !== "mail" || sync) &&
+            (n.page !== "filters" || filters) &&
+            (n.page !== "tags" || tags) &&
+            (n.page !== "calendar" || calendar) &&
+            (n.page !== "vacation" || vacation) &&
+            ((n.page !== "signatures" && n.page !== "templates") || signatures),
+        ).map((n) => (
+          <li key={n.page}>
+            <button
+              type="button"
+              className="menu-item"
+              aria-current={n.page === navPage ? "page" : undefined}
+              onClick={() => {
+                if (n.page === page) return;
+                leave.guard(() => {
+                  setPage(n.page);
+                });
+              }}
+            >
+              <Icon name={n.icon} size="sm" />
+              {n.label}
+              {n.page === "vacation" && vacationTag && (
+                <span className="tag tag-on nav-tag">{vacationTag}</span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
   return (
     <>
       <header className="topbar settings-topbar">
@@ -337,43 +380,10 @@ export function DesktopSettings({
           </InertButton>
         )}
       </header>
+      {side && nav}
       <main className="desktop-settings" id="main">
         <div className="desktop-settings__layout">
-          <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
-            <p className="sub-head">Settings</p>
-            <ul>
-              {NAV.filter(
-                (n) =>
-                  (n.page !== "server" || link) &&
-                  (n.page !== "mail" || sync) &&
-                  (n.page !== "filters" || filters) &&
-                  (n.page !== "tags" || tags) &&
-                  (n.page !== "calendar" || calendar) &&
-                  (n.page !== "vacation" || vacation) &&
-                  ((n.page !== "signatures" && n.page !== "templates") || signatures),
-              ).map((n) => (
-                <li key={n.page}>
-                  <button
-                    type="button"
-                    className="menu-item"
-                    aria-current={n.page === navPage ? "page" : undefined}
-                    onClick={() => {
-                      if (n.page === page) return;
-                      leave.guard(() => {
-                        setPage(n.page);
-                      });
-                    }}
-                  >
-                    <Icon name={n.icon} size="sm" />
-                    {n.label}
-                    {n.page === "vacation" && vacationTag && (
-                      <span className="tag tag-on nav-tag">{vacationTag}</span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </nav>
+          {!side && nav}
           <div className="page-inner" key={page}>
             {content}
           </div>

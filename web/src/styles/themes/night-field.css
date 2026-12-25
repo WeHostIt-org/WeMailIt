@@ -98,13 +98,13 @@
   --color-brand-mail: #00cbea;
   --color-brand-it: #f331c5;
 
-  /* Type. Lexend first; Segoe UI until the font ships with the app. */
+  /* Type. Lexend ships with the app (its licence is in public/fonts/lexend). */
   --font-sans:
     "Lexend Variable", Lexend, "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell",
     "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
   --font-weight-light: 300; /* headlines */
-  --font-weight-regular: 400; /* 300 once Lexend ships: Segoe UI is too thin at that weight */
+  --font-weight-regular: 300;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 600;
@@ -117,6 +117,7 @@
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-row: 12px;
+  --radius-card: 16px;
   --radius-panel: 20px;
   --radius-pill: 999px;
 

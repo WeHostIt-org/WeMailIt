@@ -2,6 +2,7 @@
  * Base styles and shared controls. Values come from tokens.css only.
  * Layout and component rules follow design/mockups/main-window.html.
  */
+@import "@fontsource-variable/lexend/index.css";
 @import "./tokens.css";
 @import "./themes/night-field.css";
 @import "./forms.css";

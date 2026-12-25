@@ -9,7 +9,6 @@
   grid-template-columns: var(--folders-w) var(--list-w) minmax(0, 1fr);
   min-height: var(--space-0);
   overflow: hidden;
-  background: var(--color-bg-app);
 }
 
 /* Kept in the page while another module is shown. */
@@ -127,22 +126,25 @@
   display: flex;
   flex-direction: column;
   min-height: var(--space-0);
-  background: var(--color-surface);
-  border-right: var(--border-width) solid var(--color-border);
 }
 
 .c-list-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-4);
-  padding: var(--space-6) var(--row-pad-x) var(--space-2);
+  padding: var(--space-4) var(--space-7) var(--space-3);
 }
 
 .c-list-head h2 {
   margin: var(--space-0);
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-semibold);
+  overflow: hidden;
+  font-size: var(--font-size-headline);
+  font-weight: var(--font-weight-light);
+  line-height: var(--line-height-headline);
+  letter-spacing: var(--letter-spacing-headline);
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.c-list-head h2::after {
+  content: ".";
 }
 
 .c-meta {
@@ -158,12 +160,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) var(--row-pad-x) var(--space-4);
-  border-bottom: var(--border-width) solid var(--color-divider);
+  padding: var(--space-2) var(--space-7) var(--space-4);
 }
 
 .c-search {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: var(--chip-input-min);
   display: flex;
   align-items: center;
@@ -171,8 +172,8 @@
   height: var(--control-h);
   padding: var(--space-0) var(--space-4);
   border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-raised);
+  border-radius: var(--radius-sm);
+  background: var(--color-field-control);
   color: var(--color-text-muted);
 }
 
@@ -244,6 +245,7 @@
   flex: 1;
   min-height: var(--space-0);
   overflow-y: auto;
+  padding: var(--space-0) var(--space-4);
 }
 
 .c-rows {
@@ -253,15 +255,10 @@
 }
 
 .c-letter {
-  position: sticky;
-  top: var(--space-0);
-  z-index: var(--z-sticky);
   margin: var(--space-0);
-  padding: var(--space-1) var(--row-pad-x);
-  background: var(--color-surface-sunken);
-  font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-bold);
-  letter-spacing: var(--letter-spacing-caps);
+  padding: var(--space-5) var(--space-5) var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-regular);
   color: var(--color-text-muted);
 }
 
@@ -272,27 +269,17 @@
   align-items: center;
   column-gap: var(--space-4);
   padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) var(--space-4);
-  border-bottom: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-row);
   cursor: default;
   user-select: none;
 }
 
 .c-row:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-row-hover);
 }
 
 .c-row[aria-selected="true"] {
-  background: var(--color-surface-selected);
-}
-
-.c-row[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  top: var(--space-0);
-  right: var(--space-0);
-  bottom: var(--space-0);
-  width: var(--stripe-width);
-  background: var(--color-accent);
+  background: var(--color-row-selected);
 }
 
 .c-row:focus-visible,
@@ -399,6 +386,13 @@
   background: var(--color-surface);
 }
 
+/* The open contact: a sheet on the field, as the message in Mail. */
+.contacts:not(.contacts--phone) > :is(.c-card, .c-wide) {
+  overflow-x: hidden;
+  margin-right: var(--space-7);
+  border-radius: var(--radius-panel) var(--radius-panel) var(--space-0) var(--space-0);
+}
+
 .c-card-scroll {
   flex: 1;
   min-height: var(--space-0);
@@ -425,8 +419,9 @@
 
 .c-card-name {
   margin: var(--space-0);
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-bold);
+  font-size: var(--font-size-title);
+  font-weight: var(--font-weight-light);
+  letter-spacing: var(--letter-spacing-title);
   overflow-wrap: anywhere;
 }
 
@@ -468,10 +463,8 @@
 
 .c-sec-head {
   margin: var(--space-0) var(--space-0) var(--space-3);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-bold);
-  letter-spacing: var(--letter-spacing-caps);
-  text-transform: uppercase;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-text-muted);
 }
 
@@ -1137,10 +1130,8 @@ a.sheet-item {
 
 .c-ed-sec h3 {
   margin: var(--space-0);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--letter-spacing-caps);
-  text-transform: uppercase;
   color: var(--color-text-muted);
 }
 
@@ -1171,7 +1162,7 @@ a.sheet-item {
 /* One email or phone row: label, value, Remove. */
 .c-mrow {
   display: grid;
-  grid-template-columns: var(--cf-label-w) minmax(0, 1fr) auto;
+  grid-template-columns: var(--contact-label-w) minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--space-3);
 }

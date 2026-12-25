@@ -1157,12 +1157,10 @@ table.mc-t {
   position: sticky;
   top: var(--space-0);
   z-index: 1;
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
   color: var(--color-text-muted);
-  background: var(--color-surface-sunken);
+  background: var(--color-surface);
   white-space: nowrap;
 }
 

@@ -461,12 +461,10 @@ table.flt-scripts {
 }
 
 .flt-scripts th {
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--letter-spacing-caps);
   color: var(--color-text-faint);
-  background: var(--color-surface-sunken);
+  background: var(--color-surface);
   border-top: var(--space-0);
 }
 

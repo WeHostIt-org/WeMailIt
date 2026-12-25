@@ -43,7 +43,7 @@ export function SettingsShell({
   );
   return (
     <div className={side ? "settings-shell settings-shell--side" : "settings-shell"}>
-      {layout !== "phone" && <NetworkBackground still className="field" />}
+      {layout !== "phone" && <NetworkBackground still className="night-field" />}
       {side && (
         <div className="settings-side on-dark">
           <SideBrand />

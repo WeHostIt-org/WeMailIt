@@ -781,7 +781,7 @@ export function AppShell({
                   <PopOut>
                     {module === "settings" && settings ? (
                       <div className="app app--settings" data-layout={layout.mode}>
-                        <NetworkBackground still className="field" />
+                        <NetworkBackground still className="night-field" />
                         {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
                         {!narrow && (
                           <ModuleRail
@@ -812,7 +812,7 @@ export function AppShell({
                         data-layout={layout.mode}
                         data-keyboard={layout.keyboard ? "open" : undefined}
                       >
-                        {!phone && <NetworkBackground still className="field" />}
+                        {!phone && <NetworkBackground still className="night-field" />}
                         {!narrow && (
                           <ModuleRail
                             active={module}

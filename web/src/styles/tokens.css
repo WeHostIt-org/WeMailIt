@@ -175,6 +175,7 @@
 
   /* Single sign-on (design/mockups/single-sign-on-people.html) */
   --admin-nav-w: 200px; /* Administration side navigation */
+  --contact-label-w: 96px; /* Work, Mobile… before an address or number being edited */
   --kv-label-w: 168px; /* provider details label column */
   --col-relink-w: 160px; /* people table action column (Cancel Re-Link) */
   --person-panel-w: 400px; /* Administration · People: a person's panel beside the table */
@@ -196,6 +197,7 @@
   --mc-state-edge: 45%; /* how much of the state's colour its border takes */
 
   /* Desktop Settings and Accounts (design/mockups/desktop-accounts.html) */
+  --page-max: 1040px; /* Settings and Administration pages beside the side column */
   --settings-nav-w: 184px; /* Settings side navigation */
   --account-kv-label-w: 140px; /* account details label column */
   --popover-w: 320px; /* sync chip notice ("Password Needed") */
@@ -226,6 +228,7 @@
   --pane-list-w-two: 340px; /* list pane with two panes */
   --mail-frame-touch-h: 400px; /* HTML mail frame on a phone, never taller than the screen */
   --pull-max: 96px; /* pull to refresh: the list follows this far at most */
+  --font-size-touch-headline: 32px;
   --font-size-touch-xs: 12px;
   --font-size-touch-sm: 14px;
   --font-size-touch-md: 15px;
@@ -402,7 +405,7 @@
   :root {
     --steps-w: 220px;
     --folders-w: 212px;
-    --list-w: 320px;
+    --list-w: 344px;
     --font-size-headline: 31px;
     --search-w: 300px;
     --sidebar-w: 240px;
