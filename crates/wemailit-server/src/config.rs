@@ -21,7 +21,7 @@
 //! | `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
 //! | `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log entries kept (at least 1000) |
 //! | `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log entries older than this are deleted; `0` keeps them until the row limit |
-//! | `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have |
+//! | `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have (shared mailboxes an administrator gives them are not limited) |
 //! | `WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT` | `250000` | Messages stored per mail account |
 //! | `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once (server-wide) |
 //! | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person |

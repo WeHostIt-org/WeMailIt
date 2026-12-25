@@ -299,7 +299,7 @@ fn shorten_group_sessions(
 /// # Errors
 ///
 /// Database or crypto failures.
-#[allow(clippy::too_many_lines)] // the settings, then one provider after the other
+#[allow(clippy::too_many_lines)] // one provider after the other, in order
 pub fn apply_sign_in(
     conn: &Connection,
     keys: &Keyring,

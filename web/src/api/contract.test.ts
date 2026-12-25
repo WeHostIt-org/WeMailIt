@@ -2319,6 +2319,47 @@ describe("contract with api/openapi.json", () => {
       kind: "failed",
       failure: { code: "not_found" },
     });
+    // Shared mailboxes: refusals, sharing, adding, unlinking, taking off, stopping.
+    await account.confirm({ password: FAKE_ADMIN.password });
+    expect(await mailcow.shareMailbox("person@example.test", [])).toMatchObject({
+      kind: "failed",
+      failure: { code: "conflict" },
+    });
+    expect(await mailcow.shareMailbox("nobody@example.test", [])).toMatchObject({
+      kind: "failed",
+      failure: { code: "validation_failed", fields: [{ field: "address" }] },
+    });
+    const before = await mailcow.sharedMailboxes();
+    const ids = before.kind === "ok" ? before.value.choices.map((c) => c.id) : [];
+    expect(await mailcow.shareMailbox(shared, ids)).toMatchObject({
+      kind: "ok",
+      value: { mailboxes: [{ address: shared, nowBelongsTo: null }] },
+    });
+    expect(await mailcow.addSharedMailbox("other@example.test")).toMatchObject({
+      kind: "failed",
+      failure: { code: "not_found" },
+    });
+    expect(await mailcow.ownSharedMailboxes()).toMatchObject({
+      kind: "ok",
+      value: { available: [{ address: shared }] },
+    });
+    expect(await mailcow.addSharedMailbox(shared)).toEqual({
+      kind: "ok",
+      value: { result: "linked" },
+    });
+    expect(await mailcow.ownSharedMailboxes()).toMatchObject({
+      kind: "ok",
+      value: { available: [], added: [{ address: shared, connected: true }] },
+    });
+    expect(await mailcow.unlinkSharedMailbox(shared)).toEqual({ kind: "ok", value: null });
+    expect(await mailcow.changeSharedPeople(shared, [], ids)).toMatchObject({
+      kind: "ok",
+      value: { mailboxes: [{ people: [] }] },
+    });
+    expect(await mailcow.stopSharing(shared)).toMatchObject({
+      kind: "ok",
+      value: { mailboxes: [] },
+    });
     expect(await mailcow.releaseQuarantine(1)).toMatchObject({ kind: "ok" });
     expect(await mailcow.retryQueue("4A7F21C9E3")).toMatchObject({ kind: "ok" });
     expect(await mailcow.retryQueue(null)).toMatchObject({ kind: "ok" });

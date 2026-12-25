@@ -452,6 +452,7 @@ async fn forwards_switched_on_or_off_are_audited() {
     assert_eq!(actor, ADA);
     assert!(has_ip);
     assert_eq!(details["account"].to_string(), id);
+    assert_eq!(details["mailbox"], ADA);
     assert_eq!(details["method"], "mailbox_login");
     assert_eq!(details["rule"], "r1");
     assert_eq!(details["address"], "a@x.example");

@@ -313,6 +313,48 @@ you included.
   off, or that could not be: `mailcow.app_password.turned_off`).
 - Web client only for now: linked desktop apps do not get these mailboxes.
 
+#### Shared Mailboxes
+
+Several people can use one mailbox, such as `support@`, without knowing its password. An
+administrator picks the people under **Administration → Shared Mailboxes**; each of them
+then adds it under Settings → Mail Accounts with **Add Another Mailbox** and one press.
+There is no limit on how many mailboxes a person is given: these do not count against
+`WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` when they are added.
+
+- **Share A Mailbox** takes the address of a mailbox on your Mailcow and the people who may
+  open it. It needs the Mailcow connection with a read-write key and changes allowed. Every
+  change asks **Confirm It Is You**, is written to the audit log, and is refused from a
+  recovery sign-in. Administrators pick themselves too if they want the mailbox.
+- **Only mailboxes that are nobody's own.** A person's WeMailIt address, or a mailbox
+  somebody linked with its password, is refused. To open one of those, use
+  [Link To Me](#link-to-me).
+- **Each person has their own link.** WeMailIt makes a separate app password in Mailcow for
+  each person, stores it encrypted and never shows it. **Unlink** affects only the person who
+  presses it, and they can add the mailbox again while they are on the list.
+- **What is shared.** Everything on the mail server: reading, moving, deleting and snoozing
+  change the mailbox for everyone. Signatures, templates and scheduled mail stay each
+  person's own, and WeMailIt keeps one downloaded copy per person.
+- **Who sees whom.** People who added a mailbox see the names of the others who added it.
+  Administrators see everyone who was picked.
+- **Taking somebody off the list**, **Stop Sharing** and Block Person end access at once,
+  also while Mailcow does not answer. The app password is then turned off in Mailcow, as with
+  Link To Me. No mail is deleted. **Filters and forwards stay on**, whoever set them up,
+  because they belong to the mailbox on the mail server: check its Filters after taking
+  somebody off, or before you stop sharing. The audit log names the person and the mailbox
+  for every forward (`mail.filter_forward_added`).
+- **Another Mailcow.** After WeMailIt is connected to another Mailcow, nobody can add a
+  mailbox that was shared on the old one. Stop Sharing it, then share it again. If you delete
+  a shared mailbox in Mailcow and make a new one with the same address, stop sharing the old
+  one first: the list belongs to the address.
+- **Not Connected** appears when the mail server no longer accepts the app password, for
+  example because it was deleted in Mailcow. Mail already downloaded can still be read, and
+  **Connect Again** makes a new one. Changing the mailbox's own password changes nothing.
+- **If the mailbox becomes somebody's own later**, the links there are keep working, that
+  person sees who can open it, and nobody new can add it.
+- In the audit log: `mailcow.shared_mailbox.shared`, `.people_changed`, `.stopped`, `.added`
+  and `.unlinked`.
+- Web client only for now: linked desktop apps do not get these mailboxes.
+
 ### First Start
 
 On first start the server prints a setup code to its log:
@@ -871,7 +913,7 @@ start with a message naming the variable.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have |
+| `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have (shared mailboxes an administrator gives them are not limited) |
 | `WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT` | `250000` | Messages stored per mail account |
 | `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once, whole server (1–10000) |
 | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person (at most the server-wide value) |

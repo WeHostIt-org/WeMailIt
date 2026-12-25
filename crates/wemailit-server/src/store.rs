@@ -71,6 +71,7 @@ pub mod links;
 pub mod passkeys;
 pub mod password_links;
 pub mod people;
+pub mod shared_mailboxes;
 pub mod sso_mail;
 pub mod tags;
 

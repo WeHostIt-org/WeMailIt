@@ -1135,6 +1135,14 @@ with the engine's fake IMAP server, which accepts exactly the app passwords made
 Mailcow (`FakeMailcow::server_with_imap`; `TestHooks::with_mailcow_ports` sends Mailcow's
 ports 993 and 587 to the fakes).
 
+**Shared Mailboxes** (`api/shared_mailboxes.rs`, `store/shared_mailboxes.rs`): the tables
+`shared_mailboxes` and `shared_mailbox_people` (migration 12) hold which mailboxes are shared
+and who may open them. A person's link is a `mail_account_links` row with
+`linked_by = 'shared'`, shown only while their `shared_mailbox_people` row stands and they are
+not blocked; it is made by the same job as Link To Me, without an administrator. Taking
+somebody off the list ends the link and erases the stored app password in the same
+transaction; `link_to_me::tidy` turns it off in Mailcow afterwards.
+
 **Mail For Single Sign-On People** (`api/sso_mail.rs`, `store/sso_mail.rs`) uses the same
 steps with `Kind::SingleSignOn` and `linked_by = 'single_sign_on'`. Whether a mailbox may be
 connected is decided in one place, `store::sso_mail::Facts::allowed`: before Mailcow is asked,

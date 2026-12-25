@@ -78,7 +78,7 @@ use crate::AppState;
 
 /// How long after its start the request answers `running` when the link is not
 /// made yet (under the server's 30-second request limit, the checks included).
-const ANSWER_WAIT: Duration = Duration::from_secs(24);
+pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(24);
 /// How long an app password may be "asked for" before the background treats it
 /// as left over.
 const ASKED_SECONDS: i64 = 180;
@@ -483,6 +483,11 @@ pub(super) enum Kind {
     },
     /// The person's own mailbox, because of their single sign-on account.
     SingleSignOn(super::sso_mail::Grant),
+    /// A shared mailbox an administrator picked the person for.
+    Shared {
+        /// Their session: it must still be there at the end.
+        current: Box<CurrentSession>,
+    },
 }
 
 impl Kind {
@@ -490,6 +495,7 @@ impl Kind {
         match self {
             Self::Administrator { .. } => LinkedBy::Administrator,
             Self::SingleSignOn(_) => LinkedBy::SingleSignOn,
+            Self::Shared { .. } => LinkedBy::Shared,
         }
     }
 
@@ -498,6 +504,7 @@ impl Kind {
         match self {
             Self::Administrator { .. } => LINKED,
             Self::SingleSignOn(_) => super::sso_mail::CONNECTED,
+            Self::Shared { .. } => super::shared_mailboxes::ADDED,
         }
     }
 
@@ -513,12 +520,26 @@ impl Kind {
                 d
             }
             Self::SingleSignOn(grant) => grant.details(user, mailbox),
+            Self::Shared { .. } => json!({
+                "target": mailbox,
+                "person": user.name,
+                "personId": user.public_id,
+            }),
         }
     }
 
-    /// The refusal when the person has the mailbox already, linked in another way.
-    fn linked_otherwise(&self) -> Failure {
+    /// The refusal when the person has the mailbox already, linked in another
+    /// way (`by`).
+    fn linked_otherwise(&self, by: LinkedBy) -> Failure {
         match self {
+            Self::Administrator { .. } if by == LinkedBy::Shared => Failure::refused(
+                "already_linked",
+                conflict("You added this shared mailbox under Settings, Mail Accounts already."),
+            ),
+            Self::Shared { .. } => Failure::refused(
+                "already_linked",
+                conflict("This mailbox is in your Mail already, linked in another way."),
+            ),
             Self::Administrator { .. } => own_mailbox(),
             Self::SingleSignOn(_) => {
                 super::sso_mail::not_allowed(store::sso_mail::Refused::LinkedWithPassword)
@@ -527,12 +548,14 @@ impl Kind {
     }
 
     /// Whether it is still allowed, inside the transaction that records the
-    /// link; writes what belongs to this kind only. Returns the refusal.
+    /// link; writes what belongs to this kind only. Returns the refusal. `made_at`:
+    /// the Mailcow the app password was made on.
     fn record(
         &self,
         tx: &wemailit_sql::Conn,
         user: &User,
         mailbox: &str,
+        made_at: &str,
         now: i64,
     ) -> anyhow::Result<Option<Failure>> {
         match self {
@@ -552,6 +575,15 @@ impl Kind {
                 Ok(None)
             }
             Self::SingleSignOn(grant) => grant.record(tx, user.id, mailbox, now),
+            Self::Shared { current } => {
+                if store::live_session_passive(tx, &current.token_hash, now)?.is_none() {
+                    return Ok(Some(Failure::refused(
+                        "signed_out",
+                        AppError::unauthenticated(),
+                    )));
+                }
+                super::shared_mailboxes::may_record(tx, user.id, mailbox, made_at)
+            }
         }
     }
 }
@@ -698,7 +730,7 @@ async fn check_mailbox(
             .map_or(LinkedBy::Password, |l| l.linked_by);
         if !hidden.contains(&id) {
             if linked_by != kind.linked_by() {
-                return Err(kind.linked_otherwise());
+                return Err(kind.linked_otherwise(linked_by));
             }
             if passwords.iter().any(|(p, _)| *p == id) {
                 return Err(Failure::refused(
@@ -905,29 +937,9 @@ impl Job {
         }
     }
 
-    /// Steps 3 to 5 of the module docs. `made` is the row of an app password
-    /// that may be on in Mailcow and must be turned off after a failure; `lock`
-    /// takes the mailbox's lock.
-    #[allow(clippy::too_many_lines)] // the steps in the module docs, in order
-    async fn link(
-        &self,
-        made: &mut Option<i64>,
-        lock: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
-    ) -> Result<(), Failure> {
+    /// Turns off what an earlier try or link left on.
+    async fn turn_off_earlier(&self) -> Result<(), Failure> {
         let state = &self.state;
-        let until = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
-        *lock = state
-            .mailcow()
-            .lock_mailbox_until(&self.mailbox, until)
-            .await;
-        if lock.is_none() {
-            return Err(Failure::refused(
-                "busy",
-                conflict("This mailbox is being changed right now. Try again in a moment."),
-            ));
-        }
-
-        // What an earlier try or link left on.
         let (uid, mailbox) = (self.user.id, self.mailbox.clone());
         let earlier = state
             .db()
@@ -949,11 +961,36 @@ impl Job {
                 Err(e) => return Err(Failure::mailcow(e)),
             }
         }
+        Ok(())
+    }
+
+    /// Steps 3 to 5 of the module docs. `made` is the row of an app password
+    /// that may be on in Mailcow and must be turned off after a failure; `lock`
+    /// takes the mailbox's lock.
+    async fn link(
+        &self,
+        made: &mut Option<i64>,
+        lock: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), Failure> {
+        let state = &self.state;
+        let until = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
+        *lock = state
+            .mailcow()
+            .lock_mailbox_until(&self.mailbox, until)
+            .await;
+        if lock.is_none() {
+            return Err(Failure::refused(
+                "busy",
+                conflict("This mailbox is being changed right now. Try again in a moment."),
+            ));
+        }
+
+        self.turn_off_earlier().await?;
 
         // The new one, remembered before Mailcow is asked.
         let now = state.clock().now();
         let name = app_name(&self.user, now);
-        let (mailbox, n) = (self.mailbox.clone(), name.clone());
+        let (uid, mailbox, n) = (self.user.id, self.mailbox.clone(), name.clone());
         let at = self.loaded.target.address().origin();
         let by = self.kind.linked_by();
         let row = state
@@ -1068,15 +1105,22 @@ impl Job {
                 .await
                 .map_err(|_| Failure::mail_server());
         }
+        let handle = state
+            .engine()
+            .for_owner(self.owner.clone())
+            .restricted_to_imap(&config.imap.fingerprint());
+        let handle = if matches!(self.kind, Kind::Shared { .. }) {
+            // As many as an administrator gives them (add-another-mailbox.html, D1).
+            handle.with_more_accounts(u32::MAX)
+        } else {
+            super::shared_mailboxes::make_room(state, self.user.id, handle).await
+        };
         // Hidden from before it is there until `record` shows it, so a server
         // that stops in between leaves nothing that looks linked.
         let (db, clock) = (state.db().clone(), state.clock().clone());
         let (owner, user) = (self.owner.as_str().to_owned(), self.user.clone());
         let (mailbox, by) = (self.mailbox.clone(), self.kind.linked_by());
-        state
-            .engine()
-            .for_owner(self.owner.clone())
-            .restricted_to_imap(&config.imap.fingerprint())
+        handle
             .before_account_added(move |id| {
                 let now = clock.now();
                 db.call_sync(|c| {
@@ -1107,6 +1151,7 @@ impl Job {
         let now = self.state.clock().now();
         let (user, kind, who) = (self.user.clone(), self.kind.clone(), self.who.clone());
         let (owner, mailbox) = (self.owner.as_str().to_owned(), self.mailbox.clone());
+        let made_at = self.loaded.target.address().origin();
         let mut details = self.kind.details(&self.user, &self.mailbox);
         details["result"] = "done".into();
         let refused = self
@@ -1114,7 +1159,7 @@ impl Job {
             .db()
             .call(move |c| {
                 let tx = store::write_tx(c)?;
-                if let Some(refused) = kind.record(&tx, &user, &mailbox, now)? {
+                if let Some(refused) = kind.record(&tx, &user, &mailbox, &made_at, now)? {
                     return Ok(Some(refused));
                 }
                 if !slinks::app_password_in_use(&tx, row, app_id, now)? {
@@ -1316,11 +1361,16 @@ pub async fn unlink_from_me(
                 .into_iter()
                 .filter(|l| l.user_id == u.id && client::same_mailbox(&l.mailbox, &m))
                 .collect();
+            if mine.is_empty() {
+                return Ok(None);
+            }
             for l in &mine {
                 slinks::mark_unlinked(&tx, &o, l.account_id, &u, &l.mailbox, now)?;
                 store::delete_mail_account_secrets(&tx, &o, l.account_id)?;
             }
-            let rows = slinks::open_app_passwords(&tx, u.id, &m)?;
+            // Not the one of a shared mailbox the person added, or their own.
+            let mut rows = slinks::open_app_passwords(&tx, u.id, &m)?;
+            rows.retain(|r| r.linked_by == LinkedBy::Administrator);
             for r in &rows {
                 slinks::app_password_ending(&tx, r.id, now, now)?;
             }
@@ -1328,20 +1378,18 @@ pub async fn unlink_from_me(
                 .into_iter()
                 .find(|p| client::same_mailbox(&p.mailbox, &m))
                 .map(|p| p.name);
-            if !mine.is_empty() {
-                let mut d = json!({
-                    "target": m,
-                    "result": "done",
-                    "administrator": u.name,
-                    "appPassword": "still_on",
-                });
-                if let Some(p) = person {
-                    d["person"] = p.into();
-                }
-                audit_detail(&tx, &by, UNLINKED, d, now)?;
+            let mut d = json!({
+                "target": m,
+                "result": "done",
+                "administrator": u.name,
+                "appPassword": "still_on",
+            });
+            if let Some(p) = person {
+                d["person"] = p.into();
             }
+            audit_detail(&tx, &by, UNLINKED, d, now)?;
             tx.commit()?;
-            Ok((!mine.is_empty()).then_some((mine, rows)))
+            Ok(Some((mine, rows)))
         })
         .await?;
     let Some((mine, rows)) = done else {
@@ -1413,6 +1461,12 @@ pub(crate) fn end_links_in_tx(
                 d["administrator"] = user.name.as_str().into();
                 d["why"] = why.unwrap_or("not_administrator").into();
                 UNLINKED
+            }
+            LinkedBy::Shared => {
+                d["person"] = user.name.as_str().into();
+                d["personId"] = user.public_id.as_str().into();
+                d["why"] = why.unwrap_or("not_picked").into();
+                super::shared_mailboxes::UNLINKED
             }
             LinkedBy::SingleSignOn | LinkedBy::Password => {
                 // Ended with the sign-in, unless somebody disconnected it.

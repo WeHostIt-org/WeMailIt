@@ -189,7 +189,8 @@ mail leaves your mail server. Because of that:
   (Duplicate) starts switched off, so switching it on asks too.
 - In the web client, every forward that is created, changed, switched on or switched off
   is written to the WeMailIt server's audit log (`mail.filter_forward_added`, `mail.filter_forward_removed`),
-  so an administrator can see when mail started or stopped leaving.
+  so an administrator can see when mail started or stopped leaving. The entry names the
+  mailbox, because several people can open the same shared mailbox.
 - Rules that forward are marked **Forwards Mail**, and a notice at the top of the list
   names each one and where it sends mail.
 - A forward you did not set up is a sign that someone else has your password. Turn

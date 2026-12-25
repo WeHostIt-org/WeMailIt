@@ -2514,6 +2514,18 @@ async fn accounts_per_owner_are_limited() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
     assert_eq!(alice.imap.with(|s| s.logins), logins, "no login at the cap");
+    // Unless somebody else decides how many they have.
+    alice
+        .handle
+        .clone()
+        .with_more_accounts(1)
+        .add_account(
+            config_for("alice@example.org", alice.imap.port, alice.smtp.port),
+            Secret::from(alice.password.as_str()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(alice.handle.accounts().await.unwrap().len(), 2);
     // Other owners are not affected.
     user(&engine, bob_id(), "bob@example.org").await;
 }
