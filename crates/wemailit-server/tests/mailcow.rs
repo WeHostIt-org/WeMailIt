@@ -2131,6 +2131,17 @@ async fn add_mailbox_try_again_after_a_lost_answer_is_not_added_twice() {
         .unwrap()
     });
     assert_eq!(marked, 0);
+    // Each refused try is in the audit log.
+    let refused: i64 = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'mailcow.mailbox.added'
+              AND details LIKE '%dana@example.com%' AND details LIKE '%refused%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(refused, 3);
     // Mailcow's own rule for a local part: no plus sign.
     let r = c
         .post(

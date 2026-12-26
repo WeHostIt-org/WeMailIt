@@ -58,6 +58,8 @@ function providerError(result: Exclude<ProviderResult, "confirmed">, provider: s
       return `That was a different ${provider} account. Sign in with the one you use for WeMailIt.`;
     case "not_new":
       return `${provider} did not ask you to sign in, so it could not confirm it is you. Sign out at ${provider}, then try again.`;
+    case "no_access":
+      return `${provider} no longer gives you the access you had here. Ask your administrator if that is wrong, then reload this page.`;
     case "failed":
       return `The sign-in at ${provider} was not finished. If no window opened, allow pop-ups for this site, then try again.`;
   }

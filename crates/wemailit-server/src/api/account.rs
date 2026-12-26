@@ -658,7 +658,8 @@ pub struct ConfirmProviderResponse {
 ///
 /// Open `url` in a window of its own (this answer carries the flow cookie). The
 /// provider is told to ask for a new sign-in; the window comes back to
-/// `/confirmed?result=confirmed`, `other_person`, `not_new` or `failed`. Only a
+/// `/confirmed?result=confirmed`, `other_person`, `not_new`,
+/// `no_access` (the person left a group that gave access) or `failed`. Only a
 /// sign-in newer than this request, by the same person at the same provider, in
 /// the browser of this session counts; then this session is confirmed for 8
 /// hours.

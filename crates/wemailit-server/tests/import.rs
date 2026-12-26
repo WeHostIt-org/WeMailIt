@@ -946,8 +946,9 @@ fn every_row_of_the_latest_schema_arrives_identical() {
 
     // Sequences: past the largest id, past the AUTOINCREMENT mark, past the rowids.
     assert_eq!(sequence_last(&dir, "users", "id"), Some(9_000_000));
-    // 1000, and the entry of migration 13 after it.
-    assert_eq!(sequence_last(&dir, "audit_log", "id"), Some(1001));
+    // The two-step rule stays: this log has no First Time Setup entry, so
+    // migration 13 adds none of its own.
+    assert_eq!(sequence_last(&dir, "audit_log", "id"), Some(1000));
     assert_eq!(sequence_last(&dir, "sessions", "seq"), Some(77));
     assert_eq!(sequence_last(&dir, "pending_sign_ins", "seq"), Some(12));
     assert_eq!(
@@ -996,7 +997,7 @@ fn every_row_of_the_latest_schema_arrives_identical() {
         let id: i64 = c
             .query_row("SELECT max(id) FROM audit_log", (), |r| r.get(0))
             .unwrap();
-        assert_eq!(id, 1002, "ids of pruned entries are never handed out again");
+        assert_eq!(id, 1001, "ids of pruned entries are never handed out again");
         // The triggers are in force: a new person with the invited address
         // uses up the unclaimed invitations (this one is claimed: kept).
         let before: i64 = c

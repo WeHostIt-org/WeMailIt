@@ -10,11 +10,14 @@ export const CONFIRMED_PATH = "/confirmed";
 const CHANNEL = "wemailit-confirm";
 
 /** How it ended: the `result` the server puts in the address. */
-export type ProviderResult = "confirmed" | "other_person" | "not_new" | "failed";
+export type ProviderResult = "confirmed" | "other_person" | "not_new" | "no_access" | "failed";
 
 export function providerResultOf(search: string): ProviderResult {
   const result = new URLSearchParams(search).get("result");
-  return result === "confirmed" || result === "other_person" || result === "not_new"
+  return result === "confirmed" ||
+    result === "other_person" ||
+    result === "not_new" ||
+    result === "no_access"
     ? result
     : "failed";
 }

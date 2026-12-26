@@ -1284,7 +1284,7 @@ async fn confirming_at_the_provider_needs_the_users_group() {
     let to = begin_confirm(&mut c, &idp).await;
     assert_eq!(
         finish_confirm(&mut c, &idp, &to, with_groups(json!(["others"]))).await,
-        "/confirmed?result=failed"
+        "/confirmed?result=no_access"
     );
     // As at a sign-in, what they had through this provider ends.
     let r = c.get("/api/v1/auth/session").await;
@@ -1320,7 +1320,7 @@ async fn confirming_at_the_provider_takes_the_role_of_a_group_left() {
     let to = begin_confirm(&mut c, &idp).await;
     assert_eq!(
         finish_confirm(&mut c, &idp, &to, spec(json!(["others"]))).await,
-        "/confirmed?result=failed"
+        "/confirmed?result=no_access"
     );
     assert_eq!(role(&mut c).await, "user");
     assert_eq!(confirmed_until(&mut c).await, Value::Null);

@@ -92,6 +92,7 @@ describe("confirm it is you at the sign-in provider", () => {
   it.each([
     ["other_person", /That was a different Example SSO account\./],
     ["not_new", /Example SSO did not ask you to sign in/],
+    ["no_access", /no longer gives you the access you had here/],
     ["failed", /was not finished\. If no window opened, allow pop-ups/],
   ] as const)("says what went wrong (%s) and tries again", async (result, text) => {
     const { fake, ask } = await askToReset();

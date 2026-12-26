@@ -1960,6 +1960,42 @@ async fn turning_on_at_sign_in_ends_the_other_sessions_and_pending_sign_ins() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
+/// Setting up a second step in the sign-in itself proves no more than the
+/// mailbox password: it does not count as "Confirm It Is You" for somebody who
+/// has a WeMailIt password.
+#[tokio::test]
+async fn enrolling_after_a_mailbox_password_does_not_confirm() {
+    let (_fake, s) = mailfake::start().await;
+    s.add_user(mailfake::ADA, USER_PASSWORD).await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let r = put_two_step(&mut a, &settings("everyone")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let mut c = s.client();
+    let r = c.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut c, &r);
+    let r = c.post("/api/v1/auth/two-step/setup", &json!({})).await;
+    let key = r.json()["setupKey"].as_str().unwrap().to_owned();
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/setup/confirm",
+            &json!({ "code": totp(&key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/finish",
+            &json!({ "savedCodes": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sec = c.get("/api/v1/account/security").await.json();
+    assert_eq!(sec["confirm"]["confirmedUntil"], Value::Null, "{sec}");
+}
+
 /// With two-step verification on, "Confirm It Is You" takes a code or a
 /// recovery code (used up), never the password alone.
 #[tokio::test]

@@ -1365,10 +1365,13 @@ fn decide_confirm(
     }
     if through_group && !administrator {
         apply_admin_group(tx, session.user, &prov, claims, ip, now)?;
-        return Ok(Some((refusal.unwrap_or("administrator_taken"), "failed")));
+        return Ok(Some((
+            refusal.unwrap_or("administrator_taken"),
+            "no_access",
+        )));
     }
     if let Some(reason) = refusal {
-        return Ok(Some((reason, "failed")));
+        return Ok(Some((reason, "no_access")));
     }
     Ok(match signed_in_at_provider(claims, now) {
         Some(at) if at >= flow.started_at() - ROUNDING_SECONDS => None,

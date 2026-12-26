@@ -2211,10 +2211,19 @@ pub async fn add_mailbox(
                 // Changed since (in Mailcow): not WeMailIt's block any more.
                 forget_link_block(&state, &key).await?;
             }
-            return Err(api_error(MailcowError::Refused(client::Refusal {
-                key: "object_exists".into(),
-                text: "That address already exists in Mailcow.".into(),
-            })));
+            // Recorded like any refused Add.
+            return finish(
+                &state,
+                who,
+                "mailcow.mailbox.added",
+                address,
+                json!({ "quotaMib": input.quota_mib }),
+                Err(MailcowError::Refused(client::Refusal {
+                    key: "object_exists".into(),
+                    text: "That address already exists in Mailcow.".into(),
+                })),
+            )
+            .await;
         }
         Err(MailcowError::NotFound) => false,
         Err(e) => return Err(api_error(e)),

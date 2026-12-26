@@ -282,7 +282,7 @@
           "account"
         ],
         "summary": "Confirm it is you by signing in again at the single sign-on provider of this\nsession.",
-        "description": "Open `url` in a window of its own (this answer carries the flow cookie). The\nprovider is told to ask for a new sign-in; the window comes back to\n`/confirmed?result=confirmed`, `other_person`, `not_new` or `failed`. Only a\nsign-in newer than this request, by the same person at the same provider, in\nthe browser of this session counts; then this session is confirmed for 8\nhours.",
+        "description": "Open `url` in a window of its own (this answer carries the flow cookie). The\nprovider is told to ask for a new sign-in; the window comes back to\n`/confirmed?result=confirmed`, `other_person`, `not_new`,\n`no_access` (the person left a group that gave access) or `failed`. Only a\nsign-in newer than this request, by the same person at the same provider, in\nthe browser of this session counts; then this session is confirmed for 8\nhours.",
         "operationId": "confirm_with_provider",
         "requestBody": {
           "content": {
@@ -4029,7 +4029,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` or `csrf_rejected`",
+            "description": "`forbidden`, `csrf_rejected` or, when an earlier attempt already added the mailbox, `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {

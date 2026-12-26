@@ -1214,6 +1214,27 @@ pub(super) struct Completed {
     trusted: Option<Zeroizing<String>>,
 }
 
+/// How far a session is "Confirm It Is You" after its second step. A second step
+/// set up in that very sign-in after a mailbox password proves no more than the
+/// password, which does not stand for somebody who has a WeMailIt password.
+fn proof_after_second_step(
+    conn: &wemailit_sql::Conn,
+    p: &PendingSignIn,
+) -> anyhow::Result<SessionProof> {
+    Ok(
+        if p.required_for.is_some()
+            && p.method == store::SESSION_METHOD_MAILBOX
+            && store::password_facts(conn, p.user.id)?.0.is_some()
+        {
+            SessionProof::Keep(0)
+        } else {
+            SessionProof::SignIn {
+                provider_auth_at: None,
+            }
+        },
+    )
+}
+
 /// Turns the pending sign-in into a session (inside the caller's transaction).
 /// Exactly one request can do it: the pending sign-in is deleted first. A
 /// Mailbox Login sign-in fails (`401`) if the server that checks Mailbox Login
@@ -1266,19 +1287,7 @@ pub(super) fn complete_in(
     if let Some(old) = replaces {
         store::delete_session(conn, old)?;
     }
-    // A second step set up in this very sign-in after a mailbox password proves
-    // no more than that password, which does not stand for somebody who has a
-    // WeMailIt password.
-    let proof = if p.required_for.is_some()
-        && p.method == store::SESSION_METHOD_MAILBOX
-        && store::password_facts(conn, p.user.id)?.0.is_some()
-    {
-        SessionProof::Keep(0)
-    } else {
-        SessionProof::SignIn {
-            provider_auth_at: None,
-        }
-    };
+    let proof = proof_after_second_step(conn, p)?;
     let (token, body) = start_session(
         conn,
         keys,

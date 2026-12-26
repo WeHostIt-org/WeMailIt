@@ -1484,7 +1484,8 @@ out, and whoever left the administrators group loses the role it gave, as at a s
 
 **Relies on the provider.** WeMailIt can only check the time the provider reports. Authentik
 takes it from its own record of the sign-in; where it finds none, it reports the present
-moment, and a session left open there would then count as new.
+moment, and a session left open there would then count as new, for a confirmation and for
+the 8 hours after an ordinary sign-in.
 
 Linking a single sign-on provider does not use this confirmation: its request
 carries the WeMailIt password, and the code when two-step verification is on (see
