@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Email header box</title>
+    <meta
+      name="claude:search"
+      content="A mockup page with three ways to put a background behind an email's title in a mail app's reading pane, next to how it looks now. Each is shown at desktop and phone size, in dark or light."
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Lexend:wght@300;500;600&display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#e6ebef, #12161a);
+        --ink: light-dark(#172027, #f3f5f7);
+        --soft: light-dark(#4d5a66, #aeb8c3);
+        --line: light-dark(#d5dce2, #2c343b);
+        --key: light-dark(#00697b, #00cbea);
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          300 16px/1.55 Lexend,
+          "Segoe UI",
+          system-ui,
+          sans-serif;
+        overflow-x: clip;
+      }
+      main {
+        max-width: 1240px;
+        margin: auto;
+        padding: 28px 20px 56px;
+      }
+      h1 {
+        font-size: clamp(30px, 4vw, 44px);
+        font-weight: 300;
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+        margin: 0 0 8px;
+      }
+      h2 {
+        font-size: 22px;
+        font-weight: 500;
+        margin: 0;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 4px 0 14px;
+        max-width: 62ch;
+        color: var(--soft);
+      }
+      .top {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 32px;
+        align-items: end;
+        justify-content: space-between;
+        margin-bottom: 28px;
+      }
+      .sw {
+        display: flex;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 3px;
+      }
+      .sw button {
+        font:
+          500 15px Lexend,
+          sans-serif;
+        min-height: 44px;
+        padding: 0 20px;
+        border: 0;
+        border-radius: 999px;
+        background: none;
+        color: var(--soft);
+        cursor: pointer;
+      }
+      .sw button[aria-pressed="true"] {
+        background: #00cbea;
+        color: #07181d;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--key);
+        outline-offset: 2px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 40px 32px;
+      }
+      @media (max-width: 760px) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: minmax(0, 1.95fr) minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+      }
+      img {
+        display: block;
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      b {
+        font-weight: 500;
+        color: var(--key);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <div>
+          <h1>A Box For The Email Title</h1>
+          <p style="margin: 0">
+            Three ways, drawn on the real mail screen with sample mail. Each
+            shows the desktop reading pane and the phone.
+          </p>
+        </div>
+        <div class="sw" role="group" aria-label="Brightness">
+          <button id="dark" type="button">Dark</button
+          ><button id="light" type="button">Light</button>
+        </div>
+      </div>
+      <div class="grid" id="g">
+        <section>
+          <h2>A. Title Box</h2>
+          <p>
+            <b>Recommended.</b> A rounded box around the title, people and tags.
+            The messages below keep their full width.
+          </p>
+          <div class="pair">
+            <img
+              src="a-dark.webp"
+              data-n="a"
+              alt="Reading pane with a rounded box around the title"
+            /><img
+              src="phone-a-dark.webp"
+              data-n="phone-a"
+              alt="The same on a phone"
+            />
+          </div>
+        </section>
+        <section>
+          <h2>B. Title Band</h2>
+          <p>
+            The whole top of the pane, buttons and title together, gets one
+            background from edge to edge. On a phone the band starts under the
+            buttons.
+          </p>
+          <div class="pair">
+            <img
+              src="b-dark.webp"
+              data-n="b"
+              alt="Reading pane with a full-width band behind the buttons and title"
+            /><img
+              src="phone-b-dark.webp"
+              data-n="phone-b"
+              alt="The same on a phone"
+            />
+          </div>
+        </section>
+        <section>
+          <h2>C. One Card</h2>
+          <p>
+            The title is the top of a card that holds the whole conversation.
+            The message text gets a little narrower.
+          </p>
+          <div class="pair">
+            <img
+              src="c-dark.webp"
+              data-n="c"
+              alt="Reading pane with the title and the messages in one card"
+            /><img
+              src="phone-c-dark.webp"
+              data-n="phone-c"
+              alt="The same on a phone"
+            />
+          </div>
+        </section>
+        <section>
+          <h2>Now</h2>
+          <p>The title sits straight on the pane, for comparison.</p>
+          <div class="pair">
+            <img
+              src="now-dark.webp"
+              data-n="now"
+              alt="Reading pane as it is now, title without a box"
+            /><img
+              src="phone-now-dark.webp"
+              data-n="phone-now"
+              alt="The same on a phone"
+            />
+          </div>
+        </section>
+      </div>
+    </main>
+    <script>
+      {
+        const show = (t) => {
+          document
+            .querySelectorAll("[data-n]")
+            .forEach((i) => (i.src = i.dataset.n + "-" + t + ".webp"));
+          for (const x of ["dark", "light"])
+            document.getElementById(x).setAttribute("aria-pressed", x === t);
+        };
+        for (const x of ["dark", "light"])
+          document.getElementById(x).addEventListener("click", () => show(x));
+        show("dark");
+      }
+    </script>
+  </body>
+</html>

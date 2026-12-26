@@ -616,8 +616,19 @@
   color: var(--color-danger);
 }
 
+/* The subject, people and tags in a box of their own
+   (design/mockups/email-header-box, A). */
 .conv-head {
-  margin-bottom: var(--space-7);
+  margin-bottom: var(--space-3);
+  padding: var(--space-7) var(--space-8);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+:root[data-density="compact"] .conv-head,
+.reader--phone .conv-head {
+  padding: var(--space-6) var(--space-7);
 }
 
 .conv-head h1 {
@@ -644,7 +655,7 @@
 
 .participants .avatar {
   box-shadow: var(--space-0) var(--space-0) var(--space-0) var(--border-width-strong)
-    var(--color-surface);
+    var(--color-surface-sunken);
 }
 
 .participants .avatar + .avatar {
