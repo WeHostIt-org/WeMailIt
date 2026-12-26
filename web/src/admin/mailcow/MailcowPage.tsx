@@ -163,35 +163,14 @@ export function MailcowPage({
     setCounts((c) => (c[t] === n ? c : { ...c, [t]: n }));
   }, []);
 
-  const proofRun = proof.run;
-  const change = useCallback(
-    async <T,>(
-      action: string,
-      fn: () => Promise<MailcowResult<T>>,
-    ): Promise<MailcowResult<T> | null> => {
-      if (statusRef.current?.sessionConfirmed) {
-        const first = await fn();
-        if (first.kind !== "confirmRequired") return first;
-      }
-      const result = await proofRun(action, fn);
-      if (result?.kind === "ok") setStatus((s) => (s ? { ...s, sessionConfirmed: true } : s));
-      return result;
-    },
-    [proofRun],
-  );
-
-  const proofForget = proof.forget;
+  const change = proof.run;
+  const { ready } = proof;
   const changeAsking = useCallback(
     async <T,>(
       action: string,
       fn: () => Promise<MailcowResult<T>>,
-    ): Promise<MailcowResult<T> | null> => {
-      const result = await proofRun(action, fn, { fresh: true });
-      // The server used the confirmation up.
-      proofForget();
-      return result;
-    },
-    [proofRun, proofForget],
+    ): Promise<MailcowResult<T> | null> => ((await ready(action)) ? change(action, fn) : null),
+    [ready, change],
   );
 
   const open = useCallback((t: Tab, sel?: string) => {
@@ -258,7 +237,7 @@ export function MailcowPage({
         <ConnectionView
           client={client}
           status={status}
-          proof={proofRun}
+          proof={proof.run}
           titleRef={titleRef}
           nowMs={nowMs}
           onSaved={(next, message) => {
@@ -327,7 +306,7 @@ export function MailcowPage({
   const setChanges = async (allowed: boolean) => {
     setBannerFailure(null);
     const r = allowed
-      ? await proofRun("allow WeMailIt to change things in Mailcow", () =>
+      ? await proof.run("allow WeMailIt to change things in Mailcow", () =>
           client.setChangesAllowed(true),
         )
       : await client.setChangesAllowed(false);
@@ -373,7 +352,7 @@ export function MailcowPage({
             embedded
             client={client}
             status={status}
-            proof={proofRun}
+            proof={proof.run}
             titleRef={titleRef}
             nowMs={nowMs}
             onSaved={(next, message) => {

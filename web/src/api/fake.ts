@@ -32,6 +32,7 @@ import type { PeopleClient } from "./peopleTypes.ts";
 import { FAKE_MAX_KEYS, FakePasskeys, type FakeKey } from "./fakePasskeys.ts";
 import type { KeyUse, PasskeysClient } from "./passkeyTypes.ts";
 import type { AssertionJSON, RegistrationJSON } from "../passkeys/wire.ts";
+import type { ProviderResult } from "../twostep/providerWindow.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
@@ -63,6 +64,7 @@ import type {
   SyncChoice,
   SyncProblemWire,
   TwoStepClient,
+  ConfirmKind,
   TwoStepPolicy,
   ForeignVacationWire,
   VacationInputWire,
@@ -467,8 +469,9 @@ export interface FakeOptions {
 export interface FakeTwoStep {
   policy?: TwoStepPolicy;
   askAfterMailboxLogin?: boolean;
-  askAfterSingleSignOn?: boolean;
   allowTrustedBrowsers?: boolean;
+  /** The update made it optional (`madeOptionalByUpdate`). */
+  madeOptionalByUpdate?: boolean;
   /** Emails with two-step verification already on (their keys: `FakeServer.codeFor`). */
   enabledFor?: string[];
   /** How many unused recovery codes those people have (default 10). */
@@ -582,7 +585,9 @@ const STANDARD_LIFETIME = 7 * 24 * 3600;
 const RECOVERY_LIFETIME = 3600;
 const PENDING_LIFETIME = 300;
 const SET_UP_LIFETIME = 900;
-const PROOF_LIFETIME = 300;
+const PROOF_LIFETIME = 8 * 3600;
+/** How long a typed code allows changing the authenticator app and recovery codes. */
+const CODE_PROOF_LIFETIME = 300;
 const TRUSTED_LIFETIME = 30 * 24 * 3600;
 const RECOVERY_CODE_COUNT = 10;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -637,6 +642,8 @@ interface Session {
   lastSeenAt: number;
   /** "Confirm It Is You" proof, bound to this session. */
   confirmedUntil: number;
+  /** The same by a typed code, for the authenticator app and recovery codes. */
+  codeConfirmedUntil?: number;
   /** Signed in with this passkey (its public id). */
   passkeyId?: string | null;
   /** This key was the second step (its public id). */
@@ -1107,8 +1114,12 @@ export class FakeServer implements ApiClients {
   /** Two-step verification settings (`/admin/two-step`). */
   twoStepPolicy: TwoStepPolicy;
   askAfterMailboxLogin: boolean;
-  askAfterSingleSignOn: boolean;
   allowTrustedBrowsers: boolean;
+  madeOptionalByUpdate: boolean;
+  /** Whether the single sign-on provider can confirm it is you (Google cannot). */
+  ssoConfirms = true;
+  /** How the next "Confirm It Is You" at the provider ends. */
+  providerSignIn: ProviderResult = "confirmed";
 
   private fixedNow = 1_800_000_000;
   private clockShift = 0;
@@ -1810,7 +1821,7 @@ export class FakeServer implements ApiClients {
     const two = options.twoStep ?? {};
     this.twoStepPolicy = two.policy ?? "optional";
     this.askAfterMailboxLogin = two.askAfterMailboxLogin ?? true;
-    this.askAfterSingleSignOn = two.askAfterSingleSignOn ?? false;
+    this.madeOptionalByUpdate = two.madeOptionalByUpdate ?? false;
     this.allowTrustedBrowsers = two.allowTrustedBrowsers ?? true;
     const person = (
       id: string,
@@ -1861,8 +1872,13 @@ export class FakeServer implements ApiClients {
       );
     }
     if (!this.setupRequired) this.seedOtherSessions();
-    if (start === "signedIn")
-      this.jar.session = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
+    if (start === "signedIn") {
+      const token = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
+      this.jar.session = token;
+      // Signed in more than 8 hours ago, so tests see what still asks.
+      const session = this.sessions.get(token);
+      if (session) session.confirmedUntil = 0;
+    }
     const clients = createHttpClients({
       fetch: this.fetch,
       origin: "https://webmail.example.test",
@@ -1936,10 +1952,6 @@ export class FakeServer implements ApiClients {
           administrator: a.role === "administrator",
         })),
       linkedMailboxes: () => this.linksState.mailboxes.filter((m) => !m.hidden),
-      useUpProof: (sessionId) => {
-        const session = [...this.sessions.values()].find((x) => x.id === sessionId);
-        if (session) session.confirmedUntil = 0;
-      },
       addPerson: (name, email) => {
         if (this.accounts.some((a) => a.email === email)) return "exists";
         this.accounts.push({
@@ -2015,10 +2027,10 @@ export class FakeServer implements ApiClients {
     if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
   }
 
-  /** Tests: People's Mailcow changes need no Confirm It Is You in the current session. */
-  confirmMailcowForSession(): void {
+  /** Tests: the current session signed in, or confirmed it is you, just now. */
+  confirmSession(): void {
     const session = this.jar.session ? this.sessions.get(this.jar.session) : undefined;
-    if (session) this.mailcowServer.confirmSession(session.id);
+    if (session) session.confirmedUntil = this.now + PROOF_LIFETIME;
   }
 
   /** The caller of a Mailcow route, from the session. */
@@ -2797,7 +2809,10 @@ export class FakeServer implements ApiClients {
       clientIp: THIS_IP,
       createdAt: this.now,
       lastSeenAt: this.now,
-      confirmedUntil: 0,
+      // As the server: signing in counts, unless the code was skipped or it is the
+      // recovery sign-in.
+      confirmedUntil:
+        kind === "recovery" || secondStep === "trusted_browser" ? 0 : this.now + PROOF_LIFETIME,
     });
     return token;
   }
@@ -2829,8 +2844,7 @@ export class FakeServer implements ApiClients {
   /** Whether the server asks for a code after this first factor. */
   private asksAfter(method: SessionMethod): boolean {
     if (method === "mailbox_login") return this.askAfterMailboxLogin;
-    if (method === "single_sign_on") return this.askAfterSingleSignOn;
-    return true;
+    return method !== "single_sign_on";
   }
 
   /** Why the policy requires two-step verification for this person, or null. */
@@ -3447,25 +3461,26 @@ export class FakeServer implements ApiClients {
     return err(403, "confirm_required", "Confirm it is you first.");
   }
 
+  /** Your own authenticator app and recovery codes: a code typed just now, with an app. */
+  private codeProofMissing(account: Account, session: Session): Answer | null {
+    if (!account.twoStep.secret) return this.proofOk(session) ? null : this.confirmRequired();
+    if ((session.codeConfirmedUntil ?? 0) > this.now) return null;
+    return err(403, "confirm_code_required", "Confirm it is you with a code first.");
+  }
+
   /**
-   * As the server: with two-step verification on, a code (or a recovery code) whatever the
-   * session; else the WeMailIt password when the person has one; else the mailbox password
+   * As the server: a single sign-on session signs in at its provider again, where that can
+   * confirm; with two-step verification on, a code (or a recovery code); else the WeMailIt password when the person has one; else the mailbox password
    * in a Mailbox Login session; else (single sign-on) none.
    */
-  private confirmKind(
-    account: Account,
-    session: Session,
-  ): "password" | "code" | "mailbox_password" | "unavailable" {
+  private confirmKind(account: Account, session: Session): ConfirmKind {
+    if (session.method === "single_sign_on" && this.ssoConfirms && this.signIn.sso.length > 0)
+      return "provider";
     if (isOn(account)) return "code";
     if (session.method === "local_accounts" || session.kind === "recovery") return "password";
     if (session.method === "mailbox_login")
       return account.password ? "password" : "mailbox_password";
     return "unavailable";
-  }
-
-  /** A Mailbox Login session of someone who also has a WeMailIt password. */
-  private needsPasswordProof(account: Account, session: Session): boolean {
-    return session.method === "mailbox_login" && account.password !== "";
   }
 
   private sessionsOf(email: string, currentToken: string): unknown[] {
@@ -3527,7 +3542,16 @@ export class FakeServer implements ApiClients {
       sessions: this.sessionsOf(account.email, token),
       confirm: {
         kind: this.confirmKind(account, session),
+        providerName:
+          this.confirmKind(account, session) === "provider"
+            ? (this.signIn.sso[0]?.buttonName ?? null)
+            : null,
+        codeOffered: isOn(account),
         confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
+        codeConfirmedUntil:
+          (session.codeConfirmedUntil ?? 0) > this.now
+            ? (session.codeConfirmedUntil ?? null)
+            : null,
         passkeyOffered: this.keyStepOffered(account),
       },
     };
@@ -3560,19 +3584,23 @@ export class FakeServer implements ApiClients {
       );
       if (!entry) return err(404, "not_found", "Not found.");
       if (entry[0] === token) return err(409, "conflict", "Use Sign Out for this session.");
-      if (this.needsPasswordProof(account, session) && !this.proofOk(session))
-        return this.confirmRequired();
       this.sessions.delete(entry[0]);
       return { status: 204 };
     }
     switch (`${method} ${path}`) {
       case "GET /account/security":
         return ok(this.securityBody(account, token, session));
+      case "POST /account/confirm/provider": {
+        if (this.confirmKind(account, session) !== "provider")
+          return err(409, "conflict", "Confirming at a provider is not possible here.");
+        if (this.providerSignIn === "confirmed") session.confirmedUntil = this.now + PROOF_LIFETIME;
+        return ok({ url: `/confirmed?result=${this.providerSignIn}` });
+      }
       case "POST /account/confirm": {
         const kind = this.confirmKind(account, session);
-        if (kind === "unavailable")
+        if (kind === "unavailable" || (kind === "provider" && !isOn(account)))
           return err(409, "conflict", "Confirming is not available for this account.");
-        if (kind === "code" && typeof input.code !== "string")
+        if ((kind === "code" || kind === "provider") && typeof input.code !== "string")
           return err(422, "validation_failed", "Some values need attention.", {
             fields: [{ field: "code", code: "required", message: "Enter a code." }],
           });
@@ -3591,6 +3619,7 @@ export class FakeServer implements ApiClients {
             this.codeLockout.fail(account.email, this.now);
             return err(422, "invalid_code", "That code is not right.");
           }
+          session.codeConfirmedUntil = this.now + CODE_PROOF_LIFETIME;
         } else {
           const wait = this.loginLockout.retryAfter(account.email, this.now);
           if (wait !== null)
@@ -3612,7 +3641,8 @@ export class FakeServer implements ApiClients {
         return ok({ confirmedUntil: session.confirmedUntil });
       }
       case "POST /account/two-step/setup": {
-        if (!this.proofOk(session)) return this.confirmRequired();
+        const missing = this.codeProofMissing(account, session);
+        if (missing) return missing;
         account.twoStep.setupSecret = this.keyFor(account.email, this.nextSecret++);
         return ok(this.setupBody(account, account.twoStep.setupSecret, this.now + SET_UP_LIFETIME));
       }
@@ -3631,7 +3661,8 @@ export class FakeServer implements ApiClients {
       }
       case "POST /account/two-step/recovery-codes": {
         if (!isOn(account)) return this.wrongStep();
-        if (!this.proofOk(session)) return this.confirmRequired();
+        const missing = this.codeProofMissing(account, session);
+        if (missing) return missing;
         account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
         return ok({ codes: this.recoveryCodesOf(account.email) });
       }
@@ -3643,7 +3674,8 @@ export class FakeServer implements ApiClients {
             "forbidden",
             "The recovery sign-in cannot remove passkeys. Sign in normally to do this.",
           );
-        if (!this.proofOk(session)) return this.confirmRequired();
+        const missing = this.codeProofMissing(account, session);
+        if (missing) return missing;
         if (this.requiredFor(account))
           return err(403, "two_step_required", "This server requires two-step verification.");
         if (!isOn(account)) return this.wrongStep();
@@ -3669,8 +3701,6 @@ export class FakeServer implements ApiClients {
         return ok({ forgotten });
       }
       case "DELETE /account/sessions": {
-        if (this.needsPasswordProof(account, session) && !this.proofOk(session))
-          return this.confirmRequired();
         let signedOut = 0;
         for (const [t, s] of this.sessions)
           if (s.email === account.email && t !== token) {
@@ -3690,8 +3720,8 @@ export class FakeServer implements ApiClients {
     return {
       policy: this.twoStepPolicy,
       askAfterMailboxLogin: this.askAfterMailboxLogin,
-      askAfterSingleSignOn: this.askAfterSingleSignOn,
       allowTrustedBrowsers: this.allowTrustedBrowsers,
+      madeOptionalByUpdate: this.madeOptionalByUpdate,
       people: this.accounts.map((a) => ({
         id: a.id,
         name: a.name,
@@ -3772,17 +3802,23 @@ export class FakeServer implements ApiClients {
       case "PUT /admin/two-step": {
         const input = isObject(body) ? body : {};
         const policies: unknown[] = ["administrators_only", "everyone", "optional"];
-        const flags = ["askAfterMailboxLogin", "askAfterSingleSignOn", "allowTrustedBrowsers"];
+        const flags = ["askAfterMailboxLogin", "allowTrustedBrowsers"];
         if (!policies.includes(input.policy) || flags.some((f) => typeof input[f] !== "boolean"))
           return err(
             400,
             "invalid_body",
             "The request body is not valid JSON or is missing fields.",
           );
-        if (!this.proofOk(session)) return this.confirmRequired();
+        // Making it stricter asks nothing.
+        const strict = { optional: 0, administrators_only: 1, everyone: 2 };
+        const looser =
+          strict[input.policy as TwoStepPolicy] < strict[this.twoStepPolicy] ||
+          (this.askAfterMailboxLogin && input.askAfterMailboxLogin !== true) ||
+          (!this.allowTrustedBrowsers && input.allowTrustedBrowsers === true);
+        if (looser && !this.proofOk(session)) return this.confirmRequired();
+        this.madeOptionalByUpdate = false;
         this.twoStepPolicy = input.policy as TwoStepPolicy;
         this.askAfterMailboxLogin = input.askAfterMailboxLogin === true;
-        this.askAfterSingleSignOn = input.askAfterSingleSignOn === true;
         this.allowTrustedBrowsers = input.allowTrustedBrowsers === true;
         return ok(this.adminBody(you));
       }
@@ -4139,7 +4175,7 @@ export class FakeServer implements ApiClients {
     const pk = this.passkeyState;
     const keys = pk.keysOf(account.id);
     const add = this.addUseOf(session);
-    const canConfirm = isOn(account) || session.method !== "single_sign_on";
+    const canConfirm = isOn(account) || this.confirmKind(account, session) !== "unavailable";
     const useless = !pk.secondStep && (add === "second_step" || !isOn(account));
     const addBlocked =
       !pk.available || !(pk.signIn || pk.secondStep) || useless
@@ -4203,8 +4239,6 @@ export class FakeServer implements ApiClients {
           "conflict",
           "You have 10 keys, the most allowed. Remove one to add another.",
         );
-      // D29: starting a registration uses up the proof.
-      session.confirmedUntil = 0;
       const challenge = pk.issue("register", token, {
         use,
         name: input.name.trim(),
@@ -4458,7 +4492,7 @@ export class FakeServer implements ApiClients {
             },
           ],
         });
-      if (!this.proofOk(session)) return this.confirmRequired();
+      if (session.kind === "recovery" && !this.proofOk(session)) return this.confirmRequired();
       if (session.kind === "recovery" && target?.id === you.id)
         return err(
           409,
@@ -4781,7 +4815,6 @@ export class FakeServer implements ApiClients {
     if (parts.length === 3 && parts[2] === "invitations") {
       if (session.kind === "recovery")
         return err(403, "forbidden", "The recovery sign-in cannot change who may sign in.");
-      if (!this.proofOk(session)) return this.confirmRequired();
       if (!known) return err(404, "not_found", "No such provider.");
       return this.ssoAddPerson(you, body);
     }
@@ -4799,7 +4832,7 @@ export class FakeServer implements ApiClients {
     }
     const action = parts.length === 5 && parts[2] === "people" ? parts[4] : parts[2];
     if (parts.length === 6 && parts[2] === "people" && parts[4] === "mailbox") {
-      if (!this.proofOk(session)) return this.confirmRequired();
+      if (parts[5] === "connect" && !this.proofOk(session)) return this.confirmRequired();
       const target = this.accounts.find((a) => a.id === parts[3]);
       if (!known || !target || !this.ssoLinks.has(target.id))
         return err(404, "not_found", "This person or provider does not exist (any more).");
@@ -4827,7 +4860,8 @@ export class FakeServer implements ApiClients {
       (parts.length === 3 && action === "allow-relink-all")
     ))
       return err(404, "not_found", "No such API endpoint");
-    if (action !== "cancel-relink" && !this.proofOk(session)) return this.confirmRequired();
+    if (action !== "cancel-relink" && action !== "remove-link" && !this.proofOk(session))
+      return this.confirmRequired();
     if (!known) return err(404, "not_found", "No such provider.");
     if (action === "remove-link") {
       const target = this.accounts.find((a) => a.id === parts[3]);

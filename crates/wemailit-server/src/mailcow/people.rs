@@ -418,11 +418,11 @@ impl MailcowControl for PeopleMailcow {
     fn gate_change<'a>(
         &'a self,
         current: &'a CurrentSession,
-        ip: IpAddr,
+        _ip: IpAddr,
         _now: i64,
     ) -> BoxFuture<'a, ApiResult<Gate>> {
         Box::pin(async move {
-            match crate::api::mailcow::require_change(&self.state, current, ip).await {
+            match crate::api::mailcow::require_change(&self.state, current).await {
                 Ok(_) => Ok(Gate::Open),
                 Err(error) => match gate_failure(&error) {
                     Some(failure) => Ok(Gate::Refused { failure, error }),

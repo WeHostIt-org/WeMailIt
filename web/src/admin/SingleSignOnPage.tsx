@@ -246,18 +246,12 @@ export function SingleSignOnPage({
       </>
     );
 
-  /** Remove Link: Confirm It Is You, then the dialog. */
-  const startUnlink = async (provider: SsoProviderPeople, person: SsoPerson) => {
+  const startUnlink = (provider: SsoProviderPeople, person: SsoPerson) => {
     setActionError(null);
-    try {
-      const ok = await proof.run(`remove the link for ${person.name}`, () => Promise.resolve(true));
-      if (ok) setUnlinking({ provider, person });
-    } catch (err: unknown) {
-      setActionError(failureMessage(err));
-    }
+    setUnlinking({ provider, person });
   };
 
-  /** Connect Mailbox and Disconnect: Confirm It Is You, then the dialog. */
+  /** Connect Mailbox (Confirm It Is You first) and Disconnect. */
   const startMail = async (
     provider: SsoProviderPeople,
     person: SsoPerson,
@@ -265,22 +259,16 @@ export function SingleSignOnPage({
   ): Promise<void> => {
     setActionError(null);
     try {
-      const ok = await proof.run(mailAction(change, person), () => Promise.resolve(true));
+      const ok = change === "disconnect" || (await proof.ready(mailAction(change, person)));
       if (ok) setMailing({ change, provider, person });
     } catch (err: unknown) {
       setActionError(failureMessage(err));
     }
   };
 
-  /** Add Person: Confirm It Is You, then the dialog. */
-  const startAdd = async (provider: SsoProviderPeople) => {
+  const startAdd = (provider: SsoProviderPeople) => {
     setActionError(null);
-    try {
-      const ok = await proof.run("add a person", () => Promise.resolve(true));
-      if (ok) setAdding(provider);
-    } catch (err: unknown) {
-      setActionError(failureMessage(err));
-    }
+    setAdding(provider);
   };
 
   /** Cancel an added person who has not signed in yet; needs no proof. */
@@ -320,7 +308,7 @@ export function SingleSignOnPage({
         ? `allow ${people[0].name} to re-link`
         : `allow ${String(people.length)} people to re-link`;
     try {
-      const ok = await proof.run(action, () => Promise.resolve(true));
+      const ok = await proof.ready(action);
       if (ok)
         setAllowing({
           provider,
@@ -451,10 +439,10 @@ export function SingleSignOnPage({
               setEditing(p.id);
             }}
             onUnlink={(person) => {
-              void startUnlink(p, person);
+              startUnlink(p, person);
             }}
             onAdd={() => {
-              void startAdd(p);
+              startAdd(p);
             }}
             onCancelAdded={(invitation) => {
               void cancelAdded(p, invitation);

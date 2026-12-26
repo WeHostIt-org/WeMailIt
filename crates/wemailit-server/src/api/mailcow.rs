@@ -12,14 +12,13 @@
 //!   nothing. Not from the recovery sign-in.
 //! - **Save** (`PUT /admin/mailcow/connection`) tests again, then saves. A new
 //!   key (or turning changes on) needs a fresh Confirm It Is You
-//!   (`POST /account/confirm`, 5 minutes). Not from the recovery sign-in.
+//!   (`POST /account/confirm`). Not from the recovery sign-in.
 //! - **Changes** (everything else that is not a read) need, in this order: not
-//!   the recovery sign-in; a saved connection; a read-write key; Allow Changes
-//!   From WeMailIt on; and Confirm It Is You for Mailcow in this session ([`require_change`]):
-//!   the first change of a session needs a fresh proof, which is then remembered
-//!   for the session (`mailcow_confirmed_sessions`, cleared when the key is
-//!   replaced or removed or changes are turned off). The one exception to "not
-//!   the recovery sign-in" is Reset Password for another person's mailbox
+//!   the recovery sign-in; a saved connection; a read-write key; and Allow
+//!   Changes From WeMailIt on ([`require_change`]). Confirm It Is You is asked
+//!   only by those that give somebody a way into a mailbox: an app password
+//!   (making one, turning one on), a password link and Link To Me. The one
+//!   exception to "not the recovery sign-in" is Reset Password for another person's mailbox
 //!   ([`password_link`], and [`withdraw_password_link`]): an administrator can
 //!   always recover another person's account (owner's decision, 2026-12-05).
 //!   From the recovery sign-in they need a fresh proof every time and work only
@@ -244,9 +243,6 @@ pub struct MailcowStatus {
     pub suggested_address: Option<String>,
     /// First Time Setup saved an API key for the Mail Server's Mailcow.
     pub setup_key_available: bool,
-    /// This session already confirmed it is the administrator for Mailcow
-    /// changes.
-    pub session_confirmed: bool,
     /// This is the recovery sign-in: Mailcow control is read-only.
     pub recovery_session: bool,
     /// Requests to Mailcow are held back for this many seconds after refused keys.
@@ -254,7 +250,6 @@ pub struct MailcowStatus {
 }
 
 async fn status_view(state: &AppState, current: &CurrentSession) -> ApiResult<MailcowStatus> {
-    let token = current.token_hash;
     let recovery = current.session.kind == store::SessionKind::Recovery;
     let now = state.clock().now();
     let paused = state.mailcow().paused(now);
@@ -301,7 +296,6 @@ async fn status_view(state: &AppState, current: &CurrentSession) -> ApiResult<Ma
                 connection,
                 suggested_address: suggested,
                 setup_key_available,
-                session_confirmed: mstore::session_confirmed(c, &token)?,
                 recovery_session: recovery,
                 paused_for_seconds: paused,
             })
@@ -583,9 +577,8 @@ fn audit_plain(
 
 /// Saves the connection after testing it again (three requests). A new key
 /// (from `apiKey` or First Time Setup) and turning changes on need a fresh
-/// Confirm It Is You (`403 confirm_required`); that proof also counts as this
-/// session's confirmation for Mailcow changes. A read-only key cannot have
-/// changes on. Replacing the key makes every session confirm again.
+/// Confirm It Is You (`403 confirm_required`). A read-only key cannot have
+/// changes on.
 #[utoipa::path(
     put,
     path = "/admin/mailcow/connection",
@@ -640,7 +633,6 @@ pub async fn put_connection(
     } else {
         None
     };
-    let token = current.token_hash;
     let changes = input.changes_allowed;
     state
         .db()
@@ -649,7 +641,6 @@ pub async fn put_connection(
             let before = mstore::control(&tx)?;
             if let Some(sealed) = &key {
                 store::put_secret(&tx, API_KEY_SLOT, sealed, now)?;
-                mstore::clear_confirmed(&tx)?;
             }
             mstore::save_control(&tx, &address, tested.access, tested.version.as_deref(), now)?;
             if before.as_ref().is_some_and(|b| b.address != address) {
@@ -661,9 +652,6 @@ pub async fn put_connection(
                 .is_some_and(|b| b.changes_allowed && b.address == address);
             if changes != mstore::control(&tx)?.is_some_and(|c| c.changes_allowed) {
                 mstore::set_changes_allowed(&tx, changes, now)?;
-            }
-            if !changes {
-                mstore::clear_confirmed(&tx)?;
             }
             audit_detail(
                 &tx,
@@ -694,10 +682,6 @@ pub async fn put_connection(
                     json!({ "target": address, "result": "done", "via": "save" }),
                     now,
                 )?;
-            }
-            if changes {
-                // The fresh proof was checked above.
-                mstore::confirm_session(&tx, &token, now)?;
             }
             Ok(tx.commit()?)
         })
@@ -773,18 +757,12 @@ pub async fn put_changes_allowed(
         super::account::require_proof(&current, now)?;
     }
     let who = actor(&current, ip);
-    let token = current.token_hash;
     let on = input.allowed;
     state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
             if mstore::set_changes_allowed(&tx, on, now)? {
-                if on {
-                    mstore::confirm_session(&tx, &token, now)?;
-                } else {
-                    mstore::clear_confirmed(&tx)?;
-                }
                 audit_detail(
                     &tx,
                     &who,
@@ -851,31 +829,25 @@ pub async fn remove_connection(
 
 /// The checks before any Mailcow change, in this order: not the recovery
 /// sign-in; a saved connection whose key is not marked refused; a read-write
-/// key; Allow Changes From WeMailIt on; and Confirm It Is You for Mailcow in
-/// this session (a fresh proof is remembered for the session). People's Block
-/// Sign-In route calls this too.
+/// key; and Allow Changes From WeMailIt on. People's Block Sign-In route calls
+/// this too.
 ///
 /// # Errors
 ///
-/// `403 forbidden` (recovery), `409 mailcow_*`, `403 confirm_required`.
+/// `403 forbidden` (recovery), `409 mailcow_*`.
 pub(crate) async fn require_change(
     state: &AppState,
     current: &CurrentSession,
-    ip: std::net::IpAddr,
 ) -> ApiResult<Loaded> {
     refuse_from_recovery(current, "Mailcow")?;
-    require_change_checks(state, current, ip).await
+    require_change_checks(state).await
 }
 
 /// [`require_change`] without the recovery refusal: every other check, in the
 /// same order. Only for Reset Password ([`password_link`]), which an
 /// administrator may use from the recovery sign-in to recover another person
 /// (owner's decision, 2026-12-05); that route checks the rest itself.
-async fn require_change_checks(
-    state: &AppState,
-    current: &CurrentSession,
-    ip: std::net::IpAddr,
-) -> ApiResult<Loaded> {
+async fn require_change_checks(state: &AppState) -> ApiResult<Loaded> {
     let loaded = mailcow::load(state, false).await.map_err(api_error)?;
     if loaded.control.key_access != KeyAccess::ReadWrite {
         return Err(api_error(MailcowError::ReadOnlyKey));
@@ -883,38 +855,7 @@ async fn require_change_checks(
     if !loaded.control.changes_allowed {
         return Err(api_error(MailcowError::ChangesOff));
     }
-    let now = state.clock().now();
-    let token = current.token_hash;
-    let fresh = current.session.confirmed_until > now;
-    let who = actor(current, ip);
-    let address = loaded.control.address.clone();
-    let confirmed = state
-        .db()
-        .call(move |c| {
-            if mstore::session_confirmed(c, &token)? {
-                return Ok(true);
-            }
-            if !fresh {
-                return Ok(false);
-            }
-            let tx = store::write_tx(c)?;
-            mstore::confirm_session(&tx, &token, now)?;
-            audit_detail(
-                &tx,
-                &who,
-                "mailcow.confirmed",
-                json!({ "target": address, "result": "done" }),
-                now,
-            )?;
-            tx.commit()?;
-            Ok(true)
-        })
-        .await?;
-    if confirmed {
-        Ok(loaded)
-    } else {
-        Err(AppError::confirm_required())
-    }
+    Ok(loaded)
 }
 
 /// Records a change's outcome and turns an error into the API error.
@@ -2209,7 +2150,7 @@ pub struct MailboxAdded {
         (status = 200, description = "Added", body = MailboxAdded),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected` or, when an earlier attempt already added the mailbox, `confirm_required`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
@@ -2243,35 +2184,49 @@ pub async fn add_mailbox(
         return Err(field("name", "required", "Enter a name."));
     }
     check_quota(input.quota_mib)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let who = actor(&current, ip);
     let key = client::normalise_address(&address);
     let _lock = state.mailcow().lock_mailbox(&key).await;
-    // Try Again after an unknown outcome: read first. If the mailbox is there
-    // (still blocked, as WeMailIt adds it), the first attempt worked: go on to
-    // the link instead of adding it twice.
+    // Read first. Without an earlier attempt, a mailbox that is there is not
+    // WeMailIt's: refused before anything is recorded about it, so a request
+    // that breaks off can never make it look like one WeMailIt just added.
+    // Try Again after an unknown outcome: if the mailbox is there (still
+    // blocked, as WeMailIt adds it), the first attempt worked: go on to the link
+    // instead of adding it twice. That link sets the password of a mailbox that
+    // already exists, so it asks as Reset Password does.
     let k2 = key.clone();
     let pending = state
         .db()
         .call(move |c| mstore::link_block(c, &k2))
         .await?
         .is_some_and(|b| b.add_unconfirmed);
-    let found_on_try_again = if pending {
-        match current_mailbox(&state, &loaded, &key).await {
-            Ok(m) if m.state == MailboxState::SignInBlocked => true,
-            Ok(_) => {
+    let found_on_try_again = match current_mailbox(&state, &loaded, &key).await {
+        Ok(m) if pending && m.state == MailboxState::SignInBlocked => {
+            super::account::require_proof(&current, state.clock().now())?;
+            true
+        }
+        Ok(_) => {
+            if pending {
                 // Changed since (in Mailcow): not WeMailIt's block any more.
                 forget_link_block(&state, &key).await?;
-                return Err(api_error(MailcowError::Refused(client::Refusal {
+            }
+            // Recorded like any refused Add.
+            return finish(
+                &state,
+                who,
+                "mailcow.mailbox.added",
+                address,
+                json!({ "quotaMib": input.quota_mib }),
+                Err(MailcowError::Refused(client::Refusal {
                     key: "object_exists".into(),
                     text: "That address already exists in Mailcow.".into(),
-                })));
-            }
-            Err(MailcowError::NotFound) => false,
-            Err(e) => return Err(api_error(e)),
+                })),
+            )
+            .await;
         }
-    } else {
-        false
+        Err(MailcowError::NotFound) => false,
+        Err(e) => return Err(api_error(e)),
     };
     if found_on_try_again {
         finish(
@@ -2414,7 +2369,7 @@ pub struct MailboxStateInput {
         (status = 200, description = "Done or already so", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`mailcow_refused`", body = ApiError),
@@ -2431,7 +2386,7 @@ pub async fn set_mailbox_state(
     ApiJson(input): ApiJson<MailboxStateInput>,
 ) -> ApiResult<Json<ChangeDone>> {
     let mailbox = mailbox_param(&address)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let (action, withdraw) = match input.state {
         MailboxState::Allowed => ("mailcow.mailbox.sign_in_allowed", None),
         MailboxState::SignInBlocked => (
@@ -2597,7 +2552,7 @@ fn check_quota(mib: u64) -> ApiResult<()> {
         (status = 200, description = "Done", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
@@ -2632,7 +2587,7 @@ pub async fn edit_mailbox(
     if attr.is_empty() {
         return Err(field("name", "required", "Change the name or the quota."));
     }
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let body = json!({ "items": [mailbox], "attr": attr });
     let result = mailcow::write(&state, &loaded, Write::EditMailbox, &body).await;
     finish(
@@ -2660,7 +2615,7 @@ pub async fn edit_mailbox(
         (status = 200, description = "Done", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
@@ -2694,7 +2649,7 @@ pub async fn set_protocols(
     if attr.is_empty() {
         return Err(field("imap", "required", "Choose the access to save."));
     }
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     // Only settings this Mailcow reports (ActiveSync and CalDAV/CardDAV from
     // 2026-01): an older one may answer success and do nothing.
     let m = current_mailbox(&state, &loaded, &mailbox)
@@ -2854,10 +2809,10 @@ const NOT_A_PERSONS_MAILBOX: &str = "From the recovery sign-in this works only f
 async fn password_link_gate(
     state: &AppState,
     current: &CurrentSession,
-    ip: std::net::IpAddr,
     address: &str,
 ) -> ApiResult<(String, Loaded)> {
     let from_recovery = current.session.kind == store::SessionKind::Recovery;
+    super::account::require_proof(current, state.clock().now())?;
     let mailbox = if from_recovery {
         recovery_mailbox(
             state,
@@ -2870,9 +2825,9 @@ async fn password_link_gate(
         mailbox_param(address)?
     };
     let loaded = if from_recovery {
-        require_change_checks(state, current, ip).await?
+        require_change_checks(state).await?
     } else {
-        require_change(state, current, ip).await?
+        require_change(state, current).await?
     };
     Ok((mailbox, loaded))
 }
@@ -2921,7 +2876,7 @@ pub async fn password_link(
     ApiJson(input): ApiJson<PasswordLinkInput>,
 ) -> ApiResult<Json<PasswordLinkCreated>> {
     let from_recovery = current.session.kind == store::SessionKind::Recovery;
-    let (mailbox, loaded) = password_link_gate(&state, &current, ip, &address).await?;
+    let (mailbox, loaded) = password_link_gate(&state, &current, &address).await?;
     let who = actor(&current, ip);
     let _lock = state.mailcow().lock_mailbox(&mailbox).await;
     let m = current_mailbox(&state, &loaded, &mailbox)
@@ -3107,7 +3062,7 @@ fn targets(
         (status = 200, description = "Added", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
@@ -3130,7 +3085,7 @@ pub async fn add_alias(
         ));
     }
     let mut attr = targets(&input.goto, input.special)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     attr.insert("address".into(), address.clone().into());
     attr.insert("active".into(), 1.into());
     attr.insert("sogo_visible".into(), 1.into());
@@ -3170,7 +3125,7 @@ async fn current_alias(state: &AppState, loaded: &Loaded, id: i64) -> Result<Ali
         (status = 200, description = "Done", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
@@ -3187,7 +3142,7 @@ pub async fn edit_alias(
     ApiJson(input): ApiJson<AliasTargetsInput>,
 ) -> ApiResult<Json<ChangeDone>> {
     let mut attr = targets(&input.goto, input.special)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let alias = current_alias(&state, &loaded, id)
         .await
         .map_err(api_error)?;
@@ -3239,7 +3194,7 @@ pub struct ActiveInput {
         (status = 200, description = "Done or already so", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`mailcow_refused`", body = ApiError),
@@ -3255,7 +3210,7 @@ pub async fn set_alias_state(
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<ActiveInput>,
 ) -> ApiResult<Json<ChangeDone>> {
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let alias = current_alias(&state, &loaded, id)
         .await
         .map_err(api_error)?;
@@ -3406,7 +3361,8 @@ pub async fn create_app_password(
     if protocols.is_empty() {
         return Err(field("protocols", "required", "Tick at least one."));
     }
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
+    super::account::require_proof(&current, state.clock().now())?;
     let password = new_app_password()?;
     let body = json!({
         "username": mailbox,
@@ -3469,7 +3425,11 @@ pub async fn set_app_password_state(
     ApiJson(input): ApiJson<ActiveInput>,
 ) -> ApiResult<Json<ChangeDone>> {
     let mailbox = mailbox_param(&address)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
+    // Turning one on opens the mailbox again; turning it off only takes away.
+    if input.active {
+        super::account::require_proof(&current, state.clock().now())?;
+    }
     let app = app_passwords(&state, &loaded, &mailbox)
         .await?
         .into_iter()
@@ -3528,7 +3488,7 @@ pub async fn set_app_password_state(
     responses(
         (status = 200, description = "Released", body = ChangeDone),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
@@ -3545,7 +3505,7 @@ pub async fn release_quarantine(
     if id <= 0 {
         return Err(not_found("message"));
     }
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let body = json!({ "items": [id], "attr": { "action": "release" } });
     let result = mailcow::write(&state, &loaded, Write::EditQuarantineItem, &body).await;
     finish(
@@ -3582,7 +3542,7 @@ pub struct QueueRetryInput {
         (status = 200, description = "Asked", body = ChangeDone),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
@@ -3601,7 +3561,7 @@ pub async fn retry_queue(
             return Err(field("queueId", "invalid", "Not a queue id."));
         }
     }
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     let (body, target) = match &input.queue_id {
         Some(q) => (
             json!({ "items": [q], "attr": { "action": "deliver" } }),

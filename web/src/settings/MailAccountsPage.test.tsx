@@ -62,16 +62,8 @@ describe("settings: mail accounts", () => {
     expect(await within(linkCard()).findByText("Enter the mailbox password.")).toBeVisible();
     expect(fake.linksState.audit).toHaveLength(0);
 
-    // Linking needs a fresh Confirm It Is You first; the mailbox password is kept for the
-    // retry. Then a wrong password: the mail server refuses it, nothing is saved and the
-    // field empties.
+    // A wrong password: the mail server refuses it, nothing is saved and the field empties.
     typePassword("not-the-password");
-    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    expect(fake.linksState.audit).toHaveLength(0);
-    fireEvent.change(within(confirm).getByLabelText("Password"), {
-      target: { value: FAKE_ADMIN.password },
-    });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
     expect(
       await within(linkCard()).findByText(/The mail server did not accept this password/),
     ).toBeVisible();
@@ -204,11 +196,6 @@ describe("settings: mail accounts", () => {
       within(dialog).getByText(/WeMailIt turns off its app password in Mailcow/),
     ).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Unlink Mailbox" }));
-    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    fireEvent.change(within(confirm).getByLabelText("Password"), {
-      target: { value: FAKE_ADMIN.password },
-    });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
     expect(
       await screen.findByText(
         "Done: info@example.test is unlinked from you, and its app password is turned off in Mailcow.",

@@ -195,7 +195,7 @@ describe("Finish payload", () => {
           enabled: true,
           selfRegistration: true,
           selfRegistrationDomains: ["example.test", "two.test"],
-          twoStepPolicy: "administrators_only",
+          twoStepPolicy: "optional",
         },
         mailboxLogin: {
           enabled: true,

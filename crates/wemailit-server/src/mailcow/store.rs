@@ -209,7 +209,6 @@ pub fn mark_read_only(conn: &Conn, now: i64) -> Result<()> {
           WHERE id = 1",
         params![now],
     )?;
-    clear_confirmed(&tx)?;
     if let Some((address, was_on)) = address {
         crate::store::audit(
             &tx,
@@ -260,8 +259,7 @@ pub fn set_changes_allowed(conn: &Conn, on: bool, now: i64) -> Result<bool> {
     Ok(n == 1)
 }
 
-/// Forgets the connection: the row and the sealed key, and every session's
-/// Mailcow confirmation. Open Reset Password links are withdrawn.
+/// Forgets the connection: the row and the sealed key. Open Reset Password links are withdrawn.
 ///
 /// # Errors
 ///
@@ -270,48 +268,6 @@ pub fn remove_control(conn: &Conn, now: i64) -> Result<()> {
     conn.execute("DELETE FROM mailcow_control WHERE id = 1", [])?;
     crate::store::delete_secret(conn, API_KEY_SLOT)?;
     withdraw_all_links(conn, Withdrawal::ConnectionRemoved, now)?;
-    clear_confirmed(conn)
-}
-
-// ---------------------------------------------------------------------------
-// Confirm It Is You for Mailcow changes
-// ---------------------------------------------------------------------------
-
-/// Whether this session confirmed it is the administrator for Mailcow changes.
-///
-/// # Errors
-///
-/// Database errors.
-pub fn session_confirmed(conn: &Conn, token_hash: &[u8]) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM mailcow_confirmed_sessions WHERE token_hash = ?1)",
-        params![token_hash],
-        |r| r.get(0),
-    )?)
-}
-
-/// Records that this session confirmed it is the administrator.
-///
-/// # Errors
-///
-/// Database errors.
-pub fn confirm_session(conn: &Conn, token_hash: &[u8], now: i64) -> Result<()> {
-    conn.execute(
-        "INSERT INTO mailcow_confirmed_sessions (token_hash, confirmed_at) VALUES (?1, ?2)
-         ON CONFLICT (token_hash) DO NOTHING",
-        params![token_hash, now],
-    )?;
-    Ok(())
-}
-
-/// Every session must confirm again (the key was replaced or removed, or the
-/// switch was turned off).
-///
-/// # Errors
-///
-/// Database errors.
-pub fn clear_confirmed(conn: &Conn) -> Result<()> {
-    conn.execute("DELETE FROM mailcow_confirmed_sessions", [])?;
     Ok(())
 }
 

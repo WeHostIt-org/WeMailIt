@@ -1,6 +1,6 @@
 /**
  * The Reset WeMailIt Password flow both entry points use (the panel on People and the
- * table on Administration · Two-Step Verification): a fresh Confirm It Is You first, then
+ * table on Administration · Two-Step Verification): Confirm It Is You first when needed, then
  * the dialog with what the server says about the person, then the link shown once in the
  * same dialog as Mailcow's Password Link. The link lives only in this hook's state until
  * Done, I Have Passed It On.
@@ -22,6 +22,8 @@ import { firstName } from "./peopleText.ts";
 
 /** `useProof().run`. */
 type ProofRun = <T>(action: string, fn: () => Promise<T>) => Promise<T | null>;
+/** `useProof().ready`. */
+type ProofReady = (action: string) => Promise<boolean>;
 
 /**
  * `start` asks Confirm It Is You, reads the person's state and opens the dialog; it
@@ -30,6 +32,7 @@ type ProofRun = <T>(action: string, fn: () => Promise<T>) => Promise<T | null>;
  */
 export function usePasswordReset({
   run,
+  ready,
   proofOpen,
   toast,
   nowMs,
@@ -38,6 +41,7 @@ export function usePasswordReset({
   onOpenMailcow,
 }: {
   run: ProofRun;
+  ready: ProofReady;
   /** Confirm It Is You is open on top: the dialog hides, keeping what was typed. */
   proofOpen: boolean;
   toast: (message: string) => void;
@@ -60,8 +64,7 @@ export function usePasswordReset({
 
   const start = useCallback(
     async (target: ResetTarget): Promise<string | null> => {
-      const ok = await run(resetAction(target.name), () => Promise.resolve(true));
-      if (!ok) return null;
+      if (!(await ready(resetAction(target.name)))) return null;
       const r = await passwordLinks.status(target.id);
       if (r.kind === "ok") {
         // Refused (changed since the page was read): say why, open nothing.
@@ -75,7 +78,7 @@ export function usePasswordReset({
           : r.failure.message;
       return null;
     },
-    [run, passwordLinks],
+    [ready, passwordLinks],
   );
 
   const dialogs = (

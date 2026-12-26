@@ -772,8 +772,7 @@ failed sign-in, D17).
 **Around the keys.** Removing, replacing or pausing a key, an administrator
 removing one, and turning Security Keys As A Second Step off all forget the
 person's trusted browsers (every key holder's for the switch), as replacing an
-authenticator app does. Starting a registration uses up the proof with a
-guarded write, so one proof starts one registration even when requests race.
+authenticator app does. Starting a registration needs a proof (8 hours, not used up).
 Finishing re-reads the session, the person and the switches in its
 transaction. A key that could be used for nothing is refused while Security
 Keys As A Second Step is off: a second-step key, or a first key that would
@@ -850,7 +849,7 @@ and `tests/password_links.rs` (`people_and_desktop_apps_cannot_use_the_routes`)
 checks a desktop app's token and a person who is not an administrator are refused
 on every one. From the recovery sign-in, `GET` is allowed
 (`ADMIN_ROUTES_ALLOWED_FOR_RECOVERY` in `tests/routes.rs`); making a link and
-Withdraw Link are in `RECOVER_ANOTHER_PERSON_ROUTES`: both need a fresh proof there
+Withdraw Link are in `RECOVER_ANOTHER_PERSON_ROUTES`: both need a proof there
 and refuse an administrator target (`409`; `refused: administrator_from_recovery` in
 the status), and Withdraw refuses yourself (security review H1, M1). `live_link`
 also refuses a link made from recovery once its person is an administrator, so a
@@ -890,12 +889,11 @@ change route against the fake Mailcow and checks that it never saw a delete.
   background.
 - Changes pass `require_change` in this order: not the recovery sign-in, a saved
   connection, a key Mailcow did not refuse, a read-write key, the switch on, and
-  Confirm It Is You for Mailcow in this session (the first change asks for a fresh
-  proof; the session is then remembered in `mailcow_confirmed_sessions`, cleared when
-  the key is replaced or removed or changes are turned off). The one change route that
+  nothing more. Only Reset Password, making an app password or turning one on, Link To Me,
+  a new key and turning changes on also need Confirm It Is You (`require_proof`). The one change route that
   skips "not the recovery sign-in" is `password_link` (Reset Password; Withdraw Link,
   which is not a change, is below): from a recovery
-  session `recovery_mailbox` first needs a fresh proof (`require_proof`, every time),
+  session `recovery_mailbox` first needs a proof (`require_proof`),
   refuses the administrator's own mailbox (`409`: their address, every
   `mail_account_links` row of their person, every mail engine account they own, all
   compared with `same_mailbox_any_form`, which also matches the IDNA form of the
@@ -1029,7 +1027,7 @@ asked. **Withdraw Link**
 (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`) needs the
 administrator role but not the change switch or Confirm It Is You, since it only takes
 power away and never contacts Mailcow. From a recovery sign-in it passes
-`recovery_mailbox` like Reset Password (fresh proof, not your own mailbox, only a
+`recovery_mailbox` like Reset Password (a proof, not your own mailbox, only a
 person who is not an administrator) and audits `fromRecoverySignIn`. `ChangeDone`
 carries `linksWithdrawn`. Withdraw Link leaves the mailbox blocked (the page says
 so); in a recovery session it is disabled for a mailbox without a person or of an
@@ -1095,8 +1093,8 @@ inject a fake at the same seam (`ServerOptions::people_mailcow`,
   one `turned_off`.
 - People's Mailcow routes (Block Person with the Mailcow box, Try Again, Allow) pass
   `MailcowControl::gate_change`, which is `api::mailcow::require_change` (changes on,
-  key present, Confirm It Is You once per session). Its refusals come back as
-  `Gate::Refused` with People's class (`confirm_required`, `not_set_up`, `read_only`,
+  key present). Its refusals come back as
+  `Gate::Refused` with People's class (`not_set_up`, `read_only`,
   `key_refused`, `unreachable`), so Block Person can still block WeMailIt sign-in and
   report the Mailcow half not done.
 - The client bounds its own calls (5 s permit, 5 s slot, 10 s request), and the adapter
@@ -1161,8 +1159,8 @@ time out, lose its answer or be refused.
 
 **Needs a real Mailcow.** Not yet tried against a real Mailcow: the key check's
 `403`/`404`, the `msg` shapes of refused writes, `active: 2` on every protocol, and app
-password protocols. The database holds four tables from migration 3 (migration 2 is
-People And Devices) (`mailcow_control`, `mailcow_confirmed_sessions`, `mailcow_password_links`,
+password protocols. The database holds three tables from migration 3 (migration 2 is
+People And Devices) (`mailcow_control`, `mailcow_password_links`,
 `mailcow_link_blocks`).
 
 ### Web UI Structure
@@ -6354,12 +6352,10 @@ in [desktop-link.md](desktop-link.md).
 - **Rules.** Every admin route checks the administrator role on the server,
   and refuses the recovery sign-in (`403`), except `GET /admin/people`,
   `GET /admin/people/{userId}` and Unblock (an administrator can always recover
-  another person's account, 2026-12-05). From a recovery session Unblock always needs
-  a fresh Confirm It Is You, refuses yourself (`409`) and audits
+  another person's account, 2026-12-05). From a recovery session Unblock needs
+  Confirm It Is You, refuses yourself (`409`) and audits
   `fromRecoverySignIn`.
-  Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
-  administrator has two-step verification on (`403 confirm_required`; the page
-  asks only when the server does). Every
+  In a normal session Block, Unblock and the Mailcow calls ask nothing. Every
   read-decide-write runs in `store::write_tx`. There is no separate
   last-administrator rule: the transaction checks that the actor is still an
   active administrator and refuses blocking yourself (`409 conflict`), so the
@@ -6409,12 +6405,12 @@ in [desktop-link.md](desktop-link.md).
   blocks WeMailIt sign-in and says so. `NotSetUp` remains as a stub, and tests
   inject `tests/common/mailcow_fake.rs` through `ServerOptions::people_mailcow`.
   The Mailcow routes pass Mailcow control's change gate (`gate_change`: changes
-  on, key present, Confirm It Is You once per session), then Mailcow's status:
+  on, key present), then Mailcow's status:
   nothing is sent unless it is `changes_allowed` (`canBlock` is true only
   then; `not_answering`, also when WeMailIt's own database could not be read,
   refuses). **Mailcow never stops the WeMailIt block**: when Block Person asks
   for WeMailIt sign-in and the Mailcow half is refused (a gate code, a refused
-  status, the person's lock busy, or Confirm It Is You for Mailcow missing),
+  status, or the person's lock busy),
   WeMailIt sign-in is still blocked and `outcome` reports the Mailcow half
   `failed` with its class (`person.mailcow_block_failed`); asked alone, the
   Mailcow block answers the refusal. A Mailcow block is not instant: open sessions

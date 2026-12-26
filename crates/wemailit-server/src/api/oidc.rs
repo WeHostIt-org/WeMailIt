@@ -108,8 +108,10 @@ use super::auth::session_cookie;
 use super::extract::{clear_cookie, cookie, set_cookie, ClientIp, CookieSpec};
 use super::two_step::{pending_cookie, FirstStepDone, Opened};
 use crate::crypto::{ct_eq, hash_token, Token};
-use crate::oidc::{jwt, Discovery, Flow, ProviderError, ProviderRef};
-use crate::settings::{is_ascii_email, normalize_email, NewPeoplePolicy, GOOGLE_ISSUER};
+use crate::oidc::{jwt, Discovery, Flow, ProviderError, ProviderRef, Purpose, Starter};
+use crate::settings::{
+    is_ascii_email, normalize_email, NewPeoplePolicy, SsoProviderType, GOOGLE_ISSUER,
+};
 use crate::store::{
     self, NewAudit, Role, SessionKind, SsoCreateRefused, SsoIdentity, StoredProvider,
 };
@@ -124,6 +126,12 @@ pub const FAILED_PATH: &str = "/?sso=failed";
 pub const NO_ACCESS_PATH: &str = "/?sso=no_access";
 /// The page a self-link comes back to (Settings → Sign-In Methods).
 pub const SIGN_IN_METHODS_PATH: &str = "/settings/sign-in-methods";
+/// The page of the window that confirmed it is you, which tells the page that
+/// opened it and closes.
+pub const CONFIRMED_PATH: &str = "/confirmed";
+/// How much older than the start of a confirmation the sign-in at the provider
+/// may look: whole seconds are rounded on both sides.
+const ROUNDING_SECONDS: i64 = 5;
 /// Longest query string read on the callback.
 const MAX_QUERY: usize = 8 * 1024;
 
@@ -278,15 +286,15 @@ pub async fn start(
         Ok(p) => p,
         Err(reason) => return refuse(&state, &ip_text, &slug, reason, None).await,
     };
-    match begin(&state, &p, ip, None, now).await {
+    match begin(&state, &p, ip, Purpose::SignIn, now).await {
         Ok((url, flow_cookie)) => see_other(&url, vec![flow_cookie]),
         Err(reason) => refuse(&state, &ip_text, &slug, reason, None).await,
     }
 }
 
-/// Stores a new [`Flow`] with `p` (a self-link when `link` is set) and
-/// returns the provider's authorization URL and the flow cookie to set. For a
-/// self-link the provider is asked to have the person sign in again.
+/// Stores a new [`Flow`] with `p` for `purpose` and returns the provider's
+/// authorization URL and the flow cookie to set. Unless it is a sign-in, the
+/// provider is asked to have the person sign in again.
 ///
 /// # Errors
 ///
@@ -295,7 +303,7 @@ async fn begin(
     state: &AppState,
     p: &StoredProvider,
     ip: std::net::IpAddr,
-    link: Option<crate::oidc::SelfLink>,
+    purpose: Purpose,
     now: i64,
 ) -> Result<(String, HeaderValue), &'static str> {
     let Some(redirect) = redirect_uri(state, &p.slug) else {
@@ -321,11 +329,9 @@ async fn begin(
     ) else {
         return Err("internal");
     };
-    let linking = link.is_some();
-    let flow = match link {
-        Some(link) => flow.for_link(link),
-        None => flow,
-    };
+    let again = purpose != Purpose::SignIn;
+    let confirming = matches!(purpose, Purpose::Confirm(_));
+    let flow = flow.for_purpose(purpose);
     let mut url = d.authorization_endpoint.clone();
     url.query_pairs_mut()
         .append_pair("response_type", "code")
@@ -336,16 +342,21 @@ async fn begin(
         .append_pair("nonce", &flow.nonce)
         .append_pair("code_challenge", &flow.challenge())
         .append_pair("code_challenge_method", "S256");
-    if linking {
-        // A self-link takes the provider account the browser comes back with, so
-        // the provider asks who that is instead of using a session somebody else
-        // may have left there. Google knows no `login`: it asks for the account.
+    if again {
+        // Linking and confirming take the provider account the browser comes
+        // back with, so the provider asks who that is instead of using a session
+        // somebody else may have left there. Google knows no `login`: it asks for the account.
         let prompt = if p.issuer == GOOGLE_ISSUER {
             "select_account"
         } else {
             "login"
         };
         url.query_pairs_mut().append_pair("prompt", prompt);
+        // With `max_age` a provider must say when the person signed in.
+        // Authentik always does, and reads `max_age=0` as a second `login`.
+        if confirming && p.provider_type != SsoProviderType::Authentik {
+            url.query_pairs_mut().append_pair("max_age", "0");
+        }
     }
     if !state.oidc().flows().put(token.hash, flow, now) {
         return Err("busy");
@@ -367,9 +378,38 @@ pub(super) async fn begin_self_link(
     state: &AppState,
     p: &StoredProvider,
     ip: std::net::IpAddr,
-    link: crate::oidc::SelfLink,
+    link: Starter,
 ) -> Result<(String, HeaderValue), &'static str> {
-    begin(state, p, ip, Some(link), state.clock().now()).await
+    begin(state, p, ip, Purpose::Link(link), state.clock().now()).await
+}
+
+/// Starts "Confirm It Is You" at `p`, the provider of the signed-in person's
+/// session: the provider's URL for a window of its own, and the flow cookie.
+///
+/// # Errors
+///
+/// The reason class when the flow cannot start.
+pub(super) async fn begin_confirm(
+    state: &AppState,
+    p: &StoredProvider,
+    ip: std::net::IpAddr,
+    starter: Starter,
+) -> Result<(String, HeaderValue), &'static str> {
+    begin(state, p, ip, Purpose::Confirm(starter), state.clock().now()).await
+}
+
+/// Where the window of a confirmation comes back to, with how it ended.
+fn confirmed_path(result: &str) -> String {
+    format!("{CONFIRMED_PATH}?result={result}")
+}
+
+/// When the person signed in at the provider, on this server's clock: the ID
+/// token's `auth_time`, by its age when the token was issued (so the two clocks
+/// may differ). `None` when the provider does not say, or says nonsense.
+fn signed_in_at_provider(claims: &serde_json::Map<String, Value>, now: i64) -> Option<i64> {
+    let time = |name: &str| claims.get(name).and_then(Value::as_i64);
+    let age = time("iat")?.checked_sub(time("auth_time")?)?;
+    (age >= -jwt::LEEWAY).then(|| now.saturating_sub(age.max(0)))
 }
 
 /// The provider's text-free answer to a self-link, on Settings → Sign-In
@@ -634,13 +674,17 @@ pub async fn callback(
     let Some(flow) = flow else {
         return refuse(&state, &ip_text, &slug, "state_invalid", None).await;
     };
-    let self_link = flow.link.is_some();
+    let failed_path = match flow.purpose {
+        Purpose::SignIn => None,
+        Purpose::Link(_) => Some(self_link_path(Some("failed"))),
+        Purpose::Confirm(_) => Some(confirmed_path("failed")),
+    };
     let res = finish(&state, &ip_text, &slug, answer, flow, &headers, now).await;
-    if !self_link {
+    let Some(failed_path) = failed_path else {
         return res;
-    }
-    // A self-link that failed before the person was known comes back to the
-    // Sign-In Methods page too, with the general reason.
+    };
+    // A self-link or a confirmation that failed before the person was known
+    // comes back to its own page too, with the general reason.
     let failed = res
         .headers()
         .get(header::LOCATION)
@@ -649,7 +693,7 @@ pub async fn callback(
         return res;
     }
     let mut res = res;
-    if let Ok(v) = HeaderValue::from_str(&self_link_path(Some("failed"))) {
+    if let Ok(v) = HeaderValue::from_str(&failed_path) {
         res.headers_mut().insert(header::LOCATION, v);
     }
     res
@@ -752,8 +796,14 @@ async fn finish(
         }
     };
     drop(id_token);
-    if let Some(link) = flow.link.clone() {
-        return finish_self_link(&state, &ip_text, headers, &flow, link, &claims, now).await;
+    match flow.purpose.clone() {
+        Purpose::SignIn => {}
+        Purpose::Link(link) => {
+            return finish_self_link(&state, &ip_text, headers, &flow, link, &claims, now).await
+        }
+        Purpose::Confirm(starter) => {
+            return finish_confirm(&state, &ip_text, headers, &flow, starter, claims, now).await
+        }
     }
     // Find (or create) the person and open the session, in one transaction.
     let Ok(public_id) = super::admin::new_public_id() else {
@@ -766,7 +816,8 @@ async fn finish(
         &store::session_method_sso(&p.public_id),
         None,
         ip_text.clone(),
-    );
+    )
+    .with_provider_auth_at(signed_in_at_provider(&claims, now));
     let st = state.clone();
     let max_people = state.oidc().options().max_people;
     let ip_for_tx = ip_text.clone();
@@ -999,7 +1050,7 @@ async fn finish_self_link(
     ip_text: &str,
     headers: &HeaderMap,
     flow: &Flow,
-    link: crate::oidc::SelfLink,
+    link: Starter,
     claims: &serde_json::Map<String, Value>,
     now: i64,
 ) -> Response {
@@ -1062,7 +1113,7 @@ async fn finish_self_link(
 /// The rules of [`finish_self_link`], in its transaction; links when they hold.
 fn decide_self_link(
     tx: &wemailit_sql::Conn,
-    link: &crate::oidc::SelfLink,
+    link: &Starter,
     same_browser: bool,
     flow: &Flow,
     claims: &serde_json::Map<String, Value>,
@@ -1175,6 +1226,160 @@ fn decide_self_link(
     })
 }
 
+/// Finishes "Confirm It Is You" at the provider: the same browser session that
+/// started it must still be there, a live session of the same person signed in
+/// with this same, unchanged provider; the identity that signed in must be that
+/// person's, still let in by the provider's groups; and the provider must say the
+/// sign-in happened after the confirmation started. Then the session is confirmed
+/// as with a password. Never opens a session, never links anything.
+async fn finish_confirm(
+    state: &AppState,
+    ip_text: &str,
+    headers: &HeaderMap,
+    flow: &Flow,
+    starter: Starter,
+    claims: serde_json::Map<String, Value>,
+    now: i64,
+) -> Response {
+    let same_browser = cookie(headers, session_cookie(state).name)
+        .is_some_and(|t| ct_eq(&hash_token(&t), &starter.session));
+    let flow = flow.clone();
+    let ip = ip_text.to_owned();
+    let outcome = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let refused =
+                decide_confirm(&tx, &starter, same_browser, &flow, &claims, &ip, now)?;
+            if refused.is_none() {
+                store::set_session_confirmed_until(
+                    &tx,
+                    &starter.session,
+                    now + crate::two_step::CONFIRM_SECONDS,
+                )?;
+            }
+            if let Some(user) = store::user_by_id(&tx, starter.user_id)? {
+                let (action, details) = match refused {
+                    None => (
+                        "account.confirmed",
+                        serde_json::json!({ "with": "single_sign_on", "provider": flow.provider_id }),
+                    ),
+                    Some((reason, _)) => (
+                        "account.confirm_refused",
+                        serde_json::json!({ "provider": flow.provider_id, "reason": reason }),
+                    ),
+                };
+                store::audit(
+                    &tx,
+                    &NewAudit {
+                        actor_user_id: Some(user.id),
+                        actor: &user.email,
+                        action,
+                        client_ip: Some(&ip),
+                        details,
+                    },
+                    now,
+                )?;
+            }
+            tx.commit()?;
+            Ok(refused)
+        })
+        .await;
+    let result = match outcome {
+        Ok(None) => "confirmed",
+        Ok(Some((reason, result))) => {
+            tracing::info!(reason, "confirming at the sign-in provider refused");
+            result
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "confirming at the sign-in provider: database error");
+            "failed"
+        }
+    };
+    see_other(
+        &confirmed_path(result),
+        vec![clear_cookie(oidc_cookie(state))],
+    )
+}
+
+/// The rules of [`finish_confirm`], in its transaction: `None` when they hold,
+/// else the reason class for the audit log and the result the page shows.
+fn decide_confirm(
+    tx: &wemailit_sql::Conn,
+    starter: &Starter,
+    same_browser: bool,
+    flow: &Flow,
+    claims: &serde_json::Map<String, Value>,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<Option<(&'static str, &'static str)>> {
+    let session = if same_browser {
+        store::live_session_passive(tx, &starter.session, now)?
+    } else {
+        None
+    };
+    let method = store::session_method_sso(&flow.provider_id);
+    let Some(session) = session.filter(|s| {
+        s.user.id == starter.user_id
+            && s.kind == SessionKind::Standard
+            && s.method == method
+            && !s.user.disabled
+    }) else {
+        return Ok(Some(("session_changed", "failed")));
+    };
+    let settings = store::sign_in(tx)?;
+    let prov = store::providers(tx)?
+        .into_iter()
+        .find(|x| x.public_id == flow.provider_id);
+    let Some(prov) = prov.filter(|x| {
+        settings.as_ref().is_some_and(|s| s.sso_enabled)
+            && x.issuer == flow.issuer
+            && x.client_id == flow.client_id
+    }) else {
+        return Ok(Some(("settings_changed", "failed")));
+    };
+    let subject = claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let id = SsoIdentity {
+        provider_id: &prov.public_id,
+        issuer: &prov.issuer,
+        client_id: &prov.client_id,
+        subject,
+    };
+    if store::sso_identity_user(tx, &id)?.is_none_or(|u| u.id != session.user.id) {
+        return Ok(Some(("other_person", "other_person")));
+    }
+    // The groups say what they would say at a sign-in: whoever is in none of
+    // them loses the sessions through this provider, and whoever left the
+    // administrators group the role it gave. The role is never given here.
+    let through_group = session.user.sso_admin_provider.as_deref() == Some(&prov.public_id);
+    let administrator = prov
+        .admin_group
+        .as_deref()
+        .is_some_and(|g| in_group(claims, g));
+    let refusal = group_refusal(&prov, claims);
+    if refusal.is_some() {
+        store::delete_user_method_sessions(tx, session.user.id, &method)?;
+    }
+    if through_group && !administrator {
+        apply_admin_group(tx, session.user, &prov, claims, ip, now)?;
+        return Ok(Some((
+            refusal.unwrap_or("administrator_taken"),
+            "no_access",
+        )));
+    }
+    if let Some(reason) = refusal {
+        return Ok(Some((reason, "no_access")));
+    }
+    Ok(match signed_in_at_provider(claims, now) {
+        Some(at) if at >= flow.started_at() - ROUNDING_SECONDS => None,
+        Some(_) => Some(("not_new", "not_new")),
+        None => Some(("auth_time_missing", "not_new")),
+    })
+}
+
 /// The browser goes to `/` with the session (or pending sign-in) cookie.
 fn signed_in(state: &AppState, opened: Opened) -> Response {
     let now = state.clock().now();
@@ -1198,6 +1403,21 @@ fn signed_in(state: &AppState, opened: Opened) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_somebody_signed_in_at_the_provider() {
+        let at = |iat: Value, auth_time: Value| {
+            let c = serde_json::json!({ "iat": iat, "auth_time": auth_time });
+            signed_in_at_provider(c.as_object().unwrap(), 5_000)
+        };
+        // By its age when the token was made, whatever the provider's clock.
+        assert_eq!(at(9_000.into(), 8_990.into()), Some(4_990));
+        assert_eq!(at(9_000.into(), 9_010.into()), Some(5_000));
+        assert_eq!(at(9_000.into(), 9_999.into()), None);
+        assert_eq!(at(9_000.into(), Value::Null), None);
+        assert_eq!(at(9_000.into(), "8990".into()), None);
+        assert_eq!(at(9_000.into(), i64::MIN.into()), None);
+    }
 
     #[test]
     fn answers() {

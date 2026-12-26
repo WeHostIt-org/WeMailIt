@@ -35,7 +35,6 @@ import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useFocusOn, useLock } from "./hooks.ts";
 import { ErrorLine, RecoveryCodesBlock, SetupScan } from "./parts.tsx";
-import { knownOf } from "./proofKnown.ts";
 import { useProof } from "./useProof.tsx";
 import {
   CODE_ERRORS,
@@ -106,7 +105,6 @@ export function AccountSecurityPage({
     load.kind === "ready" &&
       load.security.sessions.some((s) => s.current && s.secondStep === "recovery_code"),
   );
-  const { remember } = proof;
   /** Where focus goes once the page has (re)loaded: a one-shot request. */
   const focusNext = useRef<"page" | "twoStep" | "sessions" | null>("page");
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -124,7 +122,6 @@ export function AccountSecurityPage({
     Promise.all([account.security(), passkeys.list().catch(() => null)]).then(
       ([security, keys]) => {
         if (cancelled) return;
-        remember(knownOf(security));
         setLoad({ kind: "ready", security, keys });
       },
       (err: unknown) => {
@@ -136,7 +133,7 @@ export function AccountSecurityPage({
     return () => {
       cancelled = true;
     };
-  }, [account, passkeys, remember, onSignedOut, revision]);
+  }, [account, passkeys, onSignedOut, revision]);
 
   /** Runs an action, showing a failure above the cards. */
   const act = async (fn: () => Promise<void>) => {
@@ -198,7 +195,7 @@ export function AccountSecurityPage({
         );
         return;
       }
-      const ok = await proof.run("turn off two-step verification", () => Promise.resolve(true));
+      const ok = await proof.ready("turn off two-step verification", { code: true });
       if (ok)
         setDialog({
           kind: "turnOff",
@@ -216,16 +213,9 @@ export function AccountSecurityPage({
       );
     });
 
-  // Signing out needs a proof only in some sessions (a Mailbox Login session of someone
-  // who also has a WeMailIt password): try first, and confirm only when the server asks.
   const signOutOne = (session: SessionEntry) =>
     act(async () => {
-      let result = await account.signOutSession(session.id);
-      if (result.kind === "confirmRequired")
-        result = (await proof.run("sign out that session", () =>
-          account.signOutSession(session.id),
-        )) ?? { kind: "confirmRequired" };
-      if (result.kind !== "ok") return;
+      await account.signOutSession(session.id);
       toast("Signed out that session.");
       focusNext.current = "sessions";
       reload();
@@ -233,13 +223,7 @@ export function AccountSecurityPage({
 
   const signOutOthers = () =>
     act(async () => {
-      let result = await account.signOutOtherSessions();
-      if (result.kind === "confirmRequired")
-        result = (await proof.run("sign out your other sessions", () =>
-          account.signOutOtherSessions(),
-        )) ?? { kind: "confirmRequired" };
-      if (result.kind !== "ok") return;
-      const n = result.signedOut;
+      const n = await account.signOutOtherSessions();
       toast(`Signed out ${String(n)} other session${n === 1 ? "" : "s"}.`);
       reload();
     });

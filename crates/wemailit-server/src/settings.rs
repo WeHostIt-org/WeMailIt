@@ -646,13 +646,26 @@ pub enum MailServerView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TwoStepPolicy {
-    /// Administrators only (default).
-    #[default]
+    /// Administrators only.
     AdministratorsOnly,
     /// Everyone.
     Everyone,
-    /// Optional for everyone.
+    /// Optional for everyone, administrators too (default).
+    #[default]
     Optional,
+}
+
+impl TwoStepPolicy {
+    /// Whether this rule asks fewer people than `before` (loosening it needs
+    /// "Confirm It Is You"; making it stricter does not).
+    pub fn looser_than(self, before: Self) -> bool {
+        let strict = |p: Self| match p {
+            Self::Optional => 0,
+            Self::AdministratorsOnly => 1,
+            Self::Everyone => 2,
+        };
+        strict(self) < strict(before)
+    }
 }
 
 fn yes() -> bool {
@@ -673,7 +686,7 @@ pub struct LocalAccountsSettings {
     #[serde(default)]
     #[schema(example = json!(["example.com"]))]
     pub self_registration_domains: Vec<String>,
-    /// Who must use two-step verification. Default `administrators_only`.
+    /// Who must use two-step verification. Default `optional`.
     #[serde(default)]
     pub two_step_policy: TwoStepPolicy,
 }

@@ -89,8 +89,8 @@ single sign-on or the mail server stops working. Enter a name, an email address 
 password (twice) of 12 to 256 characters that is not the email address. The meter under
 the password shows how strong it is.
 
-**Set Up Two-Step Verification At First Sign-In** is on by default. With it on (or with
-a policy that covers administrators, the default), finishing setup does not sign you
+**Set Up Two-Step Verification At First Sign-In** is off by default. With it on (or with
+a rule that covers administrators, see step 4), finishing setup does not sign you
 in yet: you first add WeMailIt to an authenticator app, enter a code, and save your
 recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone ready.
 
@@ -216,7 +216,7 @@ administrator from step 2 can always sign in with their password through
 [Recovery Sign-In](sign-in.md#recovery-sign-in).
 
 - **Local Accounts**: accounts with a WeMailIt password. **Require Two-Step Verification** chooses who must use it:
-  **Administrators Only** (default), **Everyone**, or **Optional For Everyone**. Self-registration is
+  **Optional For Everyone** (default), **Administrators Only**, or **Everyone**. Self-registration is
   saved but not available yet.
 - **Mailbox Login**: people sign in with their email address and mailbox password,
   checked against the mail server from step 3 or another IMAP server. You can limit it

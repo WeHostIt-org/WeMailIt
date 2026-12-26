@@ -568,6 +568,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         .add(Method::POST, "/account/confirm", SignedIn, account::confirm)
         .add(
             Method::POST,
+            "/account/confirm/provider",
+            SignedIn,
+            account::confirm_with_provider,
+        )
+        .add(
+            Method::POST,
             "/account/two-step/setup",
             SignedIn,
             account::start_setup,
@@ -2211,6 +2217,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         passkeys::admin_remove,
         account::security,
         account::confirm,
+        account::confirm_with_provider,
         account::start_setup,
         account::confirm_setup,
         account::new_recovery_codes,

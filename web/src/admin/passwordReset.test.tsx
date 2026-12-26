@@ -32,7 +32,6 @@ async function openPeople(options: FakeOptions = {}, setup?: (fake: FakeServer) 
     mailcow: "readWrite",
     ...options,
   });
-  fake.confirmMailcowForSession();
   setup?.(fake);
   render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
   fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));

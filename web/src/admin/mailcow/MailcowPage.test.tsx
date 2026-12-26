@@ -489,7 +489,7 @@ describe("administration: mailcow, mailboxes", () => {
     expect(within(list).getByText("Former Intern")).toBeVisible();
   });
 
-  it("blocks sign-in after Confirm It Is You once, then allows it again without asking", async () => {
+  it("blocks sign-in and allows it again without Confirm It Is You", async () => {
     const { fake } = await openMailcow("readWrite");
     await openMailbox("Lee Chen");
     fireEvent.click(screen.getByRole("button", { name: "Block Sign-In" }));
@@ -497,14 +497,12 @@ describe("administration: mailcow, mailboxes", () => {
     expect(within(dialog).getByText(/within about 5 minutes/)).toBeVisible();
     expect(within(dialog).getByText(/Mail keeps arriving\. Nothing is deleted\./)).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Block Sign-In" }));
-    await confirmWithPassword();
     expect(
       await screen.findByText(/Done: sign-in blocked for lee\.chen@example\.test/),
     ).toBeVisible();
     const box = () =>
       fake.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
     expect(box()?.state).toBe("sign_in_blocked");
-    // The session is confirmed now: the next change does not ask again.
     fireEvent.click(await screen.findByRole("button", { name: "Allow Sign-In Again" }));
     expect(await screen.findByText(/Done: sign-in allowed again/)).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
@@ -518,7 +516,6 @@ describe("administration: mailcow, mailboxes", () => {
     fireEvent.click(screen.getByRole("button", { name: "Block Sign-In" }));
     let dialog = await screen.findByRole("dialog", { name: "Block Sign-In For Lee Chen?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Block Sign-In" }));
-    await confirmWithPassword();
     expect(await within(dialog).findByText("Mailcow Refused The Change.")).toBeVisible();
     expect(within(dialog).getByText(/Nothing was changed\./)).toBeVisible();
 
@@ -601,7 +598,6 @@ describe("administration: mailcow, mailboxes", () => {
       target: { value: "2" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add Mailbox" }));
-    await confirmWithPassword();
     const once = await screen.findByRole("dialog", {
       name: "Password Link For sam.new@example.test",
     });
@@ -631,7 +627,6 @@ describe("administration: mailcow, mailboxes", () => {
     const off = await screen.findByRole("dialog", { name: "Turn Off lee.chen@example.test?" });
     expect(within(off).getByText(/Nothing is deleted\./)).toBeVisible();
     fireEvent.click(within(off).getByRole("button", { name: "Turn Off Mailbox" }));
-    await confirmWithPassword();
     expect(
       await screen.findByText(/is turned off in Mailcow\. Its messages are kept\./),
     ).toBeVisible();
@@ -680,7 +675,6 @@ describe("administration: mailcow, other sections", () => {
     expect(within(dialog).getByText(/teaches its spam filter/)).toBeVisible();
     expect(within(dialog).getByText(/removes it from\s+the quarantine/)).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Release Message" }));
-    await confirmWithPassword();
     expect(await screen.findByText(/The spam filter learned it is not spam/)).toBeVisible();
     expect(fake.mailcowServer.quarantine).toHaveLength(1);
 
@@ -843,7 +837,6 @@ describe("administration: mailcow, code review", () => {
     });
     fake.mailcowServer.nextTroubles.push("lost");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add Mailbox" }));
-    await confirmWithPassword();
     expect(await within(dialog).findByText("Mailcow Did Not Answer.")).toBeVisible();
     expect(within(dialog).getByText(/it is not added twice/)).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Try Again" }));
@@ -932,7 +925,6 @@ describe("administration: mailcow, code review", () => {
     if (!box) throw new Error("no mailbox");
     box.protocols.pop3 = true;
     fireEvent.click(screen.getByRole("button", { name: "Save Access" }));
-    await confirmWithPassword();
     expect(await screen.findByText(/access by protocol saved/)).toBeVisible();
     expect(box.protocols.imap).toBe(false);
     expect(box.protocols.pop3).toBe(true);
@@ -981,7 +973,6 @@ describe("administration: mailcow, code review", () => {
       target: { value: "info@example.test" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save Change" }));
-    await confirmWithPassword();
     expect(await screen.findByText(/now goes where you set/)).toBeVisible();
     const alias = fake.mailcowServer.aliases.find((a) => a.id === 9);
     expect(alias?.special).toBeNull();
@@ -1059,7 +1050,7 @@ describe("administration: mailcow, Link To Me", () => {
   const access = () => screen.getByRole("region", { name: "Your Access" });
   const ask = (address: string) => screen.findByRole("dialog", { name: `Link ${address} To You?` });
 
-  it("links a shared mailbox after its own Confirm It Is You, then unlinks it", async () => {
+  it("links a shared mailbox after Confirm It Is You, then unlinks it", async () => {
     const { fake } = await openMailcow("readWrite");
     await openMailbox("Info (Shared)");
     expect(within(access()).getByText(/^Read and send from this mailbox/)).toBeVisible();
@@ -1095,8 +1086,7 @@ describe("administration: mailcow, Link To Me", () => {
       name: "Unlink info@example.test From You?",
     });
     fireEvent.click(within(unlink).getByRole("button", { name: "Unlink Mailbox" }));
-    // The confirmation was used up by the link.
-    await confirmWithPassword();
+    // Taking it away asks nothing.
     expect(await screen.findByText(/its app password is turned off in Mailcow\./)).toBeVisible();
     expect(await within(access()).findByRole("button", { name: "Link To Me" })).toBeEnabled();
     expect(app?.active).toBe(false);
@@ -1108,9 +1098,9 @@ describe("administration: mailcow, Link To Me", () => {
     expect(screen.getByText("App password turned off in Mailcow")).toBeVisible();
   });
 
-  it("a person's mailbox needs the tick, and every link asks again", async () => {
+  it("a person's mailbox needs the tick, and a new sign-in counts as the confirmation", async () => {
     const { fake } = await openMailcow("readWrite");
-    fake.confirmMailcowForSession();
+    fake.confirmSession();
     await openMailbox("Test Person");
     fireEvent.click(within(access()).getByRole("button", { name: "Link To Me" }));
     const dialog = await ask("person@example.test");
@@ -1120,7 +1110,6 @@ describe("administration: mailcow, Link To Me", () => {
     fireEvent.click(within(dialog).getByLabelText("I am allowed to open this mailbox"));
     expect(go).toBeEnabled();
     fireEvent.click(go);
-    await confirmWithPassword();
     expect(await within(access()).findByText("Linked to you")).toBeVisible();
 
     await openMailbox("Info (Shared)");
@@ -1128,7 +1117,10 @@ describe("administration: mailcow, Link To Me", () => {
     fireEvent.click(
       within(await ask("info@example.test")).getByRole("button", { name: "Link Mailbox" }),
     );
-    expect(await screen.findByRole("dialog", { name: "Confirm It Is You" })).toBeVisible();
+    await waitFor(() => {
+      expect(fake.mailcowServer.administratorLinks).toHaveLength(2);
+    });
+    expect(fake.sent("/account/confirm")).toHaveLength(0);
   });
 
   it("says why a link failed, and Try Again links it", async () => {
@@ -1149,10 +1141,8 @@ describe("administration: mailcow, Link To Me", () => {
     fake.mailcowServer.linkNotAccepted = false;
     fake.mailcowServer.nextTroubles.push("lost");
     fireEvent.click(within(access()).getByRole("button", { name: "Try Again" }));
-    await confirmWithPassword();
     expect(await within(access()).findByText("Mailcow Did Not Answer.")).toBeVisible();
     fireEvent.click(within(access()).getByRole("button", { name: "Try Again" }));
-    await confirmWithPassword();
     expect(await within(access()).findByText("Linked to you")).toBeVisible();
   });
 
@@ -1200,7 +1190,6 @@ describe("administration: mailcow, Link To Me", () => {
     });
     expect(within(dialog).getByText("The App Password Stays On In Mailcow.")).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Unlink Mailbox" }));
-    await confirmWithPassword();
     expect(await screen.findByText(/still on in Mailcow, but nobody has it\./)).toBeVisible();
     expect(fake.mailcowServer.administratorLinks).toHaveLength(0);
   });

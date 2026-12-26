@@ -1179,8 +1179,11 @@ pub struct Session {
     pub second_step: SecondStep,
     /// Opaque id in the person's own session list.
     pub public_id: String,
-    /// Until when a "Confirm It Is You" proof made in this session holds (0: none).
+    /// Until when this session's "Confirm It Is You" proof holds (0: none).
     pub confirmed_until: i64,
+    /// Until when a code (or recovery code) typed into Confirm It Is You holds
+    /// for the person's own authenticator app and recovery codes (0: none).
+    pub code_confirmed_until: i64,
     /// The first step (see [`passkeys::first_step`]); `passkey` for a passkey
     /// sign-in, whose method stays `local_accounts` (D7).
     pub first_step: String,
@@ -1218,6 +1221,8 @@ pub struct NewSession<'a> {
     pub second_step: SecondStep,
     /// Short browser description ("Firefox On Linux").
     pub label: &'a str,
+    /// Until when the sign-in itself counts as "Confirm It Is You" (0: not at all).
+    pub confirmed_until: i64,
     /// For Mailbox Login: the IMAP server that checked the password.
     pub verified_endpoint: Option<&'a str>,
     /// The first step (see [`passkeys::first_step`]).
@@ -1252,8 +1257,8 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout,
                                expires_at, client_ip, method, second_step, public_id, label,
-                               verified_endpoint, first_step, passkey_id)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                               verified_endpoint, first_step, passkey_id, confirmed_until)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             s.token_hash,
             s.user_id,
@@ -1268,7 +1273,8 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
             s.label,
             s.verified_endpoint,
             s.first_step,
-            s.passkey_id
+            s.passkey_id,
+            s.confirmed_until
         ],
     )?;
     conn.execute(
@@ -1311,7 +1317,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
             &format!(
                 "SELECT {USER_COLS}, s.kind, s.last_seen_at, s.idle_timeout, s.expires_at,
                         s.method, s.second_step, s.public_id, s.confirmed_until,
-                        s.first_step, s.passkey_id
+                        s.first_step, s.passkey_id, s.code_confirmed_until
                  FROM sessions s JOIN users u ON u.id = s.user_id
                  WHERE s.token_hash = ?1 AND s.expires_at > ?2
                    AND s.last_seen_at + s.idle_timeout > ?2 AND NOT u.disabled"
@@ -1329,7 +1335,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
                     r.get::<String>(n + 4)?,
                     r.get::<String>(n + 5)?,
                     r.get::<Option<String>>(n + 6)?,
-                    r.get::<i64>(n + 7)?,
+                    (r.get::<i64>(n + 7)?, r.get::<i64>(n + 10)?),
                     (r.get::<String>(n + 8)?, r.get::<Option<i64>>(n + 9)?),
                 ))
             },
@@ -1342,7 +1348,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
         method,
         second,
         public_id,
-        confirmed_until,
+        (confirmed_until, code_confirmed_until),
         (first_step, passkey_id),
     )) = row
     else {
@@ -1368,6 +1374,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
         second_step: SecondStep::parse(&second)?,
         public_id: public_id.unwrap_or_default(),
         confirmed_until,
+        code_confirmed_until,
         first_step,
         passkey_id,
     }))
@@ -1386,19 +1393,19 @@ pub fn set_session_confirmed_until(conn: &Conn, hash: &[u8], until: i64) -> Resu
     Ok(())
 }
 
-/// Uses up a session's "Confirm It Is You" proof with a guarded write:
-/// `true` only for the one request that found it still valid at `now`, so
-/// requests sent together cannot all spend the same proof.
+/// Records that a code or recovery code was typed into "Confirm It Is You" in
+/// the session `hash`, valid until `until` for the changes of the person's own
+/// authenticator app and recovery codes.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn use_up_proof(conn: &Conn, hash: &[u8], now: i64) -> Result<bool> {
-    Ok(conn.execute(
-        "UPDATE sessions SET confirmed_until = 0
-          WHERE token_hash = ?1 AND confirmed_until > ?2",
-        params![hash, now],
-    )? == 1)
+pub fn set_session_code_confirmed_until(conn: &Conn, hash: &[u8], until: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET code_confirmed_until = ?2 WHERE token_hash = ?1",
+        params![hash, until],
+    )?;
+    Ok(())
 }
 
 /// One entry of a person's own session list.
@@ -4954,8 +4961,6 @@ pub fn delete_all_trusted_browsers(conn: &Conn) -> Result<usize> {
 pub struct TwoStepSettings {
     /// Ask for the code after Mailbox Login when the policy covers the person.
     pub ask_after_mailbox_login: bool,
-    /// Ask for the code after single sign-on when the policy covers the person.
-    pub ask_after_single_sign_on: bool,
     /// Offer "Trust This Browser For 30 Days", and honour trusted browsers.
     pub allow_trusted_browsers: bool,
 }
@@ -4967,34 +4972,58 @@ pub struct TwoStepSettings {
 /// Database errors.
 pub fn two_step_settings(conn: &Conn) -> Result<TwoStepSettings> {
     Ok(conn.query_row(
-        "SELECT ask_after_mailbox_login, ask_after_single_sign_on, allow_trusted_browsers
+        "SELECT ask_after_mailbox_login, allow_trusted_browsers
            FROM two_step_settings WHERE id = 1",
         [],
         |r| {
             Ok(TwoStepSettings {
                 ask_after_mailbox_login: r.get(0)?,
-                ask_after_single_sign_on: r.get(1)?,
-                allow_trusted_browsers: r.get(2)?,
+                allow_trusted_browsers: r.get(1)?,
             })
         },
     )?)
 }
 
-/// Saves the two-step verification settings.
+/// Whether the update of version 13 made two-step verification optional here,
+/// and no administrator has saved the rule since.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn two_step_made_optional(conn: &Conn) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT made_optional_at IS NOT NULL FROM two_step_settings WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// An administrator chose the two-step rule: the notice that the update made
+/// two-step verification optional goes.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn answer_made_optional(conn: &Conn) -> Result<()> {
+    conn.execute(
+        "UPDATE two_step_settings SET made_optional_at = NULL WHERE id = 1",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Saves the two-step verification settings; the notice that the update made
+/// two-step verification optional is answered with it.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn put_two_step_settings(conn: &Conn, s: &TwoStepSettings, now: i64) -> Result<()> {
     conn.execute(
-        "UPDATE two_step_settings SET ask_after_mailbox_login = ?1, ask_after_single_sign_on = ?2,
-                allow_trusted_browsers = ?3, updated_at = ?4 WHERE id = 1",
-        params![
-            s.ask_after_mailbox_login,
-            s.ask_after_single_sign_on,
-            s.allow_trusted_browsers,
-            now
-        ],
+        "UPDATE two_step_settings SET ask_after_mailbox_login = ?1,
+                allow_trusted_browsers = ?2, updated_at = ?3, made_optional_at = NULL
+          WHERE id = 1",
+        params![s.ask_after_mailbox_login, s.allow_trusted_browsers, now],
     )?;
     Ok(())
 }

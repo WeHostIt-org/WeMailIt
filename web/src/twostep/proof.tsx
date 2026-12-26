@@ -1,22 +1,29 @@
 /**
- * "Confirm It Is You": a fresh proof (password, mailbox password, code, recovery code, or
- * a passkey or security key) that the server keeps for 5 minutes on this session. Changes
- * to two-step verification, passkeys and the administrator's two-step settings need it
- * (`403 confirm_required` without it). With two-step verification on, only a code, a
+ * "Confirm It Is You": a proof (password, mailbox password, code, recovery code, a passkey
+ * or security key, or a new sign-in at the single sign-on provider) that the server keeps
+ * for 8 hours on this session. Signing in counts as one, so this dialog shows only later
+ * (design/mockups/fewer-confirmations.html). With two-step verification on, only a code, a
  * recovery code or a key confirms; with no app and no usable key, a recovery code only,
- * each proof using one up (design/mockups/passkeys.html, D9, D14). Adding a key needs its
- * own proof (D29): the words say so.
+ * each proof using one up (design/mockups/passkeys.html, D9, D14). Single sign-on people
+ * sign in at their provider again, in a window of its own.
  */
 
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import type { PasskeysClient } from "../api/passkeyTypes.ts";
-import type { AccountClient, ConfirmKind } from "../api/types.ts";
+import type { AccountClient } from "../api/types.ts";
 import { getPasskey, passkeysSupported, WebAuthnError } from "../passkeys/webauthn.ts";
 import { formatWait } from "../signin/signInText.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine, OneTimeCodeField, RecoveryCodeField } from "./parts.tsx";
+import type { Known } from "./proofKnown.ts";
+import {
+  listenForResult,
+  openProviderWindow,
+  smallWindow,
+  type ProviderResult,
+} from "./providerWindow.ts";
 import {
   CODE_ERRORS,
   codeFormError,
@@ -29,7 +36,8 @@ interface ConfirmDialogProps {
   account: AccountClient;
   /** The passkey routes: with them, a usable key may confirm. */
   passkeys?: PasskeysClient | undefined;
-  kind: ConfirmKind;
+  /** What confirms this person. */
+  known: Known;
   /** What the proof is for, completing "To …, enter your WeMailIt password." */
   action: string;
   /**
@@ -37,19 +45,25 @@ interface ConfirmDialogProps {
    * with a recovery code, so the authenticator app is probably not at hand.
    */
   recoveryCode?: boolean;
-  /** A usable key may confirm (`confirm.passkeyOffered`). */
-  passkeyOffered?: boolean;
-  /** The person has an authenticator app; without one, a code means a recovery code. */
-  hasApp?: boolean;
-  /** Recovery codes left, shown when one is asked for. */
-  codesLeft?: number | null;
-  /** The proof is for adding a key (one proof per key, D29). */
-  forKey?: boolean;
-  onConfirmed: (confirmedUntil: number, usedRecoveryCode: boolean) => void;
+  onConfirmed: () => void;
   onCancel: () => void;
 }
 
-type Mode = "typed" | "recovery" | "key";
+type Mode = "typed" | "recovery" | "key" | "provider";
+
+/** Why a sign-in at the provider did not confirm. */
+function providerError(result: Exclude<ProviderResult, "confirmed">, provider: string): string {
+  switch (result) {
+    case "other_person":
+      return `That was a different ${provider} account. Sign in with the one you use for WeMailIt.`;
+    case "not_new":
+      return `${provider} did not ask you to sign in, so it could not confirm it is you. Sign out at ${provider}, then try again.`;
+    case "no_access":
+      return `${provider} no longer gives you the access you had here. Ask your administrator if that is wrong, then reload this page.`;
+    case "failed":
+      return `The sign-in at ${provider} was not finished. If no window opened, allow pop-ups for this site, then try again.`;
+  }
+}
 
 function codesLeftText(n: number): string {
   return `You have ${String(n)} recovery code${n === 1 ? "" : "s"} left. After adding a key or an app, make new codes on Account Security.`;
@@ -58,36 +72,39 @@ function codesLeftText(n: number): string {
 export function ConfirmDialog({
   account,
   passkeys,
-  kind,
+  known,
   action,
   recoveryCode = false,
-  passkeyOffered = false,
-  hasApp = true,
-  codesLeft = null,
-  forKey = false,
   onConfirmed,
   onCancel,
 }: ConfirmDialogProps) {
   const id = useId();
-  const keyOk = passkeys !== undefined && passkeyOffered && passkeysSupported();
-  const isCode = kind === "code";
+  const { kind, providerName, hasApp, codesLeft } = known;
+  const keyOk = passkeys !== undefined && known.passkeyOffered && passkeysSupported();
+  const atProvider = kind === "provider";
+  /** What is typed is a code, not a password. */
+  const isCode = kind === "code" || (atProvider && known.codeOffered);
   /** Two-step is on, but no app and no usable key: a recovery code is the only proof. */
-  const recoveryOnly = isCode && !hasApp && !keyOk;
+  const recoveryOnly = kind === "code" && !hasApp && !keyOk;
   const [mode, setMode] = useState<Mode>(() =>
-    isCode && !hasApp
-      ? keyOk
-        ? "key"
-        : "recovery"
-      : isCode && recoveryCode
-        ? "recovery"
-        : // No password can confirm here: a usable key is the way, not a field that fails.
-          kind === "unavailable" && keyOk
+    atProvider
+      ? "provider"
+      : isCode && !hasApp
+        ? keyOk
           ? "key"
-          : "typed",
+          : "recovery"
+        : isCode && recoveryCode
+          ? "recovery"
+          : // No password can confirm here: a usable key is the way, not a field that fails.
+            kind === "unavailable" && keyOk
+            ? "key"
+            : "typed",
   );
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The provider's window is open. */
+  const [waiting, setWaiting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const isRecovery = mode === "recovery";
 
@@ -102,23 +119,15 @@ export function ConfirmDialog({
   if (recoveryOnly)
     lead =
       "None of your keys can be used right now and you have no authenticator app, so confirm with a recovery code.";
-  else if (forKey && kind !== "unavailable")
-    lead = `Adding a passkey adds a way into your account, so each key you add needs its own confirmation. ${
-      mode === "key"
-        ? "Use one of your keys."
-        : isRecovery
-          ? "Enter one of your recovery codes."
-          : kind === "code"
-            ? "Enter the code shown now in your authenticator app."
-            : kind === "password"
-              ? "Enter your WeMailIt password."
-              : "Enter the password of your mailbox."
-    }${mode !== "key" && keyOk ? " Or use one of your keys." : ""}`;
+  else if (mode === "provider")
+    lead = waiting
+      ? `Finish signing in in the ${providerName} window.`
+      : `To ${action}, sign in at ${providerName} again. It opens in a ${smallWindow() ? "small window" : "new tab"}, and this page stays as it is.`;
   else if (mode === "key")
     lead = `To ${action}, use one of your passkeys or security keys. Your browser opens its own window.`;
   else if (isRecovery) lead = `To ${action}, enter one of your recovery codes. It is used up.`;
   else if (kind === "unavailable")
-    lead = `To ${action}, WeMailIt has to confirm it is you. This is not available yet for accounts that sign in with single sign-on.`;
+    lead = `To ${action}, WeMailIt has to confirm it is you. Your sign-in provider does not say when you signed in, so that is not possible with this account.`;
   else lead = `To ${action}, ${typedLead}.`;
 
   const fail = (message: string) => {
@@ -160,7 +169,7 @@ export function ConfirmDialog({
       );
       switch (result.kind) {
         case "ok":
-          onConfirmed(result.confirmedUntil, isRecovery);
+          onConfirmed();
           return;
         case "incorrect":
           fail("The password is not right.");
@@ -185,6 +194,80 @@ export function ConfirmDialog({
       }
     } catch (err: unknown) {
       fail(err instanceof Error && err.message ? err.message : NETWORK_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The provider's window says how it ended. Only the server knows whether this session is
+  // confirmed; it is also asked when the person comes back to this page (the window may
+  // have been unable to say so).
+  const confirmed = useRef(onConfirmed);
+  useEffect(() => {
+    confirmed.current = onConfirmed;
+  });
+  useEffect(() => {
+    if (!waiting) return;
+    let over = false;
+    const check = async (result: ProviderResult | null) => {
+      if (result === null || result === "confirmed") {
+        const security = await account.security().catch(() => null);
+        if (over) return;
+        if (security && security.confirm.confirmedUntil !== null) {
+          over = true;
+          confirmed.current();
+          return;
+        }
+        if (result === null) return;
+      }
+      if (over) return;
+      setWaiting(false);
+      setError(providerError(result === "confirmed" ? "failed" : result, providerName));
+    };
+    const stop = listenForResult((result) => {
+      void check(result);
+    });
+    const back = () => {
+      void check(null);
+    };
+    window.addEventListener("focus", back);
+    // The server forgets an unfinished sign-in after 10 minutes.
+    const timer = window.setTimeout(() => {
+      void check("failed");
+    }, 600_000);
+    return () => {
+      over = true;
+      stop();
+      window.removeEventListener("focus", back);
+      window.clearTimeout(timer);
+    };
+  }, [waiting, account, providerName]);
+
+  const confirmAtProvider = async () => {
+    if (busy) return;
+    setError(null);
+    // Opened in the click itself, or the browser blocks it.
+    const opened = openProviderWindow();
+    if (!opened) {
+      setWaiting(false);
+      setError(providerError("failed", providerName));
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await account.confirmAtProvider();
+      if (result.kind === "ok") {
+        opened.location.replace(result.url);
+        setWaiting(true);
+        return;
+      }
+      opened.close();
+      setWaiting(false);
+      setError(`Too many attempts. Wait ${formatWait(result.retryAfterSeconds)}, then try again.`);
+    } catch (err: unknown) {
+      opened.close();
+      setWaiting(false);
+      setError(err instanceof Error && err.message ? err.message : NETWORK_ERROR);
     } finally {
       setBusy(false);
     }
@@ -223,7 +306,7 @@ export function ConfirmDialog({
       const result = await passkeys.confirmFinish(credential);
       switch (result.kind) {
         case "ok":
-          onConfirmed(result.confirmedUntil, false);
+          onConfirmed();
           return;
         case "refused":
           setError("This key is not on your account. Try another, or confirm another way.");
@@ -251,13 +334,34 @@ export function ConfirmDialog({
   const others: { label: string; to: Mode }[] = [];
   if (mode !== "key" && keyOk)
     others.push({ label: "Use A Passkey Or Security Key Instead", to: "key" });
-  if (mode !== "typed" && !(isCode && !hasApp) && kind !== "unavailable")
+  if (mode !== "provider" && atProvider)
+    others.push({ label: `Sign In At ${providerName} Instead`, to: "provider" });
+  const canType = atProvider ? isCode : kind !== "unavailable";
+  if (mode !== "typed" && canType && !(isCode && !hasApp))
     others.push({
       label: isCode ? "Use A Code Instead" : "Use Your Password Instead",
       to: "typed",
     });
   if (mode !== "recovery" && isCode)
     others.push({ label: "Use A Recovery Code Instead", to: "recovery" });
+
+  const otherWays = others.length > 0 && (
+    <div className="pk-links">
+      {others.map((o) => (
+        <button
+          key={o.to}
+          type="button"
+          className="link-btn"
+          disabled={busy}
+          onClick={() => {
+            switchTo(o.to);
+          }}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
 
   const titleId = `${id}-title`;
   const showCodesLeft = isRecovery && typeof codesLeft === "number";
@@ -281,6 +385,46 @@ export function ConfirmDialog({
             Close
           </button>
         </div>
+      ) : mode === "provider" ? (
+        <form
+          noValidate
+          aria-label="Confirm It Is You"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void confirmAtProvider();
+          }}
+        >
+          <div className="dlg-body">
+            <ErrorLine id={`${id}-prov-err`} message={error} />
+            {waiting ? (
+              <>
+                <p className="help" role="status">
+                  Waiting for {providerName}…
+                </p>
+                <button type="submit" className="link-btn" disabled={busy}>
+                  Open The Window Again
+                </button>
+              </>
+            ) : (
+              <>
+                {!error && (
+                  <p className="help">After this, WeMailIt does not ask again for 8 hours.</p>
+                )}
+                {otherWays}
+              </>
+            )}
+          </div>
+          <div className="acts">
+            <button type="button" className="btn btn-secondary" onClick={onCancel}>
+              Cancel
+            </button>
+            {!waiting && (
+              <button type="submit" className="btn btn-primary" disabled={busy} data-autofocus>
+                {error ? "Sign In Again" : `Continue To ${providerName}`}
+              </button>
+            )}
+          </div>
+        </form>
       ) : mode === "key" ? (
         <div>
           <div className="dlg-body">
@@ -302,23 +446,7 @@ export function ConfirmDialog({
                 Follow your browser’s window.
               </p>
             )}
-            {others.length > 0 && (
-              <div className="pk-links">
-                {others.map((o) => (
-                  <button
-                    key={o.to}
-                    type="button"
-                    className="link-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      switchTo(o.to);
-                    }}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            {otherWays}
           </div>
           <div className="acts">
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
@@ -376,22 +504,7 @@ export function ConfirmDialog({
                 <ErrorLine id={`${id}-err`} message={error} />
               </div>
             )}
-            {others.length > 0 && (
-              <div className="pk-links">
-                {others.map((o) => (
-                  <button
-                    key={o.to}
-                    type="button"
-                    className="link-btn"
-                    onClick={() => {
-                      switchTo(o.to);
-                    }}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            {otherWays}
           </div>
           <div className="acts">
             <button type="button" className="btn btn-secondary" onClick={onCancel}>

@@ -2,6 +2,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App, type AppProps } from "./App.tsx";
+import { ConfirmedPage } from "./twostep/ConfirmedPage.tsx";
+import { CONFIRMED_PATH } from "./twostep/providerWindow.ts";
 import { applyPreferences, loadPreferences } from "./preferences/preferences.ts";
 import { setUpServiceWorker } from "./pwa/serviceWorker.ts";
 import "./styles/global.css";
@@ -18,7 +20,11 @@ const container = root;
 function render(props: AppProps) {
   createRoot(container).render(
     <StrictMode>
-      <App {...props} />
+      {window.location.pathname === CONFIRMED_PATH ? (
+        <ConfirmedPage search={window.location.search} />
+      ) : (
+        <App {...props} />
+      )}
     </StrictMode>,
   );
 }

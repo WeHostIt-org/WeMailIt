@@ -10,7 +10,7 @@
 //!   number is given, as for keys.
 //! - `POST /admin/people/{userId}/password-link` (administrators; also the
 //!   recovery sign-in, then marked `fromRecoverySignIn` in the audit log): needs
-//!   a fresh Confirm It Is You (5 minutes). In one write transaction: the actor
+//!   a fresh Confirm It Is You. In one write transaction: the actor
 //!   is still an administrator who can sign in; the person exists; is not the
 //!   actor (D10); has a WeMailIt password (D9); is not blocked (D9); from a
 //!   recovery session, is not an administrator (security review H1); the actor

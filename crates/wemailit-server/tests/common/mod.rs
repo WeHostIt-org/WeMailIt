@@ -138,6 +138,15 @@ impl TempDir {
         wemailit_sql::testing::off_runtime(|| f(&self.db.connect().expect("test database")))
     }
 
+    /// Everyone signed in, and confirmed it is them, over 8 hours ago: what still
+    /// asks "Confirm It Is You" asks now.
+    pub fn signed_in_long_ago(&self) {
+        self.sql(|c| {
+            c.batch("UPDATE sessions SET confirmed_until = 0, code_confirmed_until = 0")
+                .unwrap();
+        });
+    }
+
     /// Runs `f` on a connection of its own to this server's mail store schema.
     pub fn mail_sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
         wemailit_sql::testing::off_runtime(|| f(&self.mail_db.connect().expect("test database")))
@@ -482,6 +491,11 @@ impl Res {
 }
 
 impl TestServer {
+    /// See [`TempDir::signed_in_long_ago`].
+    pub fn signed_in_long_ago(&self) {
+        self.dir.signed_in_long_ago();
+    }
+
     pub fn builder() -> Builder {
         Builder {
             secure: true,

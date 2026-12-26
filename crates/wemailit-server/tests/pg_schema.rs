@@ -30,10 +30,10 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
     assert_eq!(
-        migrations, 12,
+        migrations, 13,
         "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, passkeys, \
          administrator password links, single sign-on administrators, Link To Me, mail for single \
-          sign-on people, the single sign-on users group, and shared mailboxes"
+          sign-on people, the single sign-on users group, shared mailboxes, and fewer confirmations"
     );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
@@ -45,8 +45,8 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 42,
-        "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, 1 of Link Mailbox, \
+        tables, 41,
+        "24 baseline tables, 3 of People And Devices, 3 of Mailcow control, 1 of Link Mailbox, \
          1 of Tags, 2 of passkeys (passkeys, passkey_people), 1 of password links \
          (account_password_links), 1 of Link To Me, 2 of mail at single sign-on, 2 of \
          shared mailboxes, and schema_version"
@@ -93,6 +93,109 @@ fn an_empty_schema_is_not_in_use_and_is_not_opened_by_the_command() {
         ),
         0
     );
+}
+
+/// C2: the rule nobody saved after First Time Setup becomes Optional with the
+/// update, with an audit entry; a rule an administrator saved stays.
+#[test]
+fn the_two_step_rule_becomes_optional_unless_somebody_saved_it() {
+    const STRICT: &str = r#"{"enabled":true,"twoStepPolicy":"administrators_only"}"#;
+    let everyone = STRICT.replace("administrators_only", "everyone");
+    let cases = [
+        ("pgoptional", STRICT, None, "optional"),
+        ("pgoptdefault", r#"{"enabled":true}"#, None, "optional"),
+        ("pgopteveryone", everyone.as_str(), None, "everyone"),
+        // An entry of a save may be gone with the old part of the log.
+        ("pgoptpruned", STRICT, None, "administrators_only"),
+        ("pgoptsettings", STRICT, None, "administrators_only"),
+        (
+            "pgoptsaved",
+            STRICT,
+            Some(("settings.two_step.updated", "{}")),
+            "administrators_only",
+        ),
+        (
+            "pgoptsignin",
+            STRICT,
+            Some((
+                "settings.sign_in.updated",
+                r#"{"twoStepPolicyChanged":true}"#,
+            )),
+            "administrators_only",
+        ),
+    ];
+    for (label, settings, saved, after) in cases {
+        let Some(t) = TestDb::or_skip(label) else {
+            return;
+        };
+        let c = t.connect().expect("connect");
+        c.batch(
+            "CREATE TABLE schema_version (version INT PRIMARY KEY, applied_at BIGINT NOT NULL)",
+        )
+        .unwrap();
+        let before = wemailit_server::store_pg_schema::PG_MIGRATIONS.len() - 1;
+        for (i, parts) in wemailit_server::store_pg_schema::PG_MIGRATIONS[..before]
+            .iter()
+            .enumerate()
+        {
+            let tx = c.write().unwrap();
+            wemailit_sql::apply_migration(&tx, parts, i64::try_from(i + 1).unwrap(), 1).unwrap();
+            tx.commit().unwrap();
+        }
+        c.execute(
+            "INSERT INTO sign_in_methods (method, settings, updated_at)
+             VALUES ('local_accounts', ?1, 1)",
+            wemailit_sql::params![settings],
+        )
+        .unwrap();
+        // The log reaches back to First Time Setup, except where it was pruned.
+        if label != "pgoptpruned" {
+            c.execute(
+                "INSERT INTO audit_log (at, actor, action, details)
+                 VALUES (1, 'setup', 'setup.completed', '{}')",
+                [],
+            )
+            .unwrap();
+        }
+        if label == "pgoptsettings" {
+            c.execute("UPDATE two_step_settings SET updated_at = 5", [])
+                .unwrap();
+        }
+        if let Some((action, details)) = saved {
+            c.execute(
+                "INSERT INTO audit_log (at, actor, action, details) VALUES (1, 'x', ?1, ?2)",
+                wemailit_sql::params![action, details],
+            )
+            .unwrap();
+        }
+        drop(Db::open(&t.config()).expect("the update"));
+        let policy: String = c
+            .query_row(
+                "SELECT settings::jsonb ->> 'twoStepPolicy' FROM sign_in_methods
+                 WHERE method = 'local_accounts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(policy, after, "{label}");
+        let changed = i64::from(after == "optional");
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM audit_log WHERE details LIKE '%\"byUpdate\":true%'"
+            ),
+            changed,
+            "{label}"
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM two_step_settings WHERE made_optional_at IS NOT NULL"
+            ),
+            changed,
+            "{label}"
+        );
+    }
 }
 
 /// Four servers starting at once on one empty schema: one migrates, the others

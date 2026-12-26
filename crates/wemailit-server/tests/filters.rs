@@ -777,6 +777,7 @@ async fn a_new_filter_host_is_handled_like_a_repointed_mail_server() {
             .status,
         StatusCode::OK
     );
+    s.signed_in_long_ago();
     let r = admin
         .put(
             "/api/v1/admin/settings/mail-server",

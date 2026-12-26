@@ -1500,8 +1500,7 @@ pub async fn remove_provider(
 /// Remove one person's link to a provider. They are kept (with their mail,
 /// contacts and settings) and show as not linked, so they can be allowed to
 /// re-link later; their single sign-on sessions and pending sign-ins through
-/// this provider end now. Needs a fresh "Confirm It Is You". Recorded as
-/// `sso.link_removed`.
+/// this provider end now. Recorded as `sso.link_removed`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
@@ -1514,7 +1513,7 @@ pub async fn remove_provider(
     responses(
         (status = 200, description = "Removed; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
         (status = 409, description = "`conflict`: this person is not linked to this provider, it is your own link, or, as an administrator through a provider's group, that of an administrator who is not", body = ApiError),
     )
@@ -1529,7 +1528,6 @@ pub async fn remove_link(
     // (security review H1): refused to the recovery sign-in.
     super::admin::refuse_from_recovery(&current, "single sign-on links")?;
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let st = state.clone();
     let view = state
@@ -1656,8 +1654,7 @@ fn person_to_add(body: &AddPersonInput) -> Result<(String, String), Vec<FieldErr
 /// claim, marked verified (`email_verified: true`) unless the provider's "require
 /// verified email" is off. That sign-in creates their account (never an administrator) and links it. Nobody is created before.
 /// Refused when someone already has the address or it was already added for
-/// this provider (`422`). Needs a fresh "Confirm It Is You"; refused from the
-/// recovery sign-in. Recorded as `sso.person_added`.
+/// this provider (`422`). Refused from the recovery sign-in. Recorded as `sso.person_added`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/invitations",
@@ -1669,7 +1666,7 @@ fn person_to_add(body: &AddPersonInput) -> Result<(String, String), Vec<FieldErr
         (status = 200, description = "Added; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
         (status = 409, description = "`conflict`: the provider creates accounts automatically", body = ApiError),
         (status = 422, description = "`validation_failed` (`name`, `email`)", body = ApiError),
@@ -1684,7 +1681,6 @@ pub async fn add_person(
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let now = state.clock().now();
     super::admin::refuse_from_recovery(&current, "who may sign in with single sign-on")?;
-    super::account::require_proof(&current, now)?;
     let public_id = super::admin::new_public_id()?;
     let ip = ip.to_string();
     let st = state.clone();

@@ -300,11 +300,10 @@ describe("administration: single sign-on", () => {
     expect(screen.queryByRole("button", { name: "Add Person" })).toBeNull();
   });
 
-  it("removes one person's link after Confirm It Is You", async () => {
+  it("removes one person's link after a question", async () => {
     const { fake } = await openSingleSignOn({ people: "mixed" });
     const path = `/admin/single-sign-on/providers/${PROVIDER}/people/`;
     fireEvent.click(screen.getByRole("button", { name: "Remove Link For Lee Chen" }));
-    await confirmWithPassword();
     const dialog = await screen.findByRole("dialog", { name: "Remove The Link For Lee Chen?" });
     expect(within(dialog).getByText(/Lee can no longer sign in with Example SSO/)).toBeVisible();
     expect(within(dialog).getByText("Their single sign-on sessions end now.")).toBeVisible();
@@ -335,7 +334,6 @@ describe("administration: single sign-on", () => {
   it("removes no link when the Remove Link dialog is cancelled", async () => {
     const { fake } = await openSingleSignOn({ people: "mixed" });
     fireEvent.click(screen.getByRole("button", { name: "Remove Link For Lee Chen" }));
-    await confirmWithPassword();
     const dialog = await screen.findByRole("dialog", { name: "Remove The Link For Lee Chen?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
@@ -357,7 +355,6 @@ describe("administration: single sign-on", () => {
     expect(within(people()).getByText("Added · Not Signed In Yet")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Add Person" }));
-    await confirmWithPassword();
     const dialog = await screen.findByRole("dialog", { name: "Add A Person For Example SSO" });
     const name = within(dialog).getByLabelText("Name");
     await waitFor(() => {
@@ -470,7 +467,6 @@ describe("administration: single sign-on", () => {
     });
     const name = "Keep Mailbox Disconnected For Lee Chen";
     fireEvent.click(within(row("Lee Chen")).getByRole("button", { name }));
-    await confirmWithPassword();
     const dialog = await screen.findByRole("dialog", {
       name: "Keep lee.chen@example.test Disconnected?",
     });

@@ -64,7 +64,9 @@ use utoipa::ToSchema;
 use wemailit_sql::Conn as Connection;
 use zeroize::Zeroizing;
 
-use super::auth::{session_cookie, start_session, SessionMethod, SessionResponse, SessionStart};
+use super::auth::{
+    session_cookie, start_session, SessionMethod, SessionProof, SessionResponse, SessionStart,
+};
 use super::error::{ApiError, ApiResult, AppError};
 use super::extract::{
     clear_cookie, cookie, csrf_header, set_cookie, ApiJson, ClientIp, CookieSpec,
@@ -331,6 +333,8 @@ pub struct FirstStepDone {
     passkey_id: Option<i64>,
     /// The relying party id of this server, when passkeys can work here.
     rp_id: Option<String>,
+    /// For single sign-on: when the provider says the person signed in there.
+    provider_auth_at: Option<i64>,
 }
 
 impl FirstStepDone {
@@ -348,6 +352,13 @@ impl FirstStepDone {
     #[must_use]
     pub fn with_relink(mut self, relink: Option<store::PendingRelink>) -> Self {
         self.relink = relink;
+        self
+    }
+
+    /// When the provider says the person signed in there (single sign-on).
+    #[must_use]
+    pub fn with_provider_auth_at(mut self, at: Option<i64>) -> Self {
+        self.provider_auth_at = at;
         self
     }
 
@@ -375,6 +386,7 @@ impl FirstStepDone {
             trusted: cookie(headers, trusted_cookie(state).name).map(|t| hash_token(&t)),
             relink: None,
             passkey_id: None,
+            provider_auth_at: None,
             rp_id: super::passkeys::relying_party(state).map(|rp| rp.id),
         }
     }
@@ -655,6 +667,9 @@ pub fn open_after_first_step(
                         .passkey_id
                         .map(|_| store::passkeys::first_step::PASSKEY),
                     passkey_id: first.passkey_id,
+                    proof: SessionProof::SignIn {
+                        provider_auth_at: first.provider_auth_at,
+                    },
                 },
                 now,
             )?;
@@ -1199,6 +1214,27 @@ pub(super) struct Completed {
     trusted: Option<Zeroizing<String>>,
 }
 
+/// How far a session is "Confirm It Is You" after its second step. A second step
+/// set up in that very sign-in after a mailbox password proves no more than the
+/// password, which does not stand for somebody who has a WeMailIt password.
+fn proof_after_second_step(
+    conn: &wemailit_sql::Conn,
+    p: &PendingSignIn,
+) -> anyhow::Result<SessionProof> {
+    Ok(
+        if p.required_for.is_some()
+            && p.method == store::SESSION_METHOD_MAILBOX
+            && store::password_facts(conn, p.user.id)?.0.is_some()
+        {
+            SessionProof::Keep(0)
+        } else {
+            SessionProof::SignIn {
+                provider_auth_at: None,
+            }
+        },
+    )
+}
+
 /// Turns the pending sign-in into a session (inside the caller's transaction).
 /// Exactly one request can do it: the pending sign-in is deleted first. A
 /// Mailbox Login sign-in fails (`401`) if the server that checks Mailbox Login
@@ -1251,6 +1287,7 @@ pub(super) fn complete_in(
     if let Some(old) = replaces {
         store::delete_session(conn, old)?;
     }
+    let proof = proof_after_second_step(conn, p)?;
     let (token, body) = start_session(
         conn,
         keys,
@@ -1265,6 +1302,7 @@ pub(super) fn complete_in(
             replaces: None,
             first_step: Some(&p.first_step),
             passkey_id: p.passkey_id,
+            proof,
         },
         now,
     )?;

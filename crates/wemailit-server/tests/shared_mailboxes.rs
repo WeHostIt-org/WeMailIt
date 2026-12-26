@@ -364,16 +364,27 @@ async fn nobody_else_learns_of_it_or_adds_it() {
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
     let mut fresh = rig.admin().await;
+    rig.s.signed_in_long_ago();
     for (path, body) in [
         (ADMIN.to_owned(), json!({ "address": PRIYA })),
         (
             format!("{ADMIN}/{SHARED}/people"),
             json!({ "add": [rig.id(LEE)] }),
         ),
-        (format!("{ADMIN}/{SHARED}/stop"), json!({})),
     ] {
         let r = fresh.post(&path, &body).await;
         assert_eq!(r.code(), "confirm_required", "{path}: {}", r.body);
+    }
+    // Taking somebody off, and Stop Sharing, only take access away.
+    for (path, body) in [
+        (
+            format!("{ADMIN}/{SHARED}/people"),
+            json!({ "remove": [rig.id(LEE)] }),
+        ),
+        (format!("{ADMIN}/{SHARED}/stop"), json!({})),
+    ] {
+        let r = fresh.post(&path, &body).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
     }
     assert_eq!(rig.asked(), 0);
 }

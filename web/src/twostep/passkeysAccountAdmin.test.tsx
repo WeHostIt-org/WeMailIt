@@ -332,7 +332,6 @@ describe("view 6: the administrator", () => {
     expect(within(dialog).getByLabelText(/Reason/)).toHaveAttribute("maxlength", "200");
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Phone lost" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
-    await confirmWithPassword();
     await waitFor(() => {
       expect(within(panel).getByText("Removed")).toBeInTheDocument();
     });
@@ -353,7 +352,6 @@ describe("view 6: the administrator", () => {
     );
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
-    await confirmWithPassword();
     await waitFor(() => {
       expect(within(panel).getByText("Removed")).toBeInTheDocument();
     });
@@ -394,7 +392,7 @@ describe("view 6: the administrator", () => {
       expect(panel).not.toHaveTextContent(code);
   });
 
-  it("keeps the reason and shows the answer when Confirm It Is You was open (L6, L12)", async () => {
+  it("shows the answer when the key is already gone (L6, L12)", async () => {
     const fake = await openPage("Administration", {}, (f) => {
       seedKey(f, authenticator, FAKE_USER.email, { name: "Pixel 8" });
     });
@@ -403,19 +401,11 @@ describe("view 6: the administrator", () => {
     fireEvent.click(
       await within(panel).findByRole("button", { name: `Remove Pixel 8 for ${FAKE_USER.name}` }),
     );
-    let dialog = await screen.findByRole("alertdialog");
+    const dialog = await screen.findByRole("alertdialog");
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Phone lost" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
-    // Cancelling the proof brings the same dialog back with the reason typed.
-    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByLabelText(/Reason/)).toHaveValue("Phone lost");
     // Someone else removes the key meanwhile: the answer is shown in the dialog.
     for (const k of fake.passkeyState.keys) fake.passkeyState.markRemoved(k, ADMIN, "Gone");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
-    await confirmWithPassword();
     expect(
       await within(await screen.findByRole("alertdialog")).findByText(
         "This key was already removed. Close this and look again.",
@@ -444,7 +434,6 @@ describe("view 6: the administrator", () => {
         }),
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
-    await confirmWithPassword();
     const busy = await screen.findByRole("alertdialog");
     await waitFor(() => {
       expect(within(busy).getByRole("button", { name: "Cancel" })).toBeDisabled();

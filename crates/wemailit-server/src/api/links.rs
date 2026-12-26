@@ -13,7 +13,7 @@
 //!    session is refused (`403`). This is what makes linking safe for an
 //!    administrator (decision 3): Mailbox Login stays refused for
 //!    administrators, so whoever controls the mail server still cannot become
-//!    one. A fresh Confirm It Is You is needed (`403 confirm_required`).
+//!    one. The mailbox password in the request is the proof.
 //! 2. At most 20 requests in 15 minutes per person (`429`).
 //! 3. A Mail Server must be configured (`409`); the address must be valid and
 //!    in Mailbox Login's allowed domains when the administrator listed some
@@ -41,8 +41,8 @@
 //! same rules for a shown mailbox; recorded as `mail.password_replaced`.
 //!
 //! `POST /account/mailbox/{accountId}/unlink` (a standard session of the
-//! person whose own mail scope reaches the account at the Mail Server, after a
-//! fresh Confirm It Is You; any other account answers `404`) removes the
+//! person whose own mail scope reaches the account at the Mail Server; any
+//! other account answers `404`) removes the
 //! stored passwords and marks the account unlinked: it is
 //! hidden from every session, every mail route and the background sync, and
 //! its downloaded mail is kept (nothing is deleted on the mail server or in
@@ -767,7 +767,7 @@ pub async fn get_mailbox(
     responses(
         (status = 200, description = "Linked; the password is stored encrypted", body = LinkMailboxResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: this session was not signed in with the WeMailIt password; `confirm_required`; `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`", body = ApiError),
         (status = 409, description = "`conflict`: no Mail Server, a mailbox is already linked, the address is another person's WeMailIt address, or another window is changing the mailbox", body = ApiError),
         (status = 422, description = "`validation_failed` (`email`: `invalid`, `domain_not_allowed`, `not_own_address`; `password`: `required`) or `mail_authentication_failed` (wrong password)", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -783,8 +783,7 @@ pub async fn link_mailbox(
     ApiJson(body): ApiJson<LinkMailboxRequest>,
 ) -> ApiResult<Json<LinkMailboxResponse>> {
     require_password_session(&current, "Link your mailbox")?;
-    // Security review L2: a borrowed session must not add a mailbox.
-    super::account::require_proof(&current, state.clock().now())?;
+    // No "Confirm It Is You": the mailbox's password is asked and checked.
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
     let owner = mail::owner_of(&user.public_id)?;
@@ -1158,7 +1157,7 @@ pub async fn replace_password(
     responses(
         (status = 204, description = "Unlinked"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session; `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: not a shown mailbox of yours at the Mail Server that this session reaches", body = ApiError),
         (status = 409, description = "`conflict`: another window is changing the mailbox", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -1179,9 +1178,6 @@ pub async fn unlink_mailbox(
     // Server: a Mailbox Login session checked by another server, or any
     // session, never reaches the person's other accounts.
     let (account, _) = own_shown_account(&state, &current, &owner, &account_id).await?;
-    // Security review L1: a fresh Confirm It Is You (after the scope check, so
-    // an account outside this session's scope is `404` either way).
-    super::account::require_proof(&current, state.clock().now())?;
     // The background sync of the person stops first: nothing uses the
     // password while it is removed.
     state.stop_background_sync_of(&user.public_id);
@@ -1438,7 +1434,7 @@ pub async fn sso_link(
         ));
     }
     check_link_proof(&state, &user, ip, body, now).await?;
-    let link = crate::oidc::SelfLink {
+    let link = crate::oidc::Starter {
         user_id: user.id,
         session: current.token_hash,
     };

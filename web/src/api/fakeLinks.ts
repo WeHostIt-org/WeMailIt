@@ -169,7 +169,6 @@ export class FakeLinks {
   private link(caller: LinksCaller, input: Record<string, unknown>): LinksAnswer {
     const refused = this.passwordSession(caller, "Link your mailbox");
     if (refused) return refused;
-    if (!caller.proofFresh) return this.confirmRequired();
     if (!this.mailServer)
       return err(
         409,
@@ -251,7 +250,6 @@ export class FakeLinks {
     if (caller.recovery) return err(403, "forbidden", "This sign-in cannot change your own links.");
     const mailbox = this.own(caller, id);
     if (!mailbox) return err(404, "not_found", "Not found.");
-    if (!caller.proofFresh) return this.confirmRequired();
     Object.assign(mailbox, { hidden: true, passwordSaved: false });
     this.audit.push({ actor: caller.email, action: "mail.mailbox_unlinked" });
     return { status: 204 };

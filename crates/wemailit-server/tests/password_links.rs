@@ -207,7 +207,7 @@ async fn a_link_sets_a_new_password_once_and_does_not_sign_in() {
     assert_eq!(st["recovery"], false);
 
     // Without a fresh proof: nothing is made.
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
     let r = a.post(&link_path(USER_EMAIL), &json!({})).await;
     assert_eq!(r.code(), "confirm_required", "{}", r.body);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM account_password_links"), 0);
@@ -600,7 +600,7 @@ async fn expiry_withdraw_new_link_block_and_own_change_stop_a_link() {
 
     // Withdraw Link (no proof needed); a second withdraw has nothing to stop.
     let t = make_token(&mut a, USER_EMAIL, &json!({ "stopCurrentPassword": false })).await;
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
     let w = format!("{}/withdraw", link_path(USER_EMAIL));
     let r = a.send(Method::POST, &w, None, &[]).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
@@ -813,7 +813,7 @@ async fn the_recovery_sign_in_can_make_and_withdraw_links() {
     assert_eq!(check(&mut p, &token).await.status, StatusCode::OK);
     // Security review M1: from the recovery sign-in Withdraw needs a fresh
     // proof too (a normal session does not, D13).
-    s.clock.advance(6 * 60);
+    s.signed_in_long_ago();
     let w = format!("{}/withdraw", link_path(USER_EMAIL));
     let r = r_client.send(Method::POST, &w, None, &[]).await;
     assert_eq!(r.code(), "confirm_required", "{}", r.body);

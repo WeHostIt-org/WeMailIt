@@ -21,7 +21,6 @@ import type {
   MailcowStatus,
   OrphanMailbox,
   PeoplePage as PeopleData,
-  PeopleResult,
   PersonPanel,
   PersonSession,
   PersonSummary,
@@ -72,18 +71,6 @@ const SESSION_METHOD: Record<PersonSession["method"], string> = {
 
 export function Tag({ tag }: { tag: TagText }) {
   return <span className={tag.tone ? `tag tag-${tag.tone}` : "tag"}>{tag.text}</span>;
-}
-
-/** Runs `fn`; when the server asks for a fresh proof, asks "Confirm It Is You" and retries. */
-function useLazyProof(proofRun: <T>(action: string, fn: () => Promise<T>) => Promise<T | null>) {
-  return useCallback(
-    async <T,>(action: string, fn: () => Promise<PeopleResult<T>>) => {
-      const first = await fn();
-      if (first.kind !== "confirmRequired") return first;
-      return proofRun(action, fn);
-    },
-    [proofRun],
-  );
 }
 
 /** Focus to move once an answer arrived: the element whose `attr` is `value`. */
@@ -224,12 +211,12 @@ export function PeoplePage({
   const [pending, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const proof = useProof(account);
-  const lazy = useLazyProof(proof.run);
   /** The open person's WeMailIt password state (Reset WeMailIt Password), when read. */
   const [pwStatus, setPwStatus] = useState<PasswordLinkStatus | null>(null);
   const [pwRevision, setPwRevision] = useState(0);
   const passwordReset = usePasswordReset({
     run: proof.run,
+    ready: proof.ready,
     proofOpen: proof.asking,
     toast,
     nowMs: now,
@@ -491,7 +478,7 @@ export function PeoplePage({
     setActionError(null);
     setPending(true);
     try {
-      const result = await lazy(
+      const result = await proof.run(
         block ? `block ${who.name} in Mailcow` : `allow ${who.name} in Mailcow`,
         () => (block ? client.mailcowBlock(who.id) : client.mailcowAllow(who.id)),
       );
@@ -591,14 +578,10 @@ export function PeoplePage({
     setActionError(null);
     setPending(true);
     try {
-      let r = await passwordLinks.withdraw(personId);
-      if (r.kind === "confirmRequired") {
-        const again = await proof.run(`withdraw ${name}'s password link`, () =>
-          passwordLinks.withdraw(personId),
-        );
-        if (again === null) return;
-        r = again;
-      }
+      const r = await proof.run(`withdraw ${name}'s password link`, () =>
+        passwordLinks.withdraw(personId),
+      );
+      if (r === null) return;
       if (r.kind === "ok") {
         toast(`Password link for ${name} withdrawn. It no longer works.`);
       } else if (r.kind === "failed") {
@@ -1002,7 +985,7 @@ export function PeoplePage({
           noMailbox={noMailbox(blockTarget.detail)}
           block={(signIn, inMailcow) => {
             const p = blockTarget.detail.person;
-            return lazy(`block ${p.name}`, () => client.block(p.id, signIn, inMailcow));
+            return proof.run(`block ${p.name}`, () => client.block(p.id, signIn, inMailcow));
           }}
           onCancel={() => {
             setDialog(null);
@@ -1017,7 +1000,7 @@ export function PeoplePage({
           mailcowBlocked={unblockTarget.detail.mailcowSignIn === "blocked"}
           unblock={() => {
             const p = unblockTarget.detail.person;
-            return lazy(`unblock ${p.name}`, () => client.unblock(p.id));
+            return proof.run(`unblock ${p.name}`, () => client.unblock(p.id));
           }}
           onCancel={() => {
             setDialog(null);

@@ -46,14 +46,14 @@ export interface Section {
   revision: number;
   nowMs: number;
   /**
-   * Runs a change: asks Confirm It Is You when this session has not confirmed yet (or the
-   * server says so), then runs `fn`. null when the person cancelled.
+   * Runs a change; when the server wants Confirm It Is You, asks and runs it again. null
+   * when the person cancelled.
    */
   change: <T>(
     action: string,
     fn: () => Promise<MailcowResult<T>>,
   ) => Promise<MailcowResult<T> | null>;
-  /** As `change`, but asks Confirm It Is You every time (Link To Me uses it up). */
+  /** As `change`, but asks before `fn` starts, when it will be needed (Link To Me). */
   changeAsking: <T>(
     action: string,
     fn: () => Promise<MailcowResult<T>>,

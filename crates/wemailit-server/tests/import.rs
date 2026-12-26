@@ -554,12 +554,33 @@ fn sqlite_rows(conn: &Connection, table: &Table) -> Rows {
     out
 }
 
+/// A column of the old file that a later migration drops, after the import.
+const DROPPED: (&str, &str) = ("two_step_settings", "ask_after_single_sign_on");
+
+/// The rows as imported. The later migrations run right after it: the entry
+/// migration 13 adds to the audit log is left out, and a dropped column reads
+/// as null.
 fn pg_rows(conn: &wemailit_sql::Conn, table: &Table) -> Rows {
-    let cols: Vec<&str> = table.columns.iter().map(|c| c.name).collect();
+    let cols: Vec<&str> = table
+        .columns
+        .iter()
+        .map(|c| {
+            if (table.name, c.name) == DROPPED {
+                "NULL::bigint"
+            } else {
+                c.name
+            }
+        })
+        .collect();
     let sql = format!(
-        "SELECT {} FROM {} ORDER BY {}",
+        "SELECT {} FROM {} {} ORDER BY {}",
         cols.join(", "),
         table.name,
+        if table.name == "audit_log" {
+            "WHERE actor <> 'server update'"
+        } else {
+            ""
+        },
         key_order(table, false)
     );
     conn.query_map(&sql, (), |r| {
@@ -590,6 +611,20 @@ fn expected_rows(fixture_dir: &Path) -> Vec<Rows> {
 /// Compares every table, leaving out `skip` columns (table, column).
 fn assert_same(expected: &[Rows], dir: &TempDir, skip: &[(&str, &str)]) {
     let actual: Vec<Rows> = dir.sql(|c| TABLES.iter().map(|t| pg_rows(c, t)).collect());
+    // Migration 13 changed the two-step rule of a server that never saved it.
+    let made_optional: bool = dir.sql(|c| {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM two_step_settings WHERE made_optional_at IS NOT NULL)",
+            (),
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let mut skip = skip.to_vec();
+    skip.push(DROPPED);
+    if made_optional {
+        skip.push(("sign_in_methods", "settings"));
+    }
     for ((table, want), got) in TABLES.iter().zip(expected).zip(&actual) {
         assert_eq!(want.len(), got.len(), "row count of {}", table.name);
         let strip = |rows: &Rows| -> Rows {
@@ -911,6 +946,8 @@ fn every_row_of_the_latest_schema_arrives_identical() {
 
     // Sequences: past the largest id, past the AUTOINCREMENT mark, past the rowids.
     assert_eq!(sequence_last(&dir, "users", "id"), Some(9_000_000));
+    // The two-step rule stays: this log has no First Time Setup entry, so
+    // migration 13 adds none of its own.
     assert_eq!(sequence_last(&dir, "audit_log", "id"), Some(1000));
     assert_eq!(sequence_last(&dir, "sessions", "seq"), Some(77));
     assert_eq!(sequence_last(&dir, "pending_sign_ins", "seq"), Some(12));
@@ -2263,8 +2300,12 @@ fn a_hot_rollback_journal_is_rolled_back_on_the_copy() {
     };
     assert!(renamed);
     let rows: i64 = dir.sql(|c| {
-        c.query_row("SELECT count(*) FROM audit_log", (), |r| r.get(0))
-            .unwrap()
+        c.query_row(
+            "SELECT count(*) FROM audit_log WHERE actor <> 'server update'",
+            (),
+            |r| r.get(0),
+        )
+        .unwrap()
     });
     assert_eq!(rows, committed, "the half-done change did not arrive");
     assert_same(&expected, &dir, &[]);

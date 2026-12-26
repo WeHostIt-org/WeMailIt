@@ -1705,7 +1705,9 @@ describe("contract with api/openapi.json", () => {
       buildCompleteRequest({ ...bad, admin: { ...bad.admin, password: "short" } }, "light"),
     );
     // The administrator is required to set up two-step verification: 202, a pending sign-in.
-    const result = await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    const state = fullState();
+    const strict = { ...state, local: { ...state.local, twoStep: "administrators_only" as const } };
+    const result = await setup.complete(buildCompleteRequest(strict, "dark"));
     expect(result).toMatchObject({
       kind: "twoStep",
       pending: { stage: "set_up", requiredFor: "administrators", kind: "standard" },
@@ -2014,11 +2016,8 @@ describe("contract with api/openapi.json", () => {
     expect(before.sessions.length).toBeGreaterThan(2);
     // A WeMailIt session signs out others without a proof.
     const others = before.sessions.filter((s) => !s.current);
-    expect(await account.signOutSession(others[0]?.id ?? "")).toEqual({ kind: "ok" });
-    expect(await account.signOutOtherSessions()).toEqual({
-      kind: "ok",
-      signedOut: others.length - 1,
-    });
+    await account.signOutSession(others[0]?.id ?? "");
+    expect(await account.signOutOtherSessions()).toBe(others.length - 1);
     // Without a fresh proof: 403 confirm_required.
     expect(await account.startSetup()).toEqual({ kind: "confirmRequired" });
     expect(await account.confirm({ password: "wrong password" })).toEqual({ kind: "incorrect" });
@@ -2028,7 +2027,10 @@ describe("contract with api/openapi.json", () => {
     const on = await account.confirmSetup(fake.codeFor(email, { setup: true }));
     expect(on).toMatchObject({ kind: "ok" });
     if (on.kind === "ok") expect(on.recoveryCodes).toHaveLength(10);
-    // Replacing the app keeps the codes.
+    // Replacing the app needs a code typed just now, and keeps the recovery codes.
+    expect(await account.startSetup()).toEqual({ kind: "confirmRequired", code: true });
+    fake.now += 30;
+    expect(await account.confirm({ code: fake.codeFor(email) })).toMatchObject({ kind: "ok" });
     expect(await account.startSetup()).toMatchObject({ kind: "ok" });
     fake.now += 30;
     expect(await account.confirmSetup(fake.codeFor(email, { setup: true }))).toEqual({
@@ -2043,7 +2045,7 @@ describe("contract with api/openapi.json", () => {
     // With two-step verification on, only a code (or a recovery code) confirms.
     expect((await account.security()).confirm.kind).toBe("code");
     fake.now += 400;
-    expect(await account.disable()).toEqual({ kind: "confirmRequired" });
+    expect(await account.disable()).toEqual({ kind: "confirmRequired", code: true });
     expect(await account.confirm({ password: FAKE_ADMIN.password })).toEqual({
       kind: "incorrect",
     });
@@ -2094,10 +2096,13 @@ describe("contract with api/openapi.json", () => {
     const settings = {
       policy: "everyone" as const,
       askAfterMailboxLogin: true,
-      askAfterSingleSignOn: false,
       allowTrustedBrowsers: false,
     };
-    expect(await admin.saveTwoStep(settings)).toEqual({ kind: "confirmRequired" });
+    // Making it stricter needs no proof; making it looser does.
+    expect(await admin.saveTwoStep(settings)).toMatchObject({ kind: "ok" });
+    expect(await admin.saveTwoStep({ ...settings, policy: "optional" })).toEqual({
+      kind: "confirmRequired",
+    });
     expect(await admin.resetTwoStep(other?.id ?? "", null)).toEqual({ kind: "confirmRequired" });
     // Two-step verification is on for the administrator: a code confirms.
     expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
@@ -2298,11 +2303,6 @@ describe("contract with api/openapi.json", () => {
       kind: "ok",
       value: { result: "linked" },
     });
-    // The confirmation is used up: the next link needs its own.
-    expect(await mailcow.linkToMe("person@example.test", true)).toEqual({
-      kind: "confirmRequired",
-    });
-    await account.confirm({ password: FAKE_ADMIN.password });
     expect(await mailcow.linkToMe("person@example.test", false)).toMatchObject({
       kind: "failed",
       failure: { code: "validation_failed", fields: [{ field: "allowed" }] },
@@ -2421,7 +2421,7 @@ describe("contract with api/openapi.json", () => {
     "administration: people, Mailcow %s never stops the WeMailIt block",
     async (state, failure) => {
       const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
-      fake.confirmMailcowForSession();
+      fake.confirmSession();
       fake.peopleState.mailcow = state;
       const { people } = fake;
       await fake.auth.getSession();
@@ -2440,23 +2440,9 @@ describe("contract with api/openapi.json", () => {
     },
   );
 
-  it("administration: people, Block Person without the Mailcow confirmation", async () => {
-    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
-    const { people } = fake;
-    await fake.auth.getSession();
-    const page = await people.people();
-    const uid = page.people.find((p) => p.email === FAKE_USER.email)?.id ?? "";
-    expect(await people.block(uid, false, true)).toEqual({ kind: "confirmRequired" });
-    expect(await people.block(uid, true, true)).toMatchObject({
-      kind: "ok",
-      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "confirm_required" },
-    });
-    expect(fake.peopleState.mailcowCalls).toEqual([]);
-  });
-
   it("administration: people, a mixed-case Mailcow mailbox is the person's", async () => {
     const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
-    fake.confirmMailcowForSession();
+    fake.confirmSession();
     fake.mailcowServer.ensureMailbox("Mixed.Case@example.test", "Mixed Case");
     const { people } = fake;
     await fake.auth.getSession();
@@ -2492,8 +2478,6 @@ describe("contract with api/openapi.json", () => {
     const uid = user?.id ?? "";
     expect(await people.person(uid)).toMatchObject({ kind: "ok" });
     expect(await people.person("no-such-person")).toEqual({ kind: "notFound" });
-    // Two-step verification is on for the administrator: Block needs a fresh proof.
-    expect(await people.block(uid, true, true)).toEqual({ kind: "confirmRequired" });
     expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
       kind: "ok",
     });
@@ -2579,10 +2563,6 @@ describe("contract with api/openapi.json", () => {
     await fake.auth.getSession();
     const before = await people.mailbox();
     expect(before).toMatchObject({ address: FAKE_ADMIN.email, canLink: true, mailboxes: [] });
-    // Linking and unlinking need a fresh Confirm It Is You.
-    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toEqual({
-      kind: "confirmRequired",
-    });
     expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({
       kind: "ok",
     });
@@ -2756,10 +2736,6 @@ describe("contract with api/openapi.json", () => {
     const invitation = provider.invitations[0];
     expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "ok" });
     expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "refused" });
-    expect(await admin.removeLink(pid, lee?.id ?? "")).toEqual({ kind: "confirmRequired" });
-    expect(await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test")).toEqual({
-      kind: "confirmRequired",
-    });
     // Links are never removed unless agreed to: the 409 comes before the proof.
     expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
     expect(await admin.removeProvider(pid, true)).toEqual({ kind: "confirmRequired" });
@@ -4955,13 +4931,12 @@ describe("contract with api/openapi.json", () => {
         addBlocked: null,
         twoStepOn: false,
       });
-      // Each key needs its own fresh proof, used up when the registration starts (D29).
+      // Adding a key needs a proof.
       expect(await passkeys.registerBegin("Edge On Windows")).toEqual({ kind: "confirmRequired" });
       expect(await passkeys.registerBegin("")).toMatchObject({ kind: "invalid" });
       await account.confirm({ password: FAKE_ADMIN.password });
       const begun = await passkeys.registerBegin("Edge On Windows");
       if (begun.kind !== "ok") throw new Error(begun.kind);
-      expect(await passkeys.registerBegin("Again")).toEqual({ kind: "confirmRequired" });
       const added = await passkeys.registerFinish(await createPasskey(begun.options));
       expect(added).toMatchObject({
         kind: "ok",
@@ -5003,6 +4978,7 @@ describe("contract with api/openapi.json", () => {
       authenticator.device = "usb";
       const secondAdded = await passkeys.registerFinish(await createPasskey(second.options));
       expect(secondAdded).toMatchObject({ kind: "ok", recoveryCodes: null });
+      fake.now += 9 * 60 * 60;
       expect(await passkeys.remove(added.key.id)).toEqual({ kind: "confirmRequired" });
       await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
       expect(await passkeys.remove(added.key.id)).toMatchObject({ kind: "ok", sessionsEnded: 1 });

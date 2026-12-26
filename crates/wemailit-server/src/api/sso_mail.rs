@@ -1024,7 +1024,7 @@ pub async fn connect_person(
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let answer_by = tokio::time::Instant::now() + ANSWER_WAIT;
-    let loaded = require_change(&state, &current, ip).await?;
+    let loaded = require_change(&state, &current).await?;
     super::account::require_proof(&current, state.clock().now())?;
     throttle_hit(&state, Scope::MailboxLinkRequests, &current.session.user)?;
     let f = target_of(&state, &current, provider_id, user_id).await?;
@@ -1062,7 +1062,7 @@ pub async fn connect_person(
     responses(
         (status = 200, description = "Disconnected; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such person or provider, or none is connected", body = ApiError),
         (status = 409, description = "`conflict`: another change of the person's mailboxes runs", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -1075,7 +1075,6 @@ pub async fn disconnect_person(
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     super::admin::refuse_from_recovery(&current, "single sign-on mailboxes")?;
-    super::account::require_proof(&current, state.clock().now())?;
     throttle_hit(&state, Scope::MailboxLinkRequests, &current.session.user)?;
     let f = target_of(&state, &current, provider_id, user_id).await?;
     disconnect(&state, actor(&current, ip), f.user, Some(current.clone())).await?;

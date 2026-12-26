@@ -1922,8 +1922,8 @@ pub enum AddBlocked {
     RecoverySession,
     /// Ten keys already (D24).
     Limit,
-    /// This session cannot Confirm It Is You (single sign-on without two-step
-    /// verification): the first key is added at sign-in when a second step is
+    /// This session cannot Confirm It Is You (single sign-on with a provider that
+    /// does not say when people signed in, without two-step verification): the first key is added at sign-in when a second step is
     /// asked (D30).
     NoSecondStepYet,
     /// As `noSecondStepYet`, but this server never asks for a second step
@@ -2004,11 +2004,7 @@ pub async fn list(
         })
         .await?;
     let add = add_use_of(&current.session);
-    // As `account::confirm_kind`: only a single sign-on session without
-    // two-step verification cannot confirm.
-    let can_confirm = current.session.user.two_step_enabled
-        || crate::two_step::FirstStep::of_method(&current.session.method)
-            != crate::two_step::FirstStep::SingleSignOn;
+    let can_confirm = super::account::can_confirm(&state, &current).await?;
     // As `register_begin` (L4): without keys as a second step, only a sign-in
     // key of a person whose two-step verification is already on is useful.
     let useless = !settings.second_step && (add == Some(KeyUse::SecondStep) || !fact);
@@ -2042,8 +2038,7 @@ pub async fn list(
 
 /// Start adding a key (D29).
 ///
-/// Needs a fresh "Confirm It Is You", and **uses it up**: one proof, one key.
-/// What the key may do follows this session (D10 to D12). With `replaces`, the
+/// Needs a fresh "Confirm It Is You". What the key may do follows this session (D10 to D12). With `replaces`, the
 /// old key is removed when the new one is added (D15).
 #[utoipa::path(
     post,
@@ -2113,11 +2108,6 @@ pub async fn register_begin(
                 return Ok(Err(conflict(
                     "You have 10 keys, the most allowed. Remove one to add another.",
                 )));
-            }
-            // D29: starting a registration uses up the proof, with a
-            // guarded write: of requests sent together only one gets it (L1).
-            if !store::use_up_proof(&tx, &hash, now)? {
-                return Ok(Err(AppError::confirm_required()));
             }
             let handle = pk::ensure_user_handle(&tx, user.id, now)?;
             let exclude = all_keys(&tx, user.id)?;
@@ -2781,6 +2771,8 @@ pub async fn confirm_finish(
                 tx.commit()?;
                 return Ok(Err(r));
             }
+            // Not for the authenticator app (`require_code_proof`): a key can be
+            // added within the hours of one sign-in.
             store::set_session_confirmed_until(&tx, &hash, until)?;
             audit(
                 &tx,
@@ -3085,8 +3077,8 @@ pub struct AdminRemoveRequest {
 
 /// Remove one of a person's keys (Remove For A Person).
 ///
-/// Needs a fresh "Confirm It Is You" and a reason. The key is marked removed
-/// and kept; every session and pending sign-in where it was a step ends. Unlike
+/// Needs a reason, and from the recovery sign-in a "Confirm It Is You". The key
+/// is marked removed and kept; every session and pending sign-in where it was a step ends. Unlike
 /// the person's own Remove, never refused: this is the way out when it was
 /// their last second step and no recovery codes are left (D15).
 ///
@@ -3121,11 +3113,14 @@ pub async fn admin_remove(
 ) -> ApiResult<StatusCode> {
     // Allowed from the recovery sign-in too (owner's decision, 2026-12-05: an
     // administrator can always recover another person's account). Still an
-    // administrator (route class), still a fresh proof, never your own keys
-    // from there, and the audit entry says the recovery sign-in was used.
+    // administrator (route class), a proof from there, never your own keys
+    // from there, and the audit entry says the recovery sign-in was used. A
+    // normal session needs no proof: it only takes access away.
     let from_recovery = current.session.kind == SessionKind::Recovery;
     let now = state.clock().now();
-    super::account::require_proof(&current, now)?;
+    if from_recovery {
+        super::account::require_proof(&current, now)?;
+    }
     let reason = body.reason.trim().to_owned();
     if reason.is_empty()
         || reason.chars().count() > REMOVE_REASON_MAX

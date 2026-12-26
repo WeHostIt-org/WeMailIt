@@ -617,10 +617,8 @@ export class FakePeople {
     if (method === "GET" && parts.length === 2) return ok(this.panel(you, target));
     if (method !== "POST") return err(404, "not_found", "No such API endpoint");
     const action = parts.slice(2).join("/");
-    // Block and Unblock: a fresh proof with two-step verification on (from the recovery
-    // sign-in always). The Mailcow changes: Administration · Mailcow's gate instead (it
-    // asks once per session).
-    if ((you.twoStepOn || caller.recovery) && !caller.proofFresh && !action.startsWith("mailcow/"))
+    // Only from the recovery sign-in.
+    if (caller.recovery && !caller.proofFresh && !action.startsWith("mailcow/"))
       return err(403, "confirm_required", "Confirm it is you first.");
     switch (action) {
       case "block":
