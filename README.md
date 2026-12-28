@@ -1,5 +1,8 @@
 # WeMailIt
 
+> [!warning] AI Disclaimer
+> **AI is heavily used in this project.** WeMailIt is built primarily with **Claude Code**, with minor usage of **ChatGPT Codex** and **Google Gemini**.
+
 WeMailIt is an email client for Windows and Linux desktops and the web, with first-class
 support for [Mailcow](https://mailcow.email/) servers.
 

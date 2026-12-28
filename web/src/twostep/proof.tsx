@@ -8,7 +8,7 @@
  * sign in at their provider again, in a window of its own.
  */
 
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import type { PasskeysClient } from "../api/passkeyTypes.ts";
 import type { AccountClient } from "../api/types.ts";
@@ -206,7 +206,8 @@ export function ConfirmDialog({
   useEffect(() => {
     confirmed.current = onConfirmed;
   });
-  useEffect(() => {
+  // Listening starts together with the text that says so, never a moment later.
+  useLayoutEffect(() => {
     if (!waiting) return;
     let over = false;
     const check = async (result: ProviderResult | null) => {
