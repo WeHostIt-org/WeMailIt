@@ -225,12 +225,7 @@
   bottom: var(--space-1);
   width: var(--stripe-width);
   border-radius: var(--radius-pill);
-  background: var(--color-account-1);
-}
-
-.acct-pick[data-acct="2"]::before,
-.cmp-menu .opt[data-acct="2"]::before {
-  background: var(--color-account-2);
+  background: var(--acct-color);
 }
 
 .acct-pick .nm {

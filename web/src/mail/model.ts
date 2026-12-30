@@ -31,7 +31,14 @@ export type {
 };
 
 /** Identity colour slot for an account (maps to `--color-account-N`). */
-export type AccountColor = 1 | 2;
+export type AccountColor = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+
+const ACCOUNT_COLORS: readonly AccountColor[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/** The colour of the account at `index` in the list: all different up to twelve accounts. */
+export function accountColorAt(index: number): AccountColor {
+  return ACCOUNT_COLORS[index % ACCOUNT_COLORS.length] ?? 1;
+}
 
 /** Tag colour (maps to `--tag-<color>-bg/fg`). */
 export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";

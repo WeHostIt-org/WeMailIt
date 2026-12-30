@@ -55,7 +55,7 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
-import { NO_OUTCOME } from "./model.ts";
+import { accountColorAt, NO_OUTCOME } from "./model.ts";
 import { sharedLimits } from "../api/sharedLimits.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource, SaveAllAttachmentsOutcome } from "./source.ts";
@@ -374,7 +374,7 @@ export class ServerMailSource implements MailSource {
         name: a.displayName || a.email,
         address: a.email,
         serverKind: "imap",
-        color: i % 2 === 0 ? 1 : 2,
+        color: accountColorAt(i),
       }));
       const folders = (
         await Promise.all(wire.map((a) => this.client.folders(a.id, options)))

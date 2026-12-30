@@ -1750,9 +1750,8 @@ export function Composer({
           <div className="from-wrap">
             <button
               type="button"
-              className="acct-pick"
+              className={`acct-pick acct-${String(account?.color ?? 1)}`}
               id={`${id}-from`}
-              data-acct={account?.color === 2 ? "2" : "1"}
               aria-haspopup="listbox"
               aria-expanded={fromOpen}
               aria-controls={`${id}-fromlist`}
@@ -1796,8 +1795,7 @@ export function Composer({
                   {compose.accounts.map((a) => (
                     <li
                       key={a.id}
-                      className="opt acct"
-                      data-acct={a.color === 2 ? "2" : "1"}
+                      className={`opt acct acct-${String(a.color)}`}
                       role="option"
                       aria-selected={a.id === draft.accountId}
                       tabIndex={-1}
