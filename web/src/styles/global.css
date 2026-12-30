@@ -346,3 +346,52 @@ img.icon.lg {
     transition: none !important;
   }
 }
+
+/* A mailbox's colour, for what shows which mailbox something belongs to */
+.acct-1 {
+  --acct-color: var(--color-account-1);
+}
+
+.acct-2 {
+  --acct-color: var(--color-account-2);
+}
+
+.acct-3 {
+  --acct-color: var(--color-account-3);
+}
+
+.acct-4 {
+  --acct-color: var(--color-account-4);
+}
+
+.acct-5 {
+  --acct-color: var(--color-account-5);
+}
+
+.acct-6 {
+  --acct-color: var(--color-account-6);
+}
+
+.acct-7 {
+  --acct-color: var(--color-account-7);
+}
+
+.acct-8 {
+  --acct-color: var(--color-account-8);
+}
+
+.acct-9 {
+  --acct-color: var(--color-account-9);
+}
+
+.acct-10 {
+  --acct-color: var(--color-account-10);
+}
+
+.acct-11 {
+  --acct-color: var(--color-account-11);
+}
+
+.acct-12 {
+  --acct-color: var(--color-account-12);
+}

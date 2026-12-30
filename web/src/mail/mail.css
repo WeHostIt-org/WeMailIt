@@ -69,14 +69,7 @@
   height: var(--dot-size);
   border-radius: var(--radius-pill);
   flex: none;
-}
-
-.acct-dot.acct-1 {
-  background: var(--color-account-1);
-}
-
-.acct-dot.acct-2 {
-  background: var(--color-account-2);
+  background: var(--acct-color);
 }
 
 .folder-heading .acct-addr {
@@ -408,25 +401,6 @@
   background: var(--color-row-selected);
 }
 
-/* Account stripe: identifies the source account in unified views */
-.msg::before {
-  content: "";
-  position: absolute;
-  left: var(--space-0);
-  top: var(--space-6);
-  bottom: var(--space-6);
-  width: var(--stripe-width);
-  border-radius: var(--radius-pill);
-}
-
-.msg.acct-1::before {
-  background: var(--color-account-1);
-}
-
-.msg.acct-2::before {
-  background: var(--color-account-2);
-}
-
 .msg .avatar {
   grid-row: 1 / span 3;
   align-self: start;
@@ -532,14 +506,15 @@
   font-weight: var(--font-weight-semibold);
 }
 
+/* In the middle of the gutter, level with the middle of the avatar, in its mailbox's colour. */
 .unread-dot {
   position: absolute;
-  left: var(--space-2);
-  top: calc(var(--row-pad-y) + var(--space-3));
+  left: calc((var(--space-7) - var(--dot-size)) / 2);
+  top: calc(var(--row-pad-y) + var(--space-1) + (var(--avatar-md) - var(--dot-size)) / 2);
   width: var(--dot-size);
   height: var(--dot-size);
   border-radius: var(--radius-pill);
-  background: var(--color-unread);
+  background: var(--acct-color);
 }
 
 .msg:not(.unread) .unread-dot {
@@ -560,6 +535,13 @@
 
 :root[data-density="compact"] .msg .sender {
   font-size: var(--font-size-sm);
+}
+
+/* No avatar: level with the sender's line. */
+:root[data-density="compact"] .unread-dot {
+  top: calc(
+    var(--row-pad-y) + (var(--font-size-sm) * var(--line-height-body) - var(--dot-size)) / 2
+  );
 }
 
 :root[data-density="compact"] .folder-section + .folder-section {
@@ -1397,13 +1379,9 @@ p.save-status > .icon {
   color: inherit;
   border-width: var(--space-0);
   border-radius: var(--space-0);
-  border-left: var(--stripe-width) solid var(--color-account-1);
+  border-left: var(--stripe-width) solid var(--acct-color);
   padding-left: var(--space-4);
   min-width: var(--space-0);
-}
-
-.agenda .ev.acct-2 {
-  border-left-color: var(--color-account-2);
 }
 
 .agenda .etitle {

@@ -56,9 +56,19 @@
   --color-meter-track: #cdd6dd;
   --color-meter-fill: #00697b;
 
-  /* Account identity */
+  /* Mailbox identity: twelve, each 3:1 or more on the page and on the side column */
   --color-account-1: #00697b;
   --color-account-2: #b00089;
+  --color-account-3: #a86400;
+  --color-account-4: #1f7f35;
+  --color-account-5: #6d3fd6;
+  --color-account-6: #cc3311;
+  --color-account-7: #1f5fd0;
+  --color-account-8: #6f7a00;
+  --color-account-9: #e0457b;
+  --color-account-10: #00917a;
+  --color-account-11: #7a4526;
+  --color-account-12: #5f6b76;
 
   /* Tags: a tint and its ink */
   --tag-cyan-bg: #e0f4f7;
@@ -165,6 +175,16 @@
     --color-meter-fill: #00cbea;
     --color-account-1: #00cbea;
     --color-account-2: #f331c5;
+    --color-account-3: #ffb020;
+    --color-account-4: #3ddc6e;
+    --color-account-5: #9d7bff;
+    --color-account-6: #ff5a36;
+    --color-account-7: #3f8cff;
+    --color-account-8: #d3ea3c;
+    --color-account-9: #ffa3b8;
+    --color-account-10: #12a58c;
+    --color-account-11: #b87a4b;
+    --color-account-12: #b9c4cf;
     /* derived tints; inks from Graphite's dark/contrast palette */
     --tag-cyan-bg: #12303a;
     --tag-cyan-fg: #6fe3f5;
@@ -235,6 +255,16 @@
   --color-meter-fill: #00cbea;
   --color-account-1: #00cbea;
   --color-account-2: #f331c5;
+  --color-account-3: #ffb020;
+  --color-account-4: #3ddc6e;
+  --color-account-5: #9d7bff;
+  --color-account-6: #ff5a36;
+  --color-account-7: #3f8cff;
+  --color-account-8: #d3ea3c;
+  --color-account-9: #ffa3b8;
+  --color-account-10: #12a58c;
+  --color-account-11: #b87a4b;
+  --color-account-12: #b9c4cf;
   /* derived tints; inks from Graphite's dark/contrast palette */
   --tag-cyan-bg: #12303a;
   --tag-cyan-fg: #6fe3f5;

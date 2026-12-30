@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MailAttachmentWire } from "../api/types.ts";
+import { accountColorAt } from "./model.ts";
 import { draftRowId, listed, parseDraftRowId } from "./serverSource.ts";
 
 // The cast lets the tests leave `forwardable` out or give it a wrong type, as an older server might.
@@ -43,5 +44,14 @@ describe("the rows of the Drafts folder", () => {
   it("leave ordinary conversation ids alone", () => {
     expect(parseDraftRowId("c-1")).toBeNull();
     expect(parseDraftRowId("42")).toBeNull();
+  });
+});
+
+describe("the colours of the mail accounts", () => {
+  it("are all different for twelve accounts, then start again", () => {
+    const colors = Array.from({ length: 12 }, (_, i) => accountColorAt(i));
+    expect(new Set(colors).size).toBe(12);
+    expect(accountColorAt(0)).toBe(1);
+    expect(accountColorAt(12)).toBe(1);
   });
 });
