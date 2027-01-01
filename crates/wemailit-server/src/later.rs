@@ -962,7 +962,10 @@ mod tests {
 
     /// Re-review W1: with no free place an owner waits in turn and keeps its
     /// turn, even for longer than the item limit; nobody is skipped.
-    #[tokio::test]
+    ///
+    /// On tokio's paused clock: with real time a busy computer could hold up
+    /// one 80 ms item past its 150 ms limit, which rightly ended it.
+    #[tokio::test(start_paused = true)]
     async fn owners_wait_in_turn_for_a_place_and_keep_their_turn() {
         let places = Arc::new(Semaphore::new(1));
         let order = Arc::new(Mutex::new(Vec::new()));
@@ -983,9 +986,8 @@ mod tests {
         );
         assert_eq!(tasks.len(), 4);
         ended(tasks).await;
-        let mut done = order.lock().unwrap().clone();
-        done.sort_unstable();
-        assert_eq!(done, vec![10, 11, 12, 13], "every owner was served");
+        let done = order.lock().unwrap().clone();
+        assert_eq!(done, vec![10, 11, 12, 13], "every owner served, in turn");
         for o in &owners {
             assert!(!in_flight(Work::Send, o));
         }

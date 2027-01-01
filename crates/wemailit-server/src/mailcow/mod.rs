@@ -56,15 +56,73 @@ const RECENT_REFUSALS: usize = 16;
 
 /// Which keys Mailcow accepted or refused, for [`send`]: a key that has not
 /// been accepted since start-up or since its last refusal goes out one request
-/// at a time, and requests that waited while it was refused are not sent.
+/// at a time, and requests made ready before it was refused are not sent.
 #[derive(Default)]
 struct Keys {
-    /// Counts refusals; a request remembers it when it starts.
+    /// Counts refusals; the saved connection remembers it when it is read
+    /// ([`load`]), any other request when it starts.
     epoch: u64,
-    /// `(epoch after it, key fingerprint, why)`, newest last.
-    refused: Vec<(u64, [u8; 32], KeyRefusal)>,
+    /// The refusals of keys not accepted again since, newest last.
+    refused: Vec<RefusedKey>,
     /// The fingerprint of the last key Mailcow accepted.
     trusted: Option<[u8; 32]>,
+}
+
+/// One refusal in [`Keys`].
+struct RefusedKey {
+    /// [`Keys::epoch`] after it.
+    epoch: u64,
+    /// The key's fingerprint.
+    print: [u8; 32],
+    why: KeyRefusal,
+    /// Whether it was used as the saved key.
+    saved: bool,
+}
+
+impl Keys {
+    /// Records a refusal.
+    fn refuse(&mut self, print: [u8; 32], why: KeyRefusal, saved: bool) {
+        self.epoch += 1;
+        self.refused.push(RefusedKey {
+            epoch: self.epoch,
+            print,
+            why,
+            saved,
+        });
+        if self.refused.len() > RECENT_REFUSALS {
+            self.refused.remove(0);
+        }
+        if self.trusted == Some(print) {
+            self.trusted = None;
+        }
+    }
+
+    /// Records that Mailcow accepted the key in a request made ready at
+    /// `epoch`. An answer that crossed a later refusal changes nothing.
+    fn accept(&mut self, print: [u8; 32], epoch: u64) {
+        if self.refused_since(print, epoch).is_none() {
+            self.refused.retain(|r| r.print != print);
+            self.trusted = Some(print);
+        }
+    }
+
+    /// Why the key was refused after `epoch`, if it was.
+    fn refused_since(&self, print: [u8; 32], epoch: u64) -> Option<KeyRefusal> {
+        self.refused
+            .iter()
+            .find(|r| r.epoch > epoch && r.print == print)
+            .map(|r| r.why)
+    }
+
+    /// Why the key was refused as the saved key, if it was and was not
+    /// accepted since: known here before the database has the mark.
+    fn refused_as_saved(&self, print: [u8; 32]) -> Option<KeyRefusal> {
+        self.refused
+            .iter()
+            .rev()
+            .find(|r| r.saved && r.print == print)
+            .map(|r| r.why)
+    }
 }
 
 /// Mailcow control's in-memory state, one per server.
@@ -321,6 +379,10 @@ pub struct Target {
     key: Zeroizing<String>,
     /// The saved key (a 401 marks it refused).
     saved: bool,
+    /// [`Keys::epoch`] when the saved connection was read: a refusal of the
+    /// key after that holds this request back. `None`: counted from when the
+    /// request starts.
+    epoch: Option<u64>,
 }
 
 impl std::fmt::Debug for Target {
@@ -330,6 +392,7 @@ impl std::fmt::Debug for Target {
             .field("reach", &self.reach)
             .field("key", &"[redacted]")
             .field("saved", &self.saved)
+            .field("epoch", &self.epoch)
             .finish()
     }
 }
@@ -342,6 +405,7 @@ impl Target {
             reach,
             key,
             saved: false,
+            epoch: None,
         }
     }
 
@@ -440,6 +504,9 @@ pub fn setup_key_for(
 /// [`MailcowError::NotSetUp`], [`MailcowError::KeyRefused`], database errors.
 pub async fn load(state: &AppState, allow_refused: bool) -> Result<Loaded, MailcowError> {
     let st = state.clone();
+    // Taken before the database is read: a refusal from here on is seen by
+    // [`send`], whether or not the database has the mark yet.
+    let epoch = state.mailcow().keys().epoch;
     let loaded = state
         .db()
         .call(move |c| {
@@ -460,6 +527,7 @@ pub async fn load(state: &AppState, allow_refused: bool) -> Result<Loaded, Mailc
                     reach,
                     key,
                     saved: true,
+                    epoch: Some(epoch),
                 },
             }))
         })
@@ -467,6 +535,12 @@ pub async fn load(state: &AppState, allow_refused: bool) -> Result<Loaded, Mailc
     let loaded = loaded.ok_or(MailcowError::NotSetUp)?;
     if !allow_refused {
         if let Some((_, why)) = loaded.control.key_refused {
+            return Err(MailcowError::KeyRefused(why));
+        }
+        // Refused a moment ago, the mark still on its way to the database.
+        let print = fingerprint(&loaded.target);
+        let refused = state.mailcow().keys().refused_as_saved(print);
+        if let Some(why) = refused {
             return Err(MailcowError::KeyRefused(why));
         }
     }
@@ -489,8 +563,10 @@ fn unreachable_of(e: &TransportError) -> Unreachable {
 /// marked refused, and nothing is retried.
 ///
 /// The guard is checked when the request starts and again once it holds a
-/// connection slot, and a request whose key was refused while it waited is not
-/// sent. A key Mailcow has not accepted since start-up or since its last
+/// connection slot, and a request whose key was refused while it waited (for
+/// the saved key: since [`load`] read it) is not sent. A refusal is recorded
+/// before its slot is given back, so the request that takes the slot next always
+/// sees it. A key Mailcow has not accepted since start-up or since its last
 /// refusal goes out one request at a time, so requests queued behind a refused
 /// one never reach Mailcow; an accepted key uses all slots (at most
 /// [`http::MAX_CONCURRENT`] refusals can then come back at once, far below
@@ -509,7 +585,7 @@ async fn send(
     let print = fingerprint(target);
     let (epoch, trusted) = {
         let k = rt.keys();
-        (k.epoch, k.trusted == Some(print))
+        (target.epoch.unwrap_or(k.epoch), k.trusted == Some(print))
     };
     let now = state.clock().now();
     if let Err(retry_after) = rt.guard().check(now) {
@@ -531,12 +607,7 @@ async fn send(
         .map_err(|e| MailcowError::Unreachable(unreachable_of(&e)))?;
     // Again, now that the slot is taken: a refusal that came back while this
     // request waited holds it back.
-    let refused_meanwhile = rt
-        .keys()
-        .refused
-        .iter()
-        .find(|(after, p, _)| *after > epoch && *p == print)
-        .map(|(_, _, why)| *why);
+    let refused_meanwhile = rt.keys().refused_since(print, epoch);
     if let Some(why) = refused_meanwhile {
         return Err(MailcowError::KeyRefused(why));
     }
@@ -576,23 +647,13 @@ async fn send(
             });
         }
     };
-    drop(slot);
     if answer.status == 401 {
         let why = KeyRefusal::of(&answer.body);
         let now = state.clock().now();
         rt.guard().refused(now);
-        {
-            let mut k = rt.keys();
-            k.epoch += 1;
-            let after = k.epoch;
-            k.refused.push((after, print, why));
-            if k.refused.len() > RECENT_REFUSALS {
-                k.refused.remove(0);
-            }
-            if k.trusted == Some(print) {
-                k.trusted = None;
-            }
-        }
+        rt.keys().refuse(print, why, target.saved);
+        // Only now: a request waiting for the slot must find the refusal.
+        drop(slot);
         tracing::warn!(
             reason = why.as_str(),
             saved = target.saved,
@@ -607,7 +668,8 @@ async fn send(
         return Err(MailcowError::KeyRefused(why));
     }
     // Mailcow accepted the key (any answer but 401 means it did).
-    rt.keys().trusted = Some(print);
+    rt.keys().accept(print, epoch);
+    drop(slot);
     Ok(answer)
 }
 
@@ -842,6 +904,33 @@ mod tests {
 
     fn v4(n: u32) -> std::net::IpAddr {
         std::net::IpAddr::V4(std::net::Ipv4Addr::from(n))
+    }
+
+    #[test]
+    fn a_refused_key_holds_back_what_was_ready_before_until_accepted_again() {
+        let (key, other) = ([1; 32], [2; 32]);
+        let why = KeyRefusal::WrongKey;
+        let mut k = Keys::default();
+        k.accept(key, k.epoch);
+        assert_eq!(k.trusted, Some(key));
+        let before = k.epoch;
+        k.refuse(key, why, true);
+        assert_eq!(k.trusted, None);
+        assert_eq!(k.refused_since(key, before), Some(why));
+        assert_eq!(k.refused_since(other, before), None);
+        assert_eq!(k.refused_as_saved(key), Some(why));
+        // An answer to a request from before the refusal does not undo it.
+        k.accept(key, before);
+        assert_eq!(k.trusted, None);
+        assert_eq!(k.refused_as_saved(key), Some(why));
+        // A Test made after it that Mailcow accepts does.
+        k.accept(key, k.epoch);
+        assert_eq!(k.trusted, Some(key));
+        assert_eq!(k.refused_as_saved(key), None);
+        // A key refused in a Test before Save is not the saved key.
+        k.refuse(other, why, false);
+        assert_eq!(k.refused_as_saved(other), None);
+        assert_eq!(k.trusted, Some(key), "the saved key is still accepted");
     }
 
     #[test]
