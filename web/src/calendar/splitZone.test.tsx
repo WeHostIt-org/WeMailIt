@@ -11,6 +11,8 @@ import { HalfDoneDialog } from "./EventMove.tsx";
 
 beforeAll(() => {
   vi.stubEnv("TZ", "America/New_York");
+  // The day is worded without its year only in that same year, so "today" is fixed.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 11, 1, 12) });
 });
 
 afterEach(() => {
@@ -18,6 +20,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 

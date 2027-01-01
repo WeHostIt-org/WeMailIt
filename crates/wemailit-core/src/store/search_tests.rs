@@ -171,7 +171,8 @@ fn search_in(
             filters: &NO_FILTERS,
             sort: SearchSort::Newest,
             paging,
-            timeout: Duration::from_secs(10),
+            // No test through here is about the limit: generous, for a busy build machine.
+            timeout: Duration::from_secs(60),
             cancel: None,
         },
     )
