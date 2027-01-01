@@ -932,7 +932,10 @@ Wrong IMAP passwords from the server's address count in the same Mailcow window.
 A key Mailcow has not yet accepted goes one request at a time; after taking a sending
 slot each request checks whether that key was refused meanwhile and checks the guard
 again, so requests queued behind a `401` are never sent
-(`requests_queued_behind_a_refused_key_are_not_sent`). The First Time Setup key is
+(`requests_queued_behind_a_refused_key_are_not_sent`). A refusal is recorded before its
+slot is given back, and "meanwhile" for the saved key counts from when the connection
+was read, so a request made ready just before the refusal is not sent either
+(`a_request_prepared_before_the_refusal_is_not_sent_after_it`). The First Time Setup key is
 used only for the same scheme, host and port.
 `a_refused_key_is_never_retried_and_the_guard_pauses_first` covers both rules.
 

@@ -1813,6 +1813,40 @@ async fn requests_queued_behind_a_refused_key_are_not_sent() {
     assert!(fake.seen().is_empty());
 }
 
+/// A request made ready before Mailcow refused the saved key, but started
+/// after it, is not sent either; a Test the key passes lets requests out again.
+#[tokio::test]
+async fn a_request_prepared_before_the_refusal_is_not_sent_after_it() {
+    use wemailit_server::mailcow::client::Read;
+    use wemailit_server::mailcow::{self as mc, MailcowError};
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, false).await;
+    let first = mc::load(&s.state, false).await.unwrap();
+    let second = mc::load(&s.state, false).await.unwrap();
+    fake.trouble(|t| t.refuse_all = true);
+    fake.clear_seen();
+    for loaded in [&first, &second] {
+        let r = mc::read(&s.state, &loaded.target, &Read::Version).await;
+        assert!(matches!(r, Err(MailcowError::KeyRefused(_))), "{r:?}");
+    }
+    assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+
+    fake.trouble(|t| t.refuse_all = false);
+    let r = c
+        .post(
+            &format!("{BASE}/test"),
+            &json!({ "address": fake.address(), "keySource": "saved" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let loaded = mc::load(&s.state, false).await.unwrap();
+    mc::read(&s.state, &loaded.target, &Read::Version)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn quotas_setup_keys_and_long_aliases_are_handled_safely() {
     let fake = FakeMailcow::start().await;
